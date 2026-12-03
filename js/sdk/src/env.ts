@@ -58,6 +58,29 @@ export interface EnvOptions {
 
 const KINDS = new Set(["sqlite", "bucket", "postgres"])
 
+/** Whether a value is a binding object (from this SDK or another copy of it, e.g. workerd's). */
+function isBinding(value: unknown): value is Binding {
+  if (typeof value !== "object" || value === null) return false
+  const kind = (value as { kind?: unknown }).kind
+  return (
+    typeof kind === "string" &&
+    KINDS.has(kind) &&
+    typeof (value as { name?: unknown }).name === "string"
+  )
+}
+
+/** Whether a configuration points somewhere else than the runtime's own bindings. */
+function hasLocalTarget(config: BindingConfig | undefined): boolean {
+  if (!config) return false
+  return (
+    "file" in config ||
+    "memory" in config ||
+    "connectionString" in config ||
+    "queryUrl" in config ||
+    ("url" in config && config.url !== undefined)
+  )
+}
+
 function processVars(): Record<string, unknown> {
   const proc = (globalThis as { process?: { env?: Record<string, unknown> } }).process
   return proc?.env ?? {}
@@ -94,9 +117,14 @@ class EnvState {
   private readonly url: string | undefined
   private readonly fetch: FetchLike | undefined
   private readonly rpcs = new Map<string, BindingsRpc>()
+  /** Bindings already built by the runtime (workerd's `env` in an isolate host, ADR-0086). */
+  private readonly given = new Map<string, Binding>()
 
   constructor(options: EnvOptions) {
     const vars = options.vars ?? processVars()
+    for (const [name, value] of Object.entries(vars)) {
+      if (isBinding(value)) this.given.set(name, value)
+    }
     const fromVars =
       typeof vars.OPNGW_BINDINGS === "string" && vars.OPNGW_BINDINGS.trim()
         ? parseBindings(vars.OPNGW_BINDINGS)
@@ -108,7 +136,7 @@ class EnvState {
   }
 
   names(): string[] {
-    return Object.keys(this.configs)
+    return [...new Set([...Object.keys(this.configs), ...this.given.keys()])]
   }
 
   rpc(name: string, override: string | undefined): BindingsRpc {
@@ -130,6 +158,12 @@ class EnvState {
   get(name: string): Binding {
     const cached = this.cache.get(name)
     if (cached) return cached
+    // A binding the runtime built wins unless the configuration points elsewhere (local file,
+    // memory, another endpoint).
+    const built = this.given.get(name)
+    const configured = Object.hasOwn(this.configs, name) ? this.configs[name] : undefined
+    if (built && (!configured || (configured.kind === built.kind && !hasLocalTarget(configured))))
+      return built
     const config = Object.hasOwn(this.configs, name) ? this.configs[name] : undefined
     if (!config) {
       const known = this.names()

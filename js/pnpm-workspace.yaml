@@ -1,4 +1,6 @@
 packages:
   - sdk
+allowBuilds:
+  esbuild: false
 minimumReleaseAgeExclude:
   - prettier@3.10.2

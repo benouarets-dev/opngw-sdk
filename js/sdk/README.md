@@ -185,7 +185,24 @@ app.put("/files/:key", async (c) => {
 export default app
 ```
 
-**workerd:** variables arrive with each request, so build the env from them:
+**Isolates on opngw (`kind: isolate`, workerd):** the runner puts the bindings into the
+isolate's `env` itself, as the objects this SDK builds, so Workers-style code needs no import:
+
+```ts
+export default {
+  async fetch(request: Request, env: { cache: SqliteBinding; files: BucketBinding }) {
+    const { results } = await env.cache.prepare("SELECT * FROM posts LIMIT 10").all()
+    return Response.json(results)
+  },
+}
+```
+
+Code that uses the SDK's helpers works too: `createEnv({ vars: env })` hands out the bindings
+the runtime built (`sqlite("cache", e)`). PostgreSQL bindings are not available in isolates yet
+and throw `unsupported_in_isolates`. The runner loads `@opngw/sdk/workerd-bindings` (a
+self-contained build of `src/workerd.ts`) as workerd's internal module `opngw:bindings`.
+
+**workerd elsewhere:** variables arrive with each request, so build the env from them:
 `const e = createEnv({ vars: workerEnv })`.
 
 ## Errors
