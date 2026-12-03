@@ -361,7 +361,8 @@ func (b *Bucket) object(ctx context.Context, method, key string, header http.Hea
 		header:  header,
 		body:    body,
 		length:  size,
-		object:  true,
+		// Only GET and HEAD look for an existing object: a 404 on PUT or DELETE is the binding.
+		object: method == http.MethodGet || method == http.MethodHead,
 	}
 	res, err := r.do(ctx, req)
 	if err != nil {

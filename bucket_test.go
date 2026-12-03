@@ -368,4 +368,11 @@ func TestBucketAnswersOfAnOlderProxy(t *testing.T) {
 	if _, err := gone.List(ctx, nil); !errors.Is(err, ErrBindingNotFound) {
 		t.Fatalf("list on a missing binding: %v", err)
 	}
+	// A 404 on PUT or DELETE is the binding, whatever the message says.
+	if _, err := files.Put(ctx, "k", strings.NewReader("x"), nil); !errors.Is(err, ErrBindingNotFound) {
+		t.Fatalf("put: %v", err)
+	}
+	if err := files.Delete(ctx, "k"); !errors.Is(err, ErrBindingNotFound) {
+		t.Fatalf("delete: %v", err)
+	}
 }
