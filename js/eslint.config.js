@@ -26,6 +26,9 @@ export default tseslint.config(
     rules: {
       "@typescript-eslint/no-non-null-assertion": "off",
       "@typescript-eslint/no-floating-promises": "off",
+      // Type tests declare values only to take their types.
+      "@typescript-eslint/no-unused-vars": "off",
+      "no-useless-assignment": "off",
     },
   },
   { files: ["eslint.config.js"], ...tseslint.configs.disableTypeChecked },

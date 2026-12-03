@@ -42,7 +42,7 @@ scripts/check.sh            # install, prettier, eslint, typecheck, tests, build
 cd js && pnpm test          # tests only
 ```
 
-`check.sh` starts a throwaway `postgres:18-alpine` container (port 55433) for the PostgreSQL
+`check.sh` starts a throwaway `pgvector/pgvector:pg18` container (port 55433) for the PostgreSQL
 integration tests when Docker is reachable and removes it afterwards.
 
 ## License
