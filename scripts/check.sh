@@ -22,6 +22,14 @@ step "Go: vet and tests (SDK module)"
 go vet ./...
 go test -count=1 ./...
 
+staticcheck_bin="$(command -v staticcheck || echo "$(go env GOPATH)/bin/staticcheck")"
+if [ -x "$staticcheck_bin" ]; then
+  step "Go: staticcheck"
+  "$staticcheck_bin" ./...
+else
+  echo "staticcheck not installed: skipped (go install honnef.co/go/tools/cmd/staticcheck@latest)" >&2
+fi
+
 step "Go: vet (tools module)"
 (cd scripts && go vet ./...)
 

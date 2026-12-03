@@ -1,0 +1,122 @@
+package opngw
+
+import "fmt"
+
+// Error is the error of every binding call. Match its category with [errors.Is] and the
+// sentinels below (errors.Is(err, opngw.ErrObjectNotFound)); read the code and status with
+// [errors.As].
+type Error struct {
+	// Code is the RPC error code (binding_not_found, object_not_found, sql, …) or one of the
+	// SDK's own (not_configured, not_modified, canceled, …).
+	Code string
+	// Message describes the error, as the proxy sent it where there was an answer.
+	Message string
+	// Status is the HTTP status of the answer, 0 for errors raised before or without one.
+	Status int
+	// Binding is the name of the binding the call was for, if any.
+	Binding string
+	// Size is the object's size from content-range on range_not_satisfiable, else -1.
+	Size int64
+	// Err is the underlying error (a network error, a context error), if any.
+	Err error
+
+	kind error
+}
+
+func (e *Error) Error() string {
+	msg := e.Message
+	if msg == "" {
+		msg = e.Code
+	}
+	if e.Binding != "" {
+		return fmt.Sprintf("opngw: binding %s: %s (%s)", e.Binding, msg, e.Code)
+	}
+	return fmt.Sprintf("opngw: %s (%s)", msg, e.Code)
+}
+
+// Unwrap returns the underlying error, so errors.Is(err, context.DeadlineExceeded) works too.
+func (e *Error) Unwrap() error { return e.Err }
+
+// Is reports whether the error belongs to the category of target, one of the Err… sentinels.
+func (e *Error) Is(target error) bool { return e.kind != nil && e.kind == target }
+
+type sentinel string
+
+func (s sentinel) Error() string { return string(s) }
+
+// Categories of [Error], for errors.Is.
+var (
+	// ErrBindingNotFound: the environment has no binding of that name (404 binding_not_found,
+	// or no such entry in OPNGW_BINDINGS).
+	ErrBindingNotFound error = sentinel("opngw: binding not found")
+	// ErrWrongKind: the binding has another kind (409 wrong_kind).
+	ErrWrongKind error = sentinel("opngw: binding of another kind")
+	// ErrInvalid: the request was refused as invalid (400 invalid), or the SDK refused it
+	// before sending (an empty key, an unsupported parameter type, …).
+	ErrInvalid error = sentinel("opngw: invalid request")
+	// ErrObjectNotFound: a bucket object does not exist (404 object_not_found).
+	ErrObjectNotFound error = sentinel("opngw: object not found")
+	// ErrPreconditionFailed: an if-match condition did not hold (412 precondition_failed).
+	ErrPreconditionFailed error = sentinel("opngw: precondition failed")
+	// ErrNotModified: an if-none-match condition did not hold (304).
+	ErrNotModified error = sentinel("opngw: not modified")
+	// ErrRangeNotSatisfiable: the range lies outside the object (416 range_not_satisfiable);
+	// [Error.Size] carries the object's size.
+	ErrRangeNotSatisfiable error = sentinel("opngw: range not satisfiable")
+	// ErrTooLarge: a body, value or result over a limit (413 too_large).
+	ErrTooLarge error = sentinel("opngw: too large")
+	// ErrUnavailable: the data service was not reached or refused the environment's credential
+	// (502 unavailable), or the network to the proxy failed.
+	ErrUnavailable error = sentinel("opngw: unavailable")
+	// ErrTimeout: the call took too long (504 timeout, 408 timeout), or its context's deadline
+	// passed.
+	ErrTimeout error = sentinel("opngw: timeout")
+	// ErrSQLite: an error of the SQLite query API (ADR-0064) that passed through the proxy: SQL
+	// errors (400 sql), refused statements (denied), a full database (full), …
+	ErrSQLite error = sentinel("opngw: SQLite error")
+	// ErrNoRows: [Statement.First] found no row.
+	ErrNoRows error = sentinel("opngw: no rows")
+	// ErrConfiguration: the environment's configuration is missing or invalid
+	// (OPNGW_BINDINGS_URL not set, OPNGW_BINDINGS not valid JSON, …).
+	ErrConfiguration error = sentinel("opngw: configuration")
+)
+
+// kindOf maps an RPC error code to its category.
+func kindOf(code string, sqlite bool) error {
+	switch code {
+	case "binding_not_found":
+		return ErrBindingNotFound
+	case "object_not_found":
+		return ErrObjectNotFound
+	case "wrong_kind":
+		return ErrWrongKind
+	case "invalid":
+		return ErrInvalid
+	case "precondition_failed":
+		return ErrPreconditionFailed
+	case "not_modified":
+		return ErrNotModified
+	case "range_not_satisfiable":
+		return ErrRangeNotSatisfiable
+	case "too_large":
+		return ErrTooLarge
+	case "unavailable":
+		return ErrUnavailable
+	case "timeout":
+		return ErrTimeout
+	case "unknown_call", "method_not_allowed":
+		return nil
+	}
+	if sqlite {
+		return ErrSQLite
+	}
+	return nil
+}
+
+func newError(binding, code, message string, kind error) *Error {
+	return &Error{Code: code, Message: message, Binding: binding, Size: -1, kind: kind}
+}
+
+func invalid(binding, format string, args ...any) *Error {
+	return newError(binding, "invalid", fmt.Sprintf(format, args...), ErrInvalid)
+}
