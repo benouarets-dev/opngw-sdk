@@ -2,7 +2,12 @@ import { BucketBinding, rpcBucketBackend } from "./bucket.js"
 import { BindingNotFoundError, ConfigurationError, WrongKindError } from "./errors.js"
 import { LocalSqliteExecutor } from "./local-sqlite.js"
 import { memoryBucketBackend } from "./memory-bucket.js"
-import { parseConnectionString, PostgresBinding } from "./postgres.js"
+import {
+  connectionInfo,
+  parseConnectionString,
+  passwordVariable,
+  PostgresBinding,
+} from "./postgres.js"
 import { SqliteBinding, type SqliteExecutor } from "./sqlite.js"
 import { BindingsRpc, postSqliteQuery, type FetchLike, type PostgresRole } from "./transport.js"
 
@@ -20,8 +25,22 @@ export type BindingConfig =
   | { kind: "bucket"; url?: string }
   /** An in-memory bucket. */
   | { kind: "bucket"; memory: true }
-  /** PostgreSQL over the bindings RPC; `role` picks the role the sync getters use. */
-  | { kind: "postgres"; url?: string; role?: PostgresRole }
+  /**
+   * PostgreSQL over the bindings RPC; `role` picks the role the sync getters use. With `host`,
+   * `database`, `user` (as the runner puts them into `OPNGW_BINDINGS`) and a password
+   * (`password`, else `OPNGW_BINDING_<NAME>_PASSWORD`) the application role needs no call; an
+   * application's own instance is described only this way.
+   */
+  | {
+      kind: "postgres"
+      url?: string
+      role?: PostgresRole
+      host?: string
+      port?: number
+      database?: string
+      user?: string
+      password?: string
+    }
   /** A PostgreSQL server reached directly, e.g. a local container. */
   | { kind: "postgres"; connectionString: string }
 
@@ -116,12 +135,14 @@ class EnvState {
   readonly configs: Record<string, BindingConfig>
   private readonly url: string | undefined
   private readonly fetch: FetchLike | undefined
+  private readonly vars: Record<string, unknown>
   private readonly rpcs = new Map<string, BindingsRpc>()
   /** Bindings already built by the runtime (workerd's `env` in an isolate host, ADR-0086). */
   private readonly given = new Map<string, Binding>()
 
   constructor(options: EnvOptions) {
     const vars = options.vars ?? processVars()
+    this.vars = vars
     for (const [name, value] of Object.entries(vars)) {
       if (isBinding(value)) this.given.set(name, value)
     }
@@ -224,10 +245,30 @@ class EnvState {
           const info = parseConnectionString(config.connectionString)
           return new PostgresBinding(name, () => Promise.resolve(info), info)
         }
-        const binding = new PostgresBinding(name, (role) =>
-          this.rpc(name, config.url).postgres(name, role),
+        const variable = this.vars[passwordVariable(name)]
+        const password = config.password ?? (typeof variable === "string" ? variable : undefined)
+        const own =
+          config.host && config.database && config.user && password
+            ? connectionInfo({
+                host: config.host,
+                ...(config.port ? { port: config.port } : {}),
+                database: config.database,
+                user: config.user,
+                password,
+              })
+            : undefined
+        return new PostgresBinding(
+          name,
+          async (role) => {
+            if (role === "app" && own) return own
+            const answer = await this.rpc(name, config.url).postgres(name, role)
+            if (!answer.host || !answer.database || !answer.user) {
+              return parseConnectionString(answer.connectionString)
+            }
+            return connectionInfo(answer, answer.connectionString)
+          },
+          own,
         )
-        return binding
       }
     }
   }
@@ -283,7 +324,7 @@ export async function loadEnv(options: EnvOptions = {}): Promise<Env> {
     const listing = await state.rpc("*", undefined).listBindings()
     const discovered: Record<string, BindingConfig> = {}
     for (const [name, b] of Object.entries(listing.bindings))
-      discovered[name] = { kind: b.kind } as BindingConfig
+      discovered[name] = { ...b } as BindingConfig
     state = new EnvState({ ...options, bindings: { ...discovered, ...(options.bindings ?? {}) } })
   }
   const final = state

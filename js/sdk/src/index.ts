@@ -39,7 +39,13 @@ export {
   type BucketRange,
   type HttpMetadata,
 } from "./bucket.js"
-export { PostgresBinding, parseConnectionString, type PostgresConnectionInfo } from "./postgres.js"
+export {
+  PostgresBinding,
+  parseConnectionString,
+  connectionInfo,
+  passwordVariable,
+  type PostgresConnectionInfo,
+} from "./postgres.js"
 export type { BindingKind, FetchLike, PostgresRole } from "./transport.js"
 export {
   OpngwError,

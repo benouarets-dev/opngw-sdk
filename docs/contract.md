@@ -65,10 +65,11 @@ differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts`
 ## PostgreSQL
 
 `GET /v1/postgres/{name}?role=app|owner` → `{"connection_string", "host", "port", "database",
-"user", "password"}` (standalone databases only). The SDKs cache the answer per role. Go builds
-the application role's connection string from `OPNGW_BINDINGS` and the password variable without
-a call when both are there (always so for an own instance), and keeps the proxy's string only when
-it parses back to the same user and password (otherwise it builds an escaped one).
+"user", "password"}` (standalone databases only). The SDKs cache the answer per role. Both
+build the application role's connection string from `OPNGW_BINDINGS` and the password variable
+without a call when both are there (always so for an own instance, which the proxy does not
+serve), and keep the proxy's string only when it parses back to the same host, database, user
+and password (otherwise they build an escaped one).
 
 ## Errors
 

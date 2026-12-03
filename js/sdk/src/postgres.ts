@@ -29,12 +29,48 @@ export function parseConnectionString(connectionString: string): PostgresConnect
   }
   return {
     connectionString,
-    host: decodeURIComponent(url.hostname),
+    host: decodeURIComponent(url.hostname.replace(/^\[(.*)\]$/, "$1")),
     port: url.port ? Number(url.port) : 5432,
     database: decodeURIComponent(url.pathname.replace(/^\//, "")),
     user: decodeURIComponent(url.username),
     password: decodeURIComponent(url.password),
   }
+}
+
+/** `OPNGW_BINDING_<NAME>_PASSWORD`: the name in upper case, `-` and `.` as `_`. */
+export function passwordVariable(name: string): string {
+  return `OPNGW_BINDING_${name.replace(/[-.]/g, "_").toUpperCase()}_PASSWORD`
+}
+
+/**
+ * Connection values with a connection string: the given one (the proxy's, which may carry
+ * parameters of its own) when it parses back to the same values, else a correctly escaped one.
+ */
+export function connectionInfo(
+  values: { host: string; port?: number; database: string; user: string; password: string },
+  given?: string,
+): PostgresConnectionInfo {
+  const port = values.port || 5432
+  const info = { ...values, port }
+  if (given) {
+    try {
+      const parsed = parseConnectionString(given)
+      if (
+        parsed.host === values.host &&
+        parsed.database === values.database &&
+        parsed.user === values.user &&
+        parsed.password === values.password
+      ) {
+        return { ...info, connectionString: given }
+      }
+    } catch {
+      // not a connection string: build one
+    }
+  }
+  const host = values.host.includes(":") ? `[${values.host}]` : values.host
+  // The environment's network is private; the proxy answers SSLRequest with N.
+  const connectionString = `postgres://${encodeURIComponent(values.user)}:${encodeURIComponent(values.password)}@${host}:${port}/${encodeURIComponent(values.database)}?sslmode=disable`
+  return { ...info, connectionString }
 }
 
 /**

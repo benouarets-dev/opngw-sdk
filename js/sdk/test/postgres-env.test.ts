@@ -2,6 +2,9 @@ import { afterAll, beforeAll, expect, test } from "vitest"
 import {
   bindingNames,
   ConfigurationError,
+  connectionInfo,
+  parseConnectionString,
+  passwordVariable,
   createEnv,
   loadEnv,
   parseBindings,
@@ -90,4 +93,44 @@ test("network failures are UnavailableError", async () => {
   await expect(sqlite("cache", e).prepare("SELECT 1").all()).rejects.toBeInstanceOf(
     UnavailableError,
   )
+})
+
+test("the application role comes from OPNGW_BINDINGS and the password variable without a call", async () => {
+  const before = server.requests.length
+  const e = createEnv({
+    vars: {
+      OPNGW_BINDINGS_URL: server.url,
+      OPNGW_BINDINGS: JSON.stringify({
+        "own-db": { kind: "postgres", host: "own-db", port: 5432, database: "shop", user: "app" },
+      }),
+      OPNGW_BINDING_OWN_DB_PASSWORD: "p@ss/w:rd?",
+    },
+  })
+  const db = postgres("own-db", e)
+  // Ready synchronously, nothing asked.
+  expect(db.connectionString).toBe(
+    "postgres://app:p%40ss%2Fw%3Ard%3F@own-db:5432/shop?sslmode=disable",
+  )
+  expect(db.password).toBe("p@ss/w:rd?")
+  expect((await db.info()).user).toBe("app")
+  expect(server.requests.length).toBe(before)
+  expect(passwordVariable("my-db.x")).toBe("OPNGW_BINDING_MY_DB_X_PASSWORD")
+})
+
+test("a connection string that does not read back to the values is rebuilt escaped", () => {
+  expect(
+    connectionInfo(
+      { host: "db", port: 5432, database: "shop", user: "app", password: "a b@c/d" },
+      "postgres://app:a b@c/d@db:5432/shop?sslmode=disable",
+    ).connectionString,
+  ).toBe("postgres://app:a%20b%40c%2Fd@db:5432/shop?sslmode=disable")
+  const kept = "postgres://app:x@db:5432/shop?sslmode=disable&application_name=a"
+  expect(
+    connectionInfo({ host: "db", port: 5432, database: "shop", user: "app", password: "x" }, kept)
+      .connectionString,
+  ).toBe(kept)
+  expect(
+    connectionInfo({ host: "::1", database: "d", user: "u", password: "p" }).connectionString,
+  ).toBe("postgres://u:p@[::1]:5432/d?sslmode=disable")
+  expect(parseConnectionString("postgres://u:p@[::1]:5432/d").host).toBe("::1")
 })

@@ -118,7 +118,10 @@ const owner = await env.db.info("owner") // the owner role, e.g. for migrations
 ```
 
 After `info()`, or with `await loadEnv()` at startup, the synchronous getters work:
-`env.db.connectionString`, `.host`, `.port`, `.user`, `.password` and `.database`.
+`env.db.connectionString`, `.host`, `.port`, `.user`, `.password` and `.database`. When
+`OPNGW_BINDINGS` describes the database (host, port, database, user) and
+`OPNGW_BINDING_<NAME>_PASSWORD` is set, as the runner does, the application role is ready
+without a call; that's also the only way to reach an application's own instance.
 
 The proxy pools per transaction. Don't use session state: `SET` without `LOCAL`, `LISTEN`, and
 advisory locks held across transactions.
