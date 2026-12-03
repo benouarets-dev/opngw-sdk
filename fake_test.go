@@ -1,14 +1,20 @@
 package opngw
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeProxy is an in-process bindings proxy that speaks RPC v1 (ADR-0083) as the tests need it.
@@ -154,11 +160,174 @@ func lookupFrom(vars map[string]string) func(string) (string, bool) {
 	}
 }
 
-// fakeBucket is filled in by the bucket tests.
-type fakeBucket struct{}
+// fakeBucket is an in-memory bucket behind the fake proxy, with the object semantics of RPC v1.
+type fakeBucket struct {
+	mu      sync.Mutex
+	objects map[string]*fakeObject
+	lastPut struct {
+		chunked bool
+		length  int64
+	}
+}
 
-func newFakeBucket() *fakeBucket { return &fakeBucket{} }
+type fakeObject struct {
+	data     []byte
+	etag     string
+	modified time.Time
+	header   http.Header // content-type, cache-control, …, x-opngw-meta-*
+}
+
+func newFakeBucket() *fakeBucket { return &fakeBucket{objects: map[string]*fakeObject{}} }
 
 func (b *fakeBucket) serve(w http.ResponseWriter, r *http.Request, rest string) {
-	fail(w, r, 404, "unknown_call", "unknown call")
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rest == "objects" {
+		if r.Method != http.MethodGet {
+			fail(w, r, 405, "method_not_allowed", "GET")
+			return
+		}
+		b.list(w, r)
+		return
+	}
+	raw, ok := strings.CutPrefix(rest, "objects/")
+	if !ok {
+		fail(w, r, 404, "unknown_call", "unknown call")
+		return
+	}
+	key, err := url.PathUnescape(raw)
+	if err != nil || key == "" || len(key) > 1024 {
+		fail(w, r, 400, "invalid", "a key has 1 to 1024 bytes")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		b.get(w, r, key)
+	case http.MethodPut:
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			fail(w, r, 400, "invalid", "the body broke off")
+			return
+		}
+		b.lastPut.chunked = len(r.TransferEncoding) > 0 && r.TransferEncoding[0] == "chunked"
+		b.lastPut.length = r.ContentLength
+		header := http.Header{}
+		for name, values := range r.Header {
+			switch name {
+			case "Content-Type", "Content-Language", "Content-Disposition", "Content-Encoding", "Cache-Control":
+				header[name] = values
+			default:
+				if strings.HasPrefix(name, "X-Opngw-Meta-") {
+					header[name] = values
+				}
+			}
+		}
+		sum := md5.Sum(data)
+		o := &fakeObject{data: data, etag: hex.EncodeToString(sum[:]), modified: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC), header: header}
+		b.objects[key] = o
+		writeJSON(w, 200, map[string]any{"key": key, "size": len(data), "etag": o.etag})
+	case http.MethodDelete:
+		delete(b.objects, key)
+		w.WriteHeader(204)
+	default:
+		fail(w, r, 405, "method_not_allowed", "GET, HEAD, PUT, DELETE")
+	}
+}
+
+func (b *fakeBucket) get(w http.ResponseWriter, r *http.Request, key string) {
+	o, ok := b.objects[key]
+	if !ok {
+		fail(w, r, 404, "object_not_found", "no such object")
+		return
+	}
+	quoted := `"` + o.etag + `"`
+	if m := r.Header.Get("If-Match"); m != "" && m != "*" && m != quoted {
+		fail(w, r, 412, "precondition_failed", "the entity tag does not match")
+		return
+	}
+	h := w.Header()
+	for name, values := range o.header {
+		h[name] = values
+	}
+	h.Set("ETag", quoted)
+	h.Set("Last-Modified", o.modified.Format(http.TimeFormat))
+	if m := r.Header.Get("If-None-Match"); m != "" && (m == "*" || m == quoted) {
+		w.WriteHeader(304)
+		return
+	}
+	size := int64(len(o.data))
+	first, last, status := int64(0), size-1, 200
+	if spec, ok := strings.CutPrefix(r.Header.Get("Range"), "bytes="); ok {
+		from, to, _ := strings.Cut(spec, "-")
+		switch {
+		case from == "":
+			n, _ := strconv.ParseInt(to, 10, 64)
+			first = max(size-n, 0)
+		default:
+			first, _ = strconv.ParseInt(from, 10, 64)
+			if to != "" {
+				last, _ = strconv.ParseInt(to, 10, 64)
+				last = min(last, size-1)
+			}
+		}
+		if first >= size {
+			h.Del("ETag")
+			h.Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+			fail(w, r, 416, "range_not_satisfiable", "the range is outside the object")
+			return
+		}
+		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, size))
+		status = 206
+	}
+	h.Set("Content-Length", strconv.FormatInt(last-first+1, 10))
+	w.WriteHeader(status)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(o.data[first : last+1])
+	}
+}
+
+func (b *fakeBucket) list(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	prefix, delimiter, cursor := q.Get("prefix"), q.Get("delimiter"), q.Get("cursor")
+	limit := 1000
+	if l := q.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > 1000 {
+			fail(w, r, 400, "invalid", "limit is 1 to 1000")
+			return
+		}
+		limit = n
+	}
+	keys := make([]string, 0, len(b.objects))
+	for k := range b.objects {
+		if strings.HasPrefix(k, prefix) && k > cursor {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	objects := []any{}
+	prefixes := []string{}
+	seen := map[string]bool{}
+	var next any
+	count := 0
+	for _, k := range keys {
+		if count == limit {
+			next = keys[count-1]
+			break
+		}
+		if delimiter != "" {
+			if i := strings.Index(k[len(prefix):], delimiter); i >= 0 {
+				p := k[:len(prefix)+i+len(delimiter)]
+				if !seen[p] {
+					seen[p] = true
+					prefixes = append(prefixes, p)
+				}
+				continue
+			}
+		}
+		o := b.objects[k]
+		objects = append(objects, map[string]any{"key": k, "size": len(o.data), "etag": o.etag, "uploaded": o.modified.Format("2006-01-02T15:04:05.000Z")})
+		count++
+	}
+	writeJSON(w, 200, map[string]any{"objects": objects, "prefixes": prefixes, "truncated": next != nil, "cursor": next})
 }

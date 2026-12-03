@@ -24,11 +24,13 @@ const errorHeader = "x-opngw-error"
 const maxErrorBody = 64 << 10
 
 // defaultClient talks to the proxy inside the environment's network: never through an HTTP
-// proxy from the environment (HTTP_PROXY would otherwise catch http://opngw-bindings), and with
+// proxy from the environment (HTTP_PROXY would otherwise catch http://opngw-bindings), without
+// transparent decompression (objects stored with content-encoding come back as stored), and with
 // enough idle connections for concurrent calls. No overall timeout: bodies stream; use contexts.
 var defaultClient = func() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil
+	t.DisableCompression = true
 	t.MaxIdleConnsPerHost = 64
 	return &http.Client{Transport: t}
 }()
