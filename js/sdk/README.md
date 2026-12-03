@@ -68,6 +68,8 @@ await db.exec("create table a (x); create table b (y);") // split at top-level s
 - You can bind `null`, numbers, bigints, strings, booleans (sent as 0/1), `Uint8Array` and
   `ArrayBuffer`. Blobs come back as `Uint8Array`.
 - SQL errors throw `SqliteError` with the query API's `code`.
+- For typed queries and migrations, use the binding with Strata (`@opngw/strata`, its own
+  package): `createDb(bindingDriver(env.cache), { schema })`.
 
 ## Buckets (R2-like)
 

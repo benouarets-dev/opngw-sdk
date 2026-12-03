@@ -1,12 +1,12 @@
 # opngw SDKs
 
 Client libraries for applications that run on [opngw](https://opngw.com): bindings to the data
-services of their environment, and **Strata**, the opngw ORM.
+services of their environment. **Strata**, the opngw ORM, has its own repository and package:
+[opngw-strata](https://github.com/benouarets-dev/opngw-strata) (`@opngw/strata`).
 
 | Language | Package | Folder | Status |
 | --- | --- | --- | --- |
 | TypeScript / JavaScript | `@opngw/sdk` | [`js/sdk`](js/sdk) | 0.1 |
-| TypeScript / JavaScript | `@opngw/strata` | [`js/strata`](js/strata) | 0.1 |
 | Go | `github.com/benouarets-dev/opngw-sdk/go` | [`go/`](go) | planned |
 
 Python, Rust, .NET and Java follow the Go SDK, organized like the TypeScript one.
@@ -30,9 +30,9 @@ URL, an in-memory bucket).
 
 ```
 docs/          the bindings RPC contract as the SDKs use it
-js/            pnpm workspace: sdk (@opngw/sdk) and strata (@opngw/strata)
-go/            Go SDK and Strata codegen (next)
-scripts/       check.sh, the gate before every commit
+js/            pnpm workspace: sdk (@opngw/sdk)
+go/            Go SDK (next)
+scripts/       check.sh (the gate before every commit), publish.sh (release fallback)
 ```
 
 ## Development
@@ -42,8 +42,20 @@ scripts/check.sh            # install, prettier, eslint, typecheck, tests, build
 cd js && pnpm test          # tests only
 ```
 
-`check.sh` starts a throwaway `pgvector/pgvector:pg18` container (port 55433) for the PostgreSQL
-integration tests when Docker is reachable and removes it afterwards.
+## Release
+
+`@opngw/sdk` is released on its own, independently of `@opngw/strata`:
+
+1. Raise `version` in `js/sdk/package.json` (`X.Y.Z`, or `X.Y.Z-beta.N` for a beta) and commit.
+2. Run `scripts/check.sh`, then tag and push: `git tag -a vX.Y.Z -m "@opngw/sdk X.Y.Z"`,
+   `git push origin vX.Y.Z`.
+3. The workflow `.github/workflows/release.yml` runs the gate and
+   `npm publish --access public --provenance` for `js/sdk` under the dist-tag `latest`, or `beta`
+   for a prerelease. It needs the secret `NPM_TOKEN` or npm trusted publishing for this repository.
+
+Fallback from a machine: `scripts/publish.sh` (gate, `npm publish`, local tag; no provenance).
+`OPNGW_PUBLISH_DRY_RUN=1 scripts/publish.sh` shows what would be published. The Go module will be
+tagged `go/vX.Y.Z`, which the workflow ignores.
 
 ## License
 

@@ -11,4 +11,3 @@ coverage/
 *.db
 *.db-wal
 *.db-shm
-HANDOFF.md

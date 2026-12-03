@@ -8,6 +8,6 @@ TypeScript packages, and follows the same bindings RPC contract (ADR-0083, versi
 - a SQLite binding with `Prepare(sql).Bind(…).All/First/Run` and `Batch`, a bucket binding
   (`Get/Put/Head/List/Delete` with `io.Reader` bodies) and a PostgreSQL binding that hands pgx a
   connection string;
-- **Strata codegen for Go:** the TypeScript schema stays the source of truth; a generator emits typed
+- **Strata codegen for Go** (in [opngw-strata](https://github.com/benouarets-dev/opngw-strata)): the TypeScript schema stays the source of truth; a generator emits typed
   Go models and query functions (pgx for PostgreSQL, the SQLite binding for SQLite) that use the same
   migrations. This is what Manduo's Go API needs.

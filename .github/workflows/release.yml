@@ -1,0 +1,67 @@
+# Release of @opngw/sdk: a tag v<version> runs the gate (scripts/check.sh) and publishes the
+# package js/sdk to npm with provenance. This is the only workflow; quality gates otherwise stay
+# local. Tags of the Go module (go/vX.Y.Z) do not match and publish nothing.
+#
+# Channels: a tag vX.Y.Z publishes under the npm dist-tag `latest`; a tag with a prerelease suffix,
+# e.g. vX.Y.Z-beta.N, under `beta`.
+#
+# Needs the repository secret NPM_TOKEN (an npm automation or granular token with publish rights on
+# the @opngw scope), or npm trusted publishing configured for this repository and workflow.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish again (e.g. v0.1.0)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - id: version
+        name: Version and channel
+        run: |
+          version="$(node -p 'require("./js/sdk/package.json").version')"
+          [ "v$version" = "$TAG" ] || { echo "tag $TAG does not match js/sdk/package.json version $version" >&2; exit 1; }
+          if echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            dist_tag=latest
+          elif echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$'; then
+            dist_tag=beta
+          else
+            echo "version $version is neither X.Y.Z nor X.Y.Z-beta.N" >&2
+            exit 1
+          fi
+          echo "dist_tag=$dist_tag" >>"$GITHUB_OUTPUT"
+      - name: pnpm
+        run: npm install -g pnpm@11.17.0
+      - name: Gate (scripts/check.sh)
+        run: scripts/check.sh
+      - name: Publish to npm
+        working-directory: js/sdk
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public --provenance --tag "${{ steps.version.outputs.dist_tag }}"
