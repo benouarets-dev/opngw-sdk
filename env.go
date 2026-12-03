@@ -206,11 +206,8 @@ func (e *Env) rpc(name, override string) (*rpc, error) {
 // binding returns the cached binding of that name or builds it with build.
 func (e *Env) binding(name string, kind Kind, build func(BindingConfig) (any, error)) (any, error) {
 	e.mu.Lock()
-	if b, ok := e.bindings[name]; ok {
-		e.mu.Unlock()
-		return b, nil
-	}
 	c, ok := e.configs[name]
+	cached, isCached := e.bindings[name]
 	known := make([]string, 0, len(e.configs))
 	for n := range e.configs {
 		known = append(known, n)
@@ -226,6 +223,9 @@ func (e *Env) binding(name string, kind Kind, build func(BindingConfig) (any, er
 	}
 	if c.Kind != kind {
 		return nil, newError(name, "wrong_kind", fmt.Sprintf("it is a %s binding, not %s", c.Kind, kind), ErrWrongKind)
+	}
+	if isCached {
+		return cached, nil
 	}
 	if c.File != "" || c.Memory {
 		return nil, newError(name, "unsupported", "local files and in-memory buckets are not supported by the Go SDK", ErrConfiguration)
