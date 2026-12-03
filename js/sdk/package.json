@@ -1,0 +1,39 @@
+{
+  "name": "@opngw/sdk",
+  "version": "0.1.0",
+  "description": "Bindings client for applications on opngw: SQLite (D1-like), buckets (R2-like) and PostgreSQL (Hyperdrive-like)",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "opngw",
+    "bindings",
+    "sqlite",
+    "d1",
+    "r2",
+    "hyperdrive"
+  ]
+}

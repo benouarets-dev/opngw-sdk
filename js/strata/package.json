@@ -1,0 +1,44 @@
+{
+  "name": "@opngw/strata",
+  "version": "0.1.0",
+  "description": "Strata, the opngw ORM: schema as code, typed queries and SQL migrations for SQLite and PostgreSQL",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12"
+  },
+  "bin": {
+    "strata": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./migrate": {
+      "types": "./dist/migrate/index.d.ts",
+      "default": "./dist/migrate/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@opngw/sdk": "workspace:*"
+  },
+  "keywords": [
+    "opngw",
+    "orm",
+    "sqlite",
+    "postgresql",
+    "migrations"
+  ]
+}

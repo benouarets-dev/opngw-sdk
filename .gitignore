@@ -1,0 +1,14 @@
+.DS_Store
+.idea/
+.vscode/
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+.env
+.env.*
+*.log
+*.db
+*.db-wal
+*.db-shm
+HANDOFF.md

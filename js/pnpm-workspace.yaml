@@ -1,0 +1,5 @@
+packages:
+  - sdk
+  - strata
+minimumReleaseAgeExclude:
+  - prettier@3.10.2
