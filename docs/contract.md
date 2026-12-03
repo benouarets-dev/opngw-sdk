@@ -102,3 +102,11 @@ object unless the message names the binding, elsewhere the binding.
 TypeScript differs from Go only where R2 or D1 answer differently (conditions, `null` for a
 missing object) and where `fetch` decides: it decodes bodies stored with `content-encoding`
 (`gzip`, `br`, `deflate`) while reading them, Go returns them as stored.
+
+## Contract tests
+
+`integration/contract_test.go` (Go) and `js/sdk/test/contract.test.ts` (TypeScript) check the
+points above against a real proxy: opngw-agent's test-only RPC server
+(`scripts/bindings-rpc-test-server.sh` there; the server exists only in the agent's test binary)
+in front of a real storage node and database node. Set `OPNGW_SDK_TEST_RPC_URL` (or run
+`scripts/contract-tests.sh <url>`); without it they are skipped.

@@ -1,0 +1,294 @@
+/**
+ * Contract tests against a real bindings proxy: opngw-agent's test-only RPC server
+ * (scripts/bindings-rpc-test-server.sh there) in front of a real storage node and database node.
+ * Set OPNGW_SDK_TEST_RPC_URL (e.g. http://127.0.0.1:7787); skipped otherwise. The server's
+ * bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db (PostgreSQL).
+ */
+import { describe, expect, test } from "vitest"
+import {
+  BindingNotFoundError,
+  bindingNames,
+  bucket,
+  InvalidRequestError,
+  loadEnv,
+  parseConnectionString,
+  postgres,
+  RangeNotSatisfiableError,
+  sqlite,
+  SqliteError,
+  TooLargeError,
+  UnavailableError,
+  WrongKindError,
+  type BucketBinding,
+  type Env,
+} from "../src/index.js"
+import { errorFromResponse } from "../src/transport.js"
+
+const url = process.env.OPNGW_SDK_TEST_RPC_URL ?? ""
+const run = `ts-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+
+describe.skipIf(!url)("contract against a real bindings proxy", () => {
+  let env: Env
+  let files: BucketBinding
+  const key = (k: string) => `${run}/${k}`
+
+  test("discovery", async () => {
+    env = await loadEnv({ vars: { OPNGW_BINDINGS_URL: url } })
+    files = bucket("files", env)
+    expect(bindingNames(env).sort()).toEqual(["cache", "db", "files", "gone"])
+    const listing = (await (await fetch(`${url}/v1/bindings`)).json()) as {
+      version: number
+      bindings: Record<string, Record<string, unknown>>
+    }
+    expect(listing.version).toBe(1)
+    expect(listing.bindings.db).toMatchObject({
+      kind: "postgres",
+      database: "shop",
+      user: "shop_app",
+    })
+    expect(listing.bindings.db).not.toHaveProperty("password")
+  })
+
+  test("unknown calls and methods", async () => {
+    const unknown = await errorFromResponse(await fetch(`${url}/v1/nope`), "c")
+    expect(unknown).toMatchObject({ name: "UnknownCallError", code: "unknown_call", status: 404 })
+    const method = await errorFromResponse(
+      await fetch(`${url}/v1/bindings`, { method: "POST" }),
+      "c",
+    )
+    expect(method).toMatchObject({ name: "MethodNotAllowedError", status: 405, allow: "GET" })
+    const head = await fetch(`${url}/v1/buckets/files/objects/${run}`, { method: "PATCH" })
+    expect(head.status).toBe(405)
+    expect(head.headers.get("x-opngw-error")).toBe("method_not_allowed")
+  })
+
+  test("SQLite: rows, 64-bit integers, booleans, errors", async () => {
+    const db = sqlite("cache", env)
+    const table = `t_${run.replace(/-/g, "_")}`
+    await db.exec(
+      `CREATE TABLE ${table} (id INTEGER PRIMARY KEY, big INTEGER, flag INTEGER, data BLOB, r REAL)`,
+    )
+    const max = 2n ** 63n - 1n
+    const ins = await db
+      .prepare(`INSERT INTO ${table} (id, big, flag, data, r) VALUES (?, ?, ?, ?, ?)`)
+      .bind(max, -(2n ** 63n), true, new Uint8Array([0, 255]), 1.5)
+      .run()
+    expect(ins.meta.changes).toBe(1)
+    expect(ins.meta.last_row_id).toBe("9223372036854775807")
+    const row = await db.prepare(`SELECT id, big, flag, data, r FROM ${table}`).first()
+    expect(row).toEqual({
+      id: "9223372036854775807",
+      big: "-9223372036854775808",
+      flag: 1,
+      data: new Uint8Array([0, 255]),
+      r: 1.5,
+    })
+    expect(
+      await db
+        .prepare("SELECT ? AS v")
+        .bind(2 ** 53 - 1)
+        .first("v"),
+    ).toBe(2 ** 53 - 1)
+    expect(await db.prepare("SELECT ? AS v").bind(false).first("v")).toBe(0)
+    const err = await db
+      .prepare("SELECT * FROM missing_table")
+      .all()
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(SqliteError)
+    expect(err).toMatchObject({ code: "sql", status: 400 })
+    await expect(
+      db.batch([
+        db.prepare(`INSERT INTO ${table} (id) VALUES (1)`),
+        db.prepare("INSERT INTO nowhere VALUES (1)"),
+      ]),
+    ).rejects.toBeInstanceOf(SqliteError)
+    expect(await db.prepare(`SELECT count(*) AS n FROM ${table}`).first("n")).toBe(1)
+    await db.exec(`DROP TABLE ${table}`)
+  })
+
+  test("binding errors", async () => {
+    const e = await loadEnv({
+      vars: { OPNGW_BINDINGS_URL: url },
+      bindings: {
+        nope: { kind: "sqlite" },
+        nobucket: { kind: "bucket" },
+        files2: { kind: "sqlite", url },
+      },
+    })
+    await expect(sqlite("nope", e).prepare("SELECT 1").all()).rejects.toBeInstanceOf(
+      BindingNotFoundError,
+    )
+    const wrong = await loadEnv({
+      vars: { OPNGW_BINDINGS_URL: url },
+      bindings: { files: { kind: "sqlite" } },
+    })
+    await expect(sqlite("files", wrong).prepare("SELECT 1").all()).rejects.toBeInstanceOf(
+      WrongKindError,
+    )
+    await expect(sqlite("gone", env).prepare("SELECT 1").all()).rejects.toBeInstanceOf(
+      UnavailableError,
+    )
+    const missing = bucket("nobucket", e)
+    await expect(missing.get("x")).rejects.toBeInstanceOf(BindingNotFoundError)
+    await expect(missing.head("x")).rejects.toBeInstanceOf(BindingNotFoundError)
+    await expect(missing.put("x", "y")).rejects.toBeInstanceOf(BindingNotFoundError)
+    await expect(missing.delete("x")).rejects.toBeInstanceOf(BindingNotFoundError)
+    await expect(missing.list()).rejects.toBeInstanceOf(BindingNotFoundError)
+  })
+
+  test("buckets: put, get, head, metadata, ranges", async () => {
+    const httpMetadata = {
+      contentType: "text/plain; charset=utf-8",
+      contentLanguage: "de",
+      contentDisposition: 'attachment; filename="a.txt"',
+      cacheControl: "max-age=60",
+    }
+    const put = await files.put(key("a.txt"), "hello world", {
+      httpMetadata,
+      customMetadata: { Owner: "ada", "trace-id": "1 2 3" },
+    })
+    expect(put).toMatchObject({ key: key("a.txt"), size: 11 })
+    const got = await files.get(key("a.txt"))
+    expect(got).toMatchObject({ size: 11, etag: put.etag, httpMetadata })
+    expect(got?.customMetadata).toEqual({ owner: "ada", "trace-id": "1 2 3" })
+    expect(got?.uploaded.getTime()).toBeGreaterThan(Date.now() - 600_000)
+    expect(await got?.text()).toBe("hello world")
+    const head = await files.head(key("a.txt"))
+    expect(head).toMatchObject({ size: 11, etag: put.etag, httpMetadata })
+    const part = await files.get(key("a.txt"), { range: { offset: 6 } })
+    expect(part).toMatchObject({ size: 11, range: { offset: 6, length: 5 } })
+    expect(await part?.text()).toBe("world")
+    const tail = await files.get(key("a.txt"), { range: { suffix: 3 } })
+    expect(await tail?.text()).toBe("rld")
+    const err = await files
+      .get(key("a.txt"), { range: { offset: 50, length: 2 } })
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(RangeNotSatisfiableError)
+    expect(err).toMatchObject({ code: "range_not_satisfiable", status: 416, size: 11 })
+  })
+
+  test("buckets: conditions like R2", async () => {
+    const put = await files.put(key("c.txt"), "v1")
+    const hit = await files.get(key("c.txt"), { onlyIf: { etagMatches: put.etag } })
+    expect(hit && "body" in hit && (await hit.text())).toBe("v1")
+    const miss = await files.get(key("c.txt"), { onlyIf: { etagMatches: "nope" } })
+    expect(miss).not.toBeNull()
+    expect(miss && "body" in miss).toBe(false)
+    expect(miss).toMatchObject({ size: 2, etag: put.etag })
+    const same = await files.get(key("c.txt"), { onlyIf: { etagDoesNotMatch: put.etag } })
+    expect(same && "body" in same).toBe(false)
+    expect(same).toMatchObject({ size: 2, etag: put.etag })
+    const star = await files.get(key("c.txt"), { onlyIf: new Headers({ "if-none-match": "*" }) })
+    expect(star && "body" in star).toBe(false)
+    const changed = await files.get(key("c.txt"), { onlyIf: { etagDoesNotMatch: "old" } })
+    expect(changed && "body" in changed && (await changed.text())).toBe("v1")
+    expect(await files.get(key("none"), { onlyIf: { etagMatches: "x" } })).toBeNull()
+  })
+
+  test("buckets: metadata limits", async () => {
+    const ok = { a: "x".repeat(1024), b: "y".repeat(1022) }
+    await files.put(key("m1"), "x", { customMetadata: ok })
+    expect((await files.head(key("m1")))?.customMetadata).toEqual(ok)
+    await expect(
+      files.put(key("m2"), "x", { customMetadata: { ...ok, b: "y".repeat(1023) } }),
+    ).rejects.toBeInstanceOf(TooLargeError)
+    // What the SDK refuses, the proxy refuses too.
+    const tooLarge = await fetch(`${url}/v1/buckets/files/objects/${run}/m3`, {
+      method: "PUT",
+      headers: { "x-opngw-meta-a": "x".repeat(1024), "x-opngw-meta-b": "y".repeat(1023) },
+      body: "x",
+    })
+    expect(tooLarge.status).toBe(413)
+    expect(tooLarge.headers.get("x-opngw-error")).toBe("too_large")
+    await expect(files.put(key("m4"), "x", { customMetadata: { a: "ü" } })).rejects.toBeInstanceOf(
+      InvalidRequestError,
+    )
+  })
+
+  test("buckets: keys", async () => {
+    const keys = [
+      "ü/ß €.txt",
+      "a b+c%20d?e#f&g=h",
+      "a/./b",
+      "x/../y",
+      "../up",
+      "trail/",
+      "a//b",
+      "(1)!*'~",
+      "k".repeat(1024 - run.length - 1),
+    ]
+    for (const k of keys) {
+      const put = await files.put(key(k), k)
+      expect(put.key).toBe(key(k))
+      expect(await (await files.get(key(k)))?.text()).toBe(k)
+    }
+    const listed = []
+    let cursor: string | undefined
+    do {
+      const page = await files.list({ prefix: `${run}/`, limit: 3, ...(cursor ? { cursor } : {}) })
+      listed.push(...page.objects.map((o) => o.key))
+      cursor = page.truncated ? page.cursor : undefined
+    } while (cursor)
+    for (const k of keys) expect(listed).toContain(key(k))
+    await expect(files.put(key("k".repeat(1024)), "x")).rejects.toBeInstanceOf(InvalidRequestError)
+  })
+
+  test("buckets: list with delimiter, streamed bodies, delete", async () => {
+    await files.put(key("dir/one"), "1")
+    await files.put(key("dir/sub/two"), "2")
+    const top = await files.list({ prefix: key("dir/"), delimiter: "/" })
+    expect(top.objects.map((o) => o.key)).toEqual([key("dir/one")])
+    expect(top.delimitedPrefixes).toEqual([key("dir/sub/")])
+    expect(top.objects[0]?.uploaded.toISOString()).toMatch(/Z$/)
+    expect(top.cursor).toBeUndefined()
+
+    const chunk = new Uint8Array(1 << 20).fill(9)
+    let sent = 0
+    const total = 9
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (sent++ < total) c.enqueue(chunk)
+        else c.close()
+      },
+    })
+    const big = await files.put(key("big.bin"), stream)
+    expect(big.size).toBe(total << 20)
+    expect(big.etag).toMatch(/-2$/)
+    const got = await files.get(key("big.bin"), { range: { suffix: 4 } })
+    expect(await got?.bytes()).toEqual(new Uint8Array([9, 9, 9, 9]))
+
+    await files.delete([key("dir/one"), key("never")])
+    expect(await files.get(key("dir/one"))).toBeNull()
+    expect(await files.head(key("dir/one"))).toBeNull()
+  })
+
+  test("PostgreSQL accessor", async () => {
+    const db = postgres("db", env)
+    const app = await db.info()
+    expect(app).toMatchObject({
+      host: "db",
+      port: 5432,
+      database: "shop",
+      user: "shop_app",
+      password: "app p@ss/word",
+    })
+    expect(app.connectionString).toBe(
+      "postgres://shop_app:app%20p%40ss%2Fword@db:5432/shop?sslmode=disable",
+    )
+    const owner = await db.info("owner")
+    expect(owner).toMatchObject({ user: "shop_owner", password: "owner-secret" })
+    expect(owner.connectionString).toMatch(/^postgres:\/\/shop_owner:owner-secret@db:5432\/shop/)
+    const raw = await fetch(`${url}/v1/postgres/db?role=root`)
+    expect(raw.status).toBe(400)
+    // The proxy's own connection string reads back to its values (escaped userinfo).
+    const answer = (await (await fetch(`${url}/v1/postgres/db?role=app`)).json()) as {
+      connection_string: string
+    }
+    expect(parseConnectionString(answer.connection_string)).toMatchObject({
+      host: "db",
+      database: "shop",
+      user: "shop_app",
+      password: "app p@ss/word",
+    })
+  })
+})

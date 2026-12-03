@@ -6,6 +6,11 @@
 # OPNGW_SDK_TEST_PG_URL is set, or when ~/.config/opngw-dev-pg-url holds a connection URL (the
 # shared dev server; never commit it). They only connect and query, nothing is created.
 # OPNGW_SKIP_PG=1 skips them.
+#
+# The contract tests of both SDKs against a real bindings proxy (integration/contract_test.go,
+# js/sdk/test/contract.test.ts) run when OPNGW_SDK_TEST_RPC_URL points at one: opngw-agent's
+# test-only server (scripts/bindings-rpc-test-server.sh there). scripts/contract-tests.sh runs
+# only those.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -45,6 +50,7 @@ elif [ -z "${OPNGW_SDK_TEST_PG_URL:-}" ] && [ -r "$HOME/.config/opngw-dev-pg-url
   export OPNGW_SDK_TEST_PG_URL
 fi
 [ -n "${OPNGW_SDK_TEST_PG_URL:-}" ] || echo "OPNGW_SDK_TEST_PG_URL not set: PostgreSQL integration tests are skipped" >&2
+[ -n "${OPNGW_SDK_TEST_RPC_URL:-}" ] || echo "OPNGW_SDK_TEST_RPC_URL not set: contract tests against a real bindings proxy are skipped" >&2
 step "Go: integration tests (integration module)"
 (cd integration && go vet ./... && go test -count=1 ./...)
 
