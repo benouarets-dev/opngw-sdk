@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publishes @opngw/sdk (js/sdk) from this machine. Normally a pushed tag v<version> does this in GitHub
-# Actions (.github/workflows/release.yml, with npm provenance); this script is the fallback.
+# Actions (.github/workflows/release.yml, with npm provenance); this script is the fallback. The same
+# tag is the version of the Go module (the repository root): pushing it publishes the Go module.
 #
 #   scripts/publish.sh                          # version from js/sdk/package.json; tags v<version>
 #   OPNGW_PUBLISH_DRY_RUN=1 scripts/publish.sh  # gate and `npm publish --dry-run`, nothing published

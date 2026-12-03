@@ -61,6 +61,13 @@ jobs:
             exit 1
           fi
           echo "dist_tag=$dist_tag" >>"$GITHUB_OUTPUT"
+          # Go: from v2 on the module path must end in /v<major>.
+          major="${version%%.*}"
+          module="$(sed -n 's/^module //p' go.mod)"
+          if [ "$major" -ge 2 ] && [ "${module##*/}" != "v$major" ]; then
+            echo "tag $TAG needs module path .../v$major in go.mod, which says $module" >&2
+            exit 1
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version: stable

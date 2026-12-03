@@ -7,11 +7,17 @@ services of their environment. **Strata**, the opngw ORM, has its own repository
 | Language | Package | Folder | Status |
 | --- | --- | --- | --- |
 | TypeScript / JavaScript | `@opngw/sdk` | [`js/sdk`](js/sdk) | 0.1 |
-| Go | `github.com/benouarets-dev/opngw-sdk` (package `opngw`) | repository root | in development |
+| Go | `github.com/benouarets-dev/opngw-sdk` (package `opngw`) | repository root | 0.1 |
 
-Python, Rust, .NET and Java follow the Go SDK, organized like the TypeScript one.
+Python, Rust, .NET and Java follow, organized like the TypeScript and Go SDKs.
 
-## Bindings in one example
+The runner injects `OPNGW_BINDINGS_URL` and `OPNGW_BINDINGS` into every component; the SDKs speak
+the bindings RPC (version 1) of opngw's ADR-0083 ([as the SDKs read it](docs/contract.md)) to
+the shared bindings proxy of the host. Outside opngw the same binding names point at local
+resources (a PostgreSQL URL, a database node's query API; in TypeScript also a SQLite file and an
+in-memory bucket).
+
+## TypeScript
 
 ```ts
 import { env } from "@opngw/sdk"
@@ -21,10 +27,66 @@ await env.files.put(`receipts/${id}.pdf`, body) // bucket, like R2
 const pool = new pg.Pool({ connectionString: (await env.db.info()).connectionString }) // PostgreSQL, like Hyperdrive
 ```
 
-The runner injects `OPNGW_BINDINGS_URL` and `OPNGW_BINDINGS` into every component; the SDK speaks
-the bindings RPC (version 1) of [ADR-0083](docs/contract.md) to the shared bindings proxy of the
-host. Outside opngw the same binding names point at local resources (a SQLite file, a PostgreSQL
-URL, an in-memory bucket).
+See [`js/sdk`](js/sdk/README.md).
+
+## Go
+
+```sh
+go get github.com/benouarets-dev/opngw-sdk@vX.Y.Z   # or @latest
+```
+
+```go
+import opngw "github.com/benouarets-dev/opngw-sdk"
+
+env, err := opngw.FromEnv() // OPNGW_BINDINGS_URL, OPNGW_BINDINGS
+
+cache, err := env.SQLite("cache") // like D1
+res, err := cache.Prepare("select * from carts where id = ?").Bind(id).All(ctx)
+for _, row := range res.Rows {
+	var id int64
+	var name string
+	err = row.Scan(&id, &name)
+}
+_, err = cache.Batch(ctx, cache.Prepare("insert …").Bind(1), cache.Prepare("update …")) // one transaction
+
+files, err := env.Bucket("files") // like R2
+_, err = files.Put(ctx, "receipts/1.pdf", body, &opngw.PutOptions{
+	HTTPMetadata: opngw.HTTPMetadata{ContentType: "application/pdf"},
+})
+obj, err := files.Get(ctx, "receipts/1.pdf", &opngw.GetOptions{Range: &opngw.Range{Offset: 0, Length: 1024}})
+if errors.Is(err, opngw.ErrObjectNotFound) { /* 404 */ }
+defer obj.Body.Close()
+
+db, err := env.Postgres("db") // like Hyperdrive: hands your driver the pooled connection
+conn, err := db.Open(ctx, "pgx", opngw.RoleApp) // any registered database/sql driver
+dsn, err := db.ConnectionString(ctx)             // or the string, e.g. for pgxpool
+```
+
+- **Go-only, stdlib-only.** The module has no dependencies; no PostgreSQL driver is bundled.
+  Every call takes a `context.Context`; errors are `*opngw.Error` (code, status, binding) and match
+  their category with `errors.Is`: `ErrBindingNotFound`, `ErrObjectNotFound`, `ErrWrongKind`,
+  `ErrInvalid`, `ErrPreconditionFailed`, `ErrNotModified`, `ErrRangeNotSatisfiable`,
+  `ErrTooLarge`, `ErrUnavailable`, `ErrTimeout`, `ErrSQLite`, `ErrNoRows`, `ErrConfiguration`.
+- **SQLite values:** integers travel as exact 64-bit JSON numbers, floats keep their fraction,
+  booleans become 1/0, `[]byte` is a blob, `driver.Valuer` (e.g. `sql.NullString`) works.
+  Integers outside ±(2^53 − 1) come back as decimal strings (ADR-0083); `Row.Scan` into an integer
+  reads them exactly.
+- **Buckets:** `Put` streams any `io.Reader` (with a known length in one request, otherwise
+  chunked: the proxy stores long bodies in 8 MiB parts); `Get` supports ranges, `IfMatch` and
+  `IfNoneMatch`; `All` iterates over every page of a listing.
+- **PostgreSQL:** for an application's own instance the connection string is built from
+  `OPNGW_BINDINGS` and `OPNGW_BINDING_<NAME>_PASSWORD` without a call; standalone databases and
+  the owner role ask the proxy. The proxy pools by transaction: with pgx, add
+  `default_query_exec_mode=exec` to the connection string to stay pooled.
+- **Locally:** `opngw.New(opngw.Options{Bindings: …})`, or `OPNGW_BINDINGS` entries with
+  `"connectionString"` (PostgreSQL) or `"queryUrl"` and `"token"` (SQLite through a database
+  node's query API).
+- Go code runs in containers; isolates (opngw ADR-0086) run JavaScript, TypeScript and Wasm with
+  the TypeScript SDK.
+
+**Strata codegen for Go** comes in [opngw-strata](https://github.com/benouarets-dev/opngw-strata):
+the TypeScript schema stays the source of truth; a generator emits typed Go models and query
+functions (pgx for PostgreSQL, this module's SQLite binding for SQLite) on the same migrations.
 
 ## Layout
 
@@ -32,37 +94,48 @@ URL, an in-memory bucket).
 *.go, go.mod   Go SDK: the module github.com/benouarets-dev/opngw-sdk (package opngw)
 docs/          the bindings RPC contract as the SDKs use it
 js/            pnpm workspace: sdk (@opngw/sdk)
-scripts/       check.sh (the gate before every commit), publish.sh (release fallback), Go tools
+integration/   Go integration tests against real services (own module, pgx)
+scripts/       check.sh (the gate before every commit), publish.sh (release fallback),
+               modzip (own Go module: builds the Go module zip like the Go proxy)
 ```
 
-The Go module is the repository root, so `go get github.com/benouarets-dev/opngw-sdk` imports
-`opngw "github.com/benouarets-dev/opngw-sdk"`. Its zip holds only Go sources, `go.mod`, `README.md`
-and `LICENSE`: `js/`, `docs/` and `scripts/` carry a `go.mod` of their own (which leaves them out
-of the module), dotfiles are `export-ignore` in `.gitattributes`, and `scripts/check.sh` builds the
-zip like the Go proxy (`scripts/modzip`) and fails on anything else.
-
-**Strata codegen for Go** comes in [opngw-strata](https://github.com/benouarets-dev/opngw-strata):
-the TypeScript schema stays the source of truth; a generator emits typed Go models and query
-functions (pgx for PostgreSQL, this module's SQLite binding for SQLite) on the same migrations.
+The Go module is the repository root. Its zip (what `go get` downloads) holds only Go sources,
+`go.mod`, `README.md` and `LICENSE`: `js/`, `docs/`, `integration/` and `scripts/` carry a
+`go.mod` of their own, which leaves them out of the module; dotfiles are `export-ignore` in
+`.gitattributes`. `scripts/check.sh` builds the zip like the Go proxy and fails on anything else.
 
 ## Development
 
 ```sh
-scripts/check.sh            # install, prettier, eslint, typecheck, tests, build, gitleaks
-cd js && pnpm test          # tests only
+scripts/check.sh            # Go: gofmt, vet, tests, staticcheck, integration, module zip;
+                            # JS: install, prettier, eslint, typecheck, tests, build; gitleaks
+go test ./...               # Go tests only
+cd js && pnpm test          # JS tests only
 ```
+
+The PostgreSQL integration tests run when `OPNGW_SDK_TEST_PG_URL` is set or
+`~/.config/opngw-dev-pg-url` holds a URL; `OPNGW_SKIP_PG=1` skips them.
 
 ## Release
 
-`@opngw/sdk` is released on its own, independently of `@opngw/strata`:
+One tag `vX.Y.Z` releases both SDKs with the same version: `@opngw/sdk` on npm and the Go module
+(whose version is the tag itself). `@opngw/strata` is released on its own.
 
 1. Raise `version` in `js/sdk/package.json` (`X.Y.Z`, or `X.Y.Z-beta.N` for a beta) and commit.
-2. Run `scripts/check.sh`, then tag and push: `git tag -a vX.Y.Z -m "@opngw/sdk X.Y.Z"`,
+2. Run `scripts/check.sh`, then tag and push: `git tag -a vX.Y.Z -m "opngw SDK X.Y.Z"`,
    `git push origin vX.Y.Z`.
-3. The workflow `.github/workflows/release.yml` runs the gate and
-   `npm publish --access public --provenance` for `js/sdk` under the dist-tag `latest`, or `beta`
-   for a prerelease. It authenticates with npm trusted publishing (OIDC, no stored token); the secret `NPM_TOKEN`
-   is only a fallback.
+3. The workflow `.github/workflows/release.yml` checks the tag against `js/sdk/package.json`, runs
+   `go vet` and `go test`, the gate, and `npm publish --access public --provenance` for `js/sdk`
+   under the dist-tag `latest`, or `beta` for a prerelease. It authenticates with npm trusted
+   publishing (OIDC, no stored token); the secret `NPM_TOKEN` is only a fallback. Last, it asks
+   proxy.golang.org for the tag, so `go get …@vX.Y.Z` and pkg.go.dev see it right away (a
+   prerelease tag `vX.Y.Z-beta.N` is a Go prerelease too: `@latest` skips it).
+
+Go major versions: up to v1 the import path stays `github.com/benouarets-dev/opngw-sdk`. From
+v2 on, Go requires the major version in the module path: the release that raises the major
+version changes `go.mod` to `module github.com/benouarets-dev/opngw-sdk/v2` (and every import of
+the module inside this repository) in the same commit, and Go users import
+`github.com/benouarets-dev/opngw-sdk/v2` and `go get github.com/benouarets-dev/opngw-sdk/v2@v2.Y.Z`.
 
 One-time setup on npm (needs the `opngw` npm organization, 2FA and npm >= 11.15): publish the first
 version from a machine with `scripts/publish.sh` (trusted publishing needs an existing package),
@@ -73,8 +146,8 @@ npm trust github @opngw/sdk --repo benouarets-dev/opngw-sdk --file release.yml -
 ```
 
 Fallback from a machine: `scripts/publish.sh` (gate, `npm publish`, local tag; no provenance).
-`OPNGW_PUBLISH_DRY_RUN=1 scripts/publish.sh` shows what would be published. The same tag `vX.Y.Z`
-is the version of the Go module (the repository root).
+`OPNGW_PUBLISH_DRY_RUN=1 scripts/publish.sh` shows what would be published. Pushing the tag
+publishes the Go module.
 
 ## License
 

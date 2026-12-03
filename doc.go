@@ -1,7 +1,21 @@
 // Package opngw is the Go client for applications that run on opngw (https://opngw.com): the
-// bindings to the data services of their environment, over the bindings RPC, version 1
-// (opngw ADR-0083).
+// bindings to the data services of their environment, over the bindings RPC, version 1 (opngw
+// ADR-0083; docs/contract.md in the repository).
 //
 // The runner injects OPNGW_BINDINGS_URL and OPNGW_BINDINGS into every component; [FromEnv]
-// reads them and hands out the bindings by name.
+// reads them and hands out the bindings by name:
+//
+//   - [Env.SQLite]: a SQLite database, like Cloudflare D1 (Prepare, Bind, All, First, Run, Batch
+//     in one transaction, Exec);
+//   - [Env.Bucket]: an object bucket, like Cloudflare R2 (Get with ranges and conditions, Head,
+//     Put from an io.Reader, Delete, List);
+//   - [Env.Postgres]: a PostgreSQL database, like Hyperdrive: the connection values for a native
+//     driver, through the host's pooling proxy.
+//
+// Every call takes a context. Errors are *[Error] values with the RPC code and HTTP status;
+// match their category with errors.Is and the Err… sentinels (ErrObjectNotFound, ErrSQLite, …).
+//
+// The module has no dependencies. Outside opngw, configure bindings with [New] and
+// [Options.Bindings], or OPNGW_BINDINGS entries with a connectionString (PostgreSQL) or a
+// queryUrl and token (SQLite through a database node's query API).
 package opngw
