@@ -12,6 +12,21 @@ require() {
 }
 require node "brew install node"
 require pnpm "brew install pnpm"
+require go "brew install go"
+
+step "Go: formatting"
+unformatted="$(git ls-files -co --exclude-standard -- '*.go' | xargs gofmt -l)"
+[ -z "$unformatted" ] || { echo "gofmt needed:" >&2; echo "$unformatted" >&2; exit 1; }
+
+step "Go: vet and tests (SDK module)"
+go vet ./...
+go test -count=1 ./...
+
+step "Go: vet (tools module)"
+(cd scripts && go vet ./...)
+
+step "Go: module zip as the Go proxy builds it"
+(cd scripts && go run ./modzip -repo ..)
 
 cd js
 step "JS: install"
@@ -37,7 +52,7 @@ if command -v gitleaks >/dev/null 2>&1; then
   step "Secrets: gitleaks"
   # Committed history plus the working tree's sources (node_modules and builds left out).
   if git rev-parse --verify -q HEAD >/dev/null; then gitleaks git --no-banner --redact --log-level warn .; fi
-  for d in README.md docs go scripts js/sdk/src js/sdk/test .github; do
+  for d in README.md docs scripts js/sdk/src js/sdk/test .github $(git ls-files -co --exclude-standard -- '*.go'); do
     [ -e "$d" ] && gitleaks dir --no-banner --redact --log-level warn "$d"
   done
 else

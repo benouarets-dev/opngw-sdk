@@ -1,6 +1,9 @@
-# Release of @opngw/sdk: a tag v<version> runs the gate (scripts/check.sh) and publishes the
-# package js/sdk to npm with provenance. This is the only workflow; quality gates otherwise stay
-# local. Tags of the Go module (go/vX.Y.Z) do not match and publish nothing.
+# Release of the opngw SDKs: one tag v<version> releases @opngw/sdk (js/sdk, npm with provenance)
+# and the Go module github.com/benouarets-dev/opngw-sdk (the repository root, whose version is the
+# tag itself). The workflow checks the tag against js/sdk/package.json, runs the Go checks and the
+# gate (scripts/check.sh), publishes to npm and asks the Go proxy for the new version so it is
+# fetchable and listed on pkg.go.dev right away. This is the only workflow; quality gates
+# otherwise stay local.
 #
 # Channels: a tag vX.Y.Z publishes under the npm dist-tag `latest`; a tag with a prerelease suffix,
 # e.g. vX.Y.Z-beta.N, under `beta`.
@@ -58,6 +61,14 @@ jobs:
             exit 1
           fi
           echo "dist_tag=$dist_tag" >>"$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Go vet and tests
+        run: |
+          go vet ./...
+          go test -count=1 ./...
       - name: npm with trusted publishing, pnpm
         run: npm install -g npm@11.21.3 pnpm@11.17.0
       - name: Gate (scripts/check.sh)
@@ -67,3 +78,10 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --access public --provenance --tag "${{ steps.version.outputs.dist_tag }}"
+      - name: Announce the Go module to the Go proxy
+        # Not fatal: the proxy fetches the version on the first `go get` anyway.
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        env:
+          GOPROXY: https://proxy.golang.org
+        run: go list -m "github.com/benouarets-dev/opngw-sdk@$TAG"

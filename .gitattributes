@@ -1,0 +1,5 @@
+# Left out of `git archive`, and so out of the Go module zip (the Go proxy builds it with
+# `git archive`). Directories with other languages carry a go.mod of their own instead.
+.gitattributes export-ignore
+.gitignore export-ignore
+.github export-ignore

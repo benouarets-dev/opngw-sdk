@@ -1,0 +1,125 @@
+// Command modzip builds the zip of the Go module github.com/benouarets-dev/opngw-sdk the way the
+// Go proxy does (git archive, then golang.org/x/mod/zip), and fails when it holds anything but
+// Go sources, go.mod, go.sum, README.md and LICENSE (files under testdata/ are allowed too).
+//
+//	go run ./modzip -repo ..            # the working tree as it would be committed
+//	go run ./modzip -repo .. -rev HEAD  # a committed revision
+//
+// Without -rev it archives a tree built from the working tree with a throwaway index
+// (`git add -A` honors .gitignore and .git/info/exclude), so a check before a commit sees what
+// the commit will contain.
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"golang.org/x/mod/module"
+	modzip "golang.org/x/mod/zip"
+)
+
+const modulePath = "github.com/benouarets-dev/opngw-sdk"
+
+func main() {
+	repo := flag.String("repo", ".", "root of the git repository")
+	rev := flag.String("rev", "", "revision to archive (default: the working tree)")
+	verbose := flag.Bool("v", false, "list the files of the zip")
+	flag.Parse()
+
+	root, err := filepath.Abs(*repo)
+	if err != nil {
+		fail(err)
+	}
+	revision := *rev
+	if revision == "" {
+		revision, err = workingTree(root)
+		if err != nil {
+			fail(err)
+		}
+	}
+
+	var buf bytes.Buffer
+	version := module.Version{Path: modulePath, Version: "v0.0.0"}
+	if err := modzip.CreateFromVCS(&buf, version, root, revision, ""); err != nil {
+		fail(err)
+	}
+	reader, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		fail(err)
+	}
+	prefix := version.Path + "@" + version.Version + "/"
+	var names, unexpected []string
+	for _, f := range reader.File {
+		name := strings.TrimPrefix(f.Name, prefix)
+		names = append(names, name)
+		if !allowed(name) {
+			unexpected = append(unexpected, name)
+		}
+	}
+	sort.Strings(names)
+	if *verbose {
+		for _, n := range names {
+			fmt.Println(n)
+		}
+	}
+	if len(unexpected) > 0 {
+		fmt.Fprintf(os.Stderr, "the module zip holds files that are not Go sources or allowed metadata:\n  %s\n"+
+			"give their directory a go.mod of its own or mark them export-ignore in .gitattributes\n",
+			strings.Join(unexpected, "\n  "))
+		os.Exit(1)
+	}
+	fmt.Printf("module zip: %d files, %d bytes, Go sources and metadata only\n", len(names), buf.Len())
+}
+
+func allowed(name string) bool {
+	switch name {
+	case "go.mod", "go.sum", "README.md", "LICENSE":
+		return true
+	}
+	if strings.HasPrefix(name, "testdata/") || strings.Contains(name, "/testdata/") {
+		return true
+	}
+	return path.Ext(name) == ".go"
+}
+
+// workingTree writes the working tree (tracked and untracked files, without ignored ones) as a
+// git tree object through a temporary index and returns its id; the real index is untouched.
+func workingTree(root string) (string, error) {
+	index, err := os.CreateTemp("", "modzip-index-*")
+	if err != nil {
+		return "", err
+	}
+	index.Close()
+	os.Remove(index.Name()) // git creates it; an empty file is not a valid index
+	defer os.Remove(index.Name())
+	env := append(os.Environ(), "GIT_INDEX_FILE="+index.Name())
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		cmd.Env = env
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, stderr.String())
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if _, err := run("add", "-A", "."); err != nil {
+		return "", err
+	}
+	return run("write-tree")
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "modzip:", err)
+	os.Exit(1)
+}

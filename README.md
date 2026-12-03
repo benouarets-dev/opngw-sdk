@@ -7,7 +7,7 @@ services of their environment. **Strata**, the opngw ORM, has its own repository
 | Language | Package | Folder | Status |
 | --- | --- | --- | --- |
 | TypeScript / JavaScript | `@opngw/sdk` | [`js/sdk`](js/sdk) | 0.1 |
-| Go | `github.com/benouarets-dev/opngw-sdk/go` | [`go/`](go) | planned |
+| Go | `github.com/benouarets-dev/opngw-sdk` (package `opngw`) | repository root | in development |
 
 Python, Rust, .NET and Java follow the Go SDK, organized like the TypeScript one.
 
@@ -29,11 +29,21 @@ URL, an in-memory bucket).
 ## Layout
 
 ```
+*.go, go.mod   Go SDK: the module github.com/benouarets-dev/opngw-sdk (package opngw)
 docs/          the bindings RPC contract as the SDKs use it
 js/            pnpm workspace: sdk (@opngw/sdk)
-go/            Go SDK (next)
-scripts/       check.sh (the gate before every commit), publish.sh (release fallback)
+scripts/       check.sh (the gate before every commit), publish.sh (release fallback), Go tools
 ```
+
+The Go module is the repository root, so `go get github.com/benouarets-dev/opngw-sdk` imports
+`opngw "github.com/benouarets-dev/opngw-sdk"`. Its zip holds only Go sources, `go.mod`, `README.md`
+and `LICENSE`: `js/`, `docs/` and `scripts/` carry a `go.mod` of their own (which leaves them out
+of the module), dotfiles are `export-ignore` in `.gitattributes`, and `scripts/check.sh` builds the
+zip like the Go proxy (`scripts/modzip`) and fails on anything else.
+
+**Strata codegen for Go** comes in [opngw-strata](https://github.com/benouarets-dev/opngw-strata):
+the TypeScript schema stays the source of truth; a generator emits typed Go models and query
+functions (pgx for PostgreSQL, this module's SQLite binding for SQLite) on the same migrations.
 
 ## Development
 
@@ -63,8 +73,8 @@ npm trust github @opngw/sdk --repo benouarets-dev/opngw-sdk --file release.yml -
 ```
 
 Fallback from a machine: `scripts/publish.sh` (gate, `npm publish`, local tag; no provenance).
-`OPNGW_PUBLISH_DRY_RUN=1 scripts/publish.sh` shows what would be published. The Go module will be
-tagged `go/vX.Y.Z`, which the workflow ignores.
+`OPNGW_PUBLISH_DRY_RUN=1 scripts/publish.sh` shows what would be published. The same tag `vX.Y.Z`
+is the version of the Go module (the repository root).
 
 ## License
 
