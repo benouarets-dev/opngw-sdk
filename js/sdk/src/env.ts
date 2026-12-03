@@ -1,0 +1,304 @@
+import { BucketBinding, rpcBucketBackend } from "./bucket.js"
+import { BindingNotFoundError, ConfigurationError, WrongKindError } from "./errors.js"
+import { LocalSqliteExecutor } from "./local-sqlite.js"
+import { memoryBucketBackend } from "./memory-bucket.js"
+import { parseConnectionString, PostgresBinding } from "./postgres.js"
+import { SqliteBinding, type SqliteExecutor } from "./sqlite.js"
+import { BindingsRpc, postSqliteQuery, type FetchLike, type PostgresRole } from "./transport.js"
+
+/**
+ * How one binding is reached. `{ kind }` alone uses the bindings RPC (what the runner injects);
+ * the other forms are for local development and tests.
+ */
+export type BindingConfig =
+  /** SQLite over the bindings RPC; `url` overrides `OPNGW_BINDINGS_URL` for this binding. */
+  | { kind: "sqlite"; url?: string }
+  /** SQLite through a database node's query API directly (`<r>-url`, `<r>-token`; ADR-0064). */
+  | { kind: "sqlite"; queryUrl: string; token: string }
+  /** A local SQLite file with `node:sqlite` (`":memory:"` for an in-memory database). */
+  | { kind: "sqlite"; file: string }
+  | { kind: "bucket"; url?: string }
+  /** An in-memory bucket. */
+  | { kind: "bucket"; memory: true }
+  /** PostgreSQL over the bindings RPC; `role` picks the role the sync getters use. */
+  | { kind: "postgres"; url?: string; role?: PostgresRole }
+  /** A PostgreSQL server reached directly, e.g. a local container. */
+  | { kind: "postgres"; connectionString: string }
+
+export type Binding = SqliteBinding | BucketBinding | PostgresBinding
+
+/**
+ * Augment this interface to type `env`:
+ *
+ * ```ts
+ * declare module "@opngw/sdk" {
+ *   interface Bindings { cache: SqliteBinding; files: BucketBinding; db: PostgresBinding }
+ * }
+ * ```
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface Bindings {}
+
+/** The bindings of the environment: `Bindings` when augmented, otherwise any name. */
+export type Env = keyof Bindings extends never
+  ? Readonly<Record<string, Binding>>
+  : // eslint-disable-next-line @typescript-eslint/no-generated-empty-object-type -- the augmented case
+    Readonly<Bindings>
+
+export interface EnvOptions {
+  /** The bindings RPC endpoint; default `OPNGW_BINDINGS_URL`. */
+  url?: string
+  /** Bindings in addition to (and overriding) `OPNGW_BINDINGS`. */
+  bindings?: Record<string, BindingConfig>
+  /** Variables to read `OPNGW_BINDINGS_URL` and `OPNGW_BINDINGS` from; default `process.env`. */
+  vars?: Record<string, unknown>
+  /** A `fetch` implementation; default the global one. */
+  fetch?: FetchLike
+}
+
+const KINDS = new Set(["sqlite", "bucket", "postgres"])
+
+function processVars(): Record<string, unknown> {
+  const proc = (globalThis as { process?: { env?: Record<string, unknown> } }).process
+  return proc?.env ?? {}
+}
+
+/** Parses `OPNGW_BINDINGS` (`{"<name>": {"kind": …}, …}`). */
+export function parseBindings(text: string): Record<string, BindingConfig> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new ConfigurationError("invalid", "OPNGW_BINDINGS is not valid JSON")
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ConfigurationError("invalid", "OPNGW_BINDINGS must be a JSON object")
+  }
+  const out: Record<string, BindingConfig> = {}
+  for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      typeof (value as { kind?: unknown }).kind !== "string"
+    ) {
+      throw new ConfigurationError("invalid", `OPNGW_BINDINGS: binding ${name} has no kind`)
+    }
+    out[name] = value as BindingConfig
+  }
+  return out
+}
+
+class EnvState {
+  private readonly cache = new Map<string, Binding>()
+  readonly configs: Record<string, BindingConfig>
+  private readonly url: string | undefined
+  private readonly fetch: FetchLike | undefined
+  private readonly rpcs = new Map<string, BindingsRpc>()
+
+  constructor(options: EnvOptions) {
+    const vars = options.vars ?? processVars()
+    const fromVars =
+      typeof vars.OPNGW_BINDINGS === "string" && vars.OPNGW_BINDINGS.trim()
+        ? parseBindings(vars.OPNGW_BINDINGS)
+        : {}
+    this.configs = { ...fromVars, ...(options.bindings ?? {}) }
+    const url = options.url ?? vars.OPNGW_BINDINGS_URL
+    this.url = typeof url === "string" && url ? url : undefined
+    this.fetch = options.fetch
+  }
+
+  names(): string[] {
+    return Object.keys(this.configs)
+  }
+
+  rpc(name: string, override: string | undefined): BindingsRpc {
+    const url = override ?? this.url
+    if (!url) {
+      throw new ConfigurationError(
+        "not_configured",
+        `binding ${name}: OPNGW_BINDINGS_URL is not set. Outside opngw, configure the binding locally (createEnv({ bindings }) or OPNGW_BINDINGS with a file, connectionString or memory entry).`,
+      )
+    }
+    let rpc = this.rpcs.get(url)
+    if (!rpc) {
+      rpc = new BindingsRpc(url, this.fetch)
+      this.rpcs.set(url, rpc)
+    }
+    return rpc
+  }
+
+  get(name: string): Binding {
+    const cached = this.cache.get(name)
+    if (cached) return cached
+    const config = Object.hasOwn(this.configs, name) ? this.configs[name] : undefined
+    if (!config) {
+      const known = this.names()
+      throw new BindingNotFoundError(
+        "binding_not_found",
+        known.length
+          ? `no binding named ${name}; this environment has ${known.join(", ")}`
+          : `no binding named ${name}; this environment has no bindings (OPNGW_BINDINGS is not set)`,
+      )
+    }
+    const binding = this.create(name, config)
+    this.cache.set(name, binding)
+    return binding
+  }
+
+  private create(name: string, config: BindingConfig): Binding {
+    if (!KINDS.has(config.kind)) {
+      throw new ConfigurationError(
+        "unsupported_kind",
+        `binding ${name} has kind ${config.kind}, which this version of @opngw/sdk does not support`,
+      )
+    }
+    switch (config.kind) {
+      case "sqlite": {
+        let executor: SqliteExecutor
+        if ("file" in config) {
+          executor = new LocalSqliteExecutor(config.file)
+        } else if ("queryUrl" in config) {
+          const fetchImpl = this.fetch ?? ((i, init) => globalThis.fetch(i, init))
+          executor = {
+            query: (statements) =>
+              postSqliteQuery(
+                fetchImpl,
+                config.queryUrl,
+                { authorization: `Bearer ${config.token}` },
+                statements,
+                `sqlite ${name}`,
+              ),
+          }
+        } else {
+          const rpcFor = () => this.rpc(name, config.url)
+          executor = { query: (statements) => rpcFor().sqliteQuery(name, statements) }
+        }
+        return new SqliteBinding(name, executor)
+      }
+      case "bucket": {
+        if ("memory" in config) return new BucketBinding(name, memoryBucketBackend())
+        const rpcFor = () => rpcBucketBackend(this.rpc(name, config.url), name)
+        return new BucketBinding(name, {
+          get: (k, o) => rpcFor().get(k, o),
+          put: (k, b, o) => rpcFor().put(k, b, o),
+          delete: (k) => rpcFor().delete(k),
+          list: (o) => rpcFor().list(o),
+        })
+      }
+      case "postgres": {
+        if ("connectionString" in config) {
+          const info = parseConnectionString(config.connectionString)
+          return new PostgresBinding(name, () => Promise.resolve(info), info)
+        }
+        const binding = new PostgresBinding(name, (role) =>
+          this.rpc(name, config.url).postgres(name, role),
+        )
+        return binding
+      }
+    }
+  }
+}
+
+const STATE = Symbol("opngw.env")
+
+function envProxy(state: () => EnvState): Env {
+  const target = {} as Record<string | symbol, unknown>
+  return new Proxy(target, {
+    get(_t, prop) {
+      if (prop === STATE) return state()
+      if (typeof prop === "symbol" || prop === "then" || prop === "toJSON") return undefined
+      return state().get(prop)
+    },
+    has(_t, prop) {
+      return typeof prop === "string" && state().names().includes(prop)
+    },
+    ownKeys() {
+      return state().names()
+    },
+    getOwnPropertyDescriptor(_t, prop) {
+      if (typeof prop !== "string" || !state().names().includes(prop)) return undefined
+      return { enumerable: true, configurable: true, get: () => state().get(prop) }
+    },
+    set() {
+      throw new TypeError("env is read-only")
+    },
+  }) as Env
+}
+
+function stateOf(e: Env): EnvState {
+  const s = (e as unknown as Record<symbol, unknown>)[STATE]
+  if (!(s instanceof EnvState)) throw new TypeError("not an env created by @opngw/sdk")
+  return s
+}
+
+/** Builds an `env` from `OPNGW_BINDINGS_URL`/`OPNGW_BINDINGS` and explicit bindings. */
+export function createEnv(options: EnvOptions = {}): Env {
+  const state = new EnvState(options)
+  return envProxy(() => state)
+}
+
+/**
+ * Like {@link createEnv}, but asks the proxy for the bindings (`GET /v1/bindings`) when
+ * `OPNGW_BINDINGS` is missing, and resolves every PostgreSQL binding so its synchronous getters
+ * (`env.db.connectionString`) work right away.
+ */
+export async function loadEnv(options: EnvOptions = {}): Promise<Env> {
+  let state = new EnvState(options)
+  const vars = options.vars ?? processVars()
+  if (typeof vars.OPNGW_BINDINGS !== "string" && (options.url ?? vars.OPNGW_BINDINGS_URL)) {
+    const listing = await state.rpc("*", undefined).listBindings()
+    const discovered: Record<string, BindingConfig> = {}
+    for (const [name, b] of Object.entries(listing.bindings))
+      discovered[name] = { kind: b.kind } as BindingConfig
+    state = new EnvState({ ...options, bindings: { ...discovered, ...(options.bindings ?? {}) } })
+  }
+  const final = state
+  await Promise.all(
+    final.names().map(async (name) => {
+      const config = final.configs[name]
+      if (config?.kind !== "postgres") return
+      const binding = final.get(name) as PostgresBinding
+      await binding.info("role" in config && config.role ? config.role : "app")
+    }),
+  )
+  return envProxy(() => final)
+}
+
+let defaultState: EnvState | undefined
+
+/**
+ * The environment's bindings, built lazily from `OPNGW_BINDINGS_URL` and `OPNGW_BINDINGS` on first
+ * access. In workerd, where variables arrive per request, use `createEnv({ vars: env })`.
+ */
+export const env: Env = envProxy(() => (defaultState ??= new EnvState({})))
+
+/** Names of the bindings an env has. */
+export function bindingNames(e: Env = env): string[] {
+  return stateOf(e).names()
+}
+
+function typed<T extends Binding>(e: Env, name: string, kind: T["kind"]): T {
+  const binding = stateOf(e).get(name)
+  if (binding.kind !== kind) {
+    throw new WrongKindError(
+      "wrong_kind",
+      `binding ${name} is a ${binding.kind} binding, not ${kind}`,
+    )
+  }
+  return binding as T
+}
+
+/** The SQLite binding of that name; throws when it is missing or of another kind. */
+export function sqlite(name: string, e: Env = env): SqliteBinding {
+  return typed<SqliteBinding>(e, name, "sqlite")
+}
+
+/** The bucket binding of that name; throws when it is missing or of another kind. */
+export function bucket(name: string, e: Env = env): BucketBinding {
+  return typed<BucketBinding>(e, name, "bucket")
+}
+
+/** The PostgreSQL binding of that name; throws when it is missing or of another kind. */
+export function postgres(name: string, e: Env = env): PostgresBinding {
+  return typed<PostgresBinding>(e, name, "postgres")
+}

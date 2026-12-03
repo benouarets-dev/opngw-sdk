@@ -14,6 +14,11 @@ export default tseslint.config(
       "@typescript-eslint/no-unnecessary-type-parameters": "off",
       "@typescript-eslint/no-unnecessary-condition": "off",
       "@typescript-eslint/no-dynamic-delete": "off",
+      // noUncheckedIndexedAccess makes `!` the honest way to say "checked above".
+      "@typescript-eslint/no-non-null-assertion": "off",
+      "@typescript-eslint/no-confusing-void-expression": "off",
+      // Overloads document distinct return types (D1's first()/first(column)).
+      "@typescript-eslint/unified-signatures": "off",
     },
   },
   {

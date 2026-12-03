@@ -1,0 +1,194 @@
+# @opngw/sdk
+
+The client for the bindings of an application on [opngw](https://opngw.com), modelled on the
+`env` of Cloudflare Workers:
+
+- SQLite like D1
+- buckets like R2
+- PostgreSQL like Hyperdrive
+
+It is ESM, has no runtime dependencies and runs on Node 22.12+, Bun and workerd.
+
+```sh
+pnpm add @opngw/sdk
+```
+
+## Quick start
+
+Declare bindings in `opngw.yaml`:
+
+```yaml
+resources:
+  cache: { kind: sqlite }
+  files: { kind: bucket }
+  db: { kind: postgres, database: shop }
+```
+
+The runner injects `OPNGW_BINDINGS_URL` and `OPNGW_BINDINGS`, and `env` is built from them on
+first use:
+
+```ts
+import { env, type BucketBinding, type PostgresBinding, type SqliteBinding } from "@opngw/sdk"
+
+declare module "@opngw/sdk" {
+  interface Bindings {
+    cache: SqliteBinding
+    files: BucketBinding
+    db: PostgresBinding
+  }
+}
+
+const cart = await env.cache.prepare("select * from carts where id = ?").bind(id).first()
+await env.files.put(`receipts/${id}.pdf`, pdfStream, {
+  httpMetadata: { contentType: "application/pdf" },
+})
+
+import pg from "pg"
+const pool = new pg.Pool({ connectionString: (await env.db.info()).connectionString })
+```
+
+If you don't augment `Bindings`, use the typed accessors `sqlite("cache")`, `bucket("files")`
+and `postgres("db")`. They throw `WrongKindError` when the kind doesn't match. A name the
+environment doesn't have throws `BindingNotFoundError`, which lists the names it does have.
+
+## SQLite (D1-like)
+
+```ts
+const db = env.cache
+await db.prepare("insert into carts (id, name) values (?, ?)").bind(1, "Ada").run() // { meta: { changes, last_row_id, duration } }
+const { results } = await db.prepare("select * from carts").all<{ id: number; name: string }>()
+const name = await db.prepare("select name from carts where id = ?").bind(1).first<string>("name")
+const rows = await db.prepare("select id, name from carts").raw() // [[1, "Ada"]]
+await db.batch([db.prepare("insert …").bind(2), db.prepare("update …")]) // one transaction
+await db.exec("create table a (x); create table b (y);") // split at top-level semicolons
+```
+
+- Every call is one transaction, as in ADR-0064. There are no interactive transactions, so use
+  `batch()` for atomic writes.
+- You can bind `null`, numbers, bigints, strings, booleans (sent as 0/1), `Uint8Array` and
+  `ArrayBuffer`. Blobs come back as `Uint8Array`.
+- SQL errors throw `SqliteError` with the query API's `code`.
+
+## Buckets (R2-like)
+
+```ts
+const obj = await env.files.get("a.txt") // null when missing
+const text = await obj?.text() // also body (a ReadableStream), bytes(), json(), arrayBuffer(), blob()
+await env.files.get("big.bin", { range: { offset: 0, length: 1024 } })
+await env.files.head("a.txt")
+await env.files.put("a.txt", "hello", {
+  httpMetadata: { contentType: "text/plain" },
+  customMetadata: { owner: "ada" },
+})
+await env.files.delete(["a.txt", "b.txt"])
+const page = await env.files.list({ prefix: "receipts/", delimiter: "/", limit: 100 }) // { objects, delimitedPrefixes, truncated, cursor }
+```
+
+`put` accepts strings, `ArrayBuffer`, typed arrays, `Blob` and `ReadableStream`. Streams are sent
+as they're read, up to 5 GiB.
+
+## PostgreSQL (Hyperdrive-like)
+
+No driver is bundled. The binding hands your driver connection data for the pooling bindings
+proxy:
+
+```ts
+const info = await env.db.info() // { connectionString, host, port, database, user, password }
+const owner = await env.db.info("owner") // the owner role, e.g. for migrations
+```
+
+After `info()`, or with `await loadEnv()` at startup, the synchronous getters work:
+`env.db.connectionString`, `.host`, `.port`, `.user`, `.password` and `.database`.
+
+The proxy pools per transaction. Don't use session state: `SET` without `LOCAL`, `LISTEN`, and
+advisory locks held across transactions.
+
+## Local development and tests
+
+The same binding names can point at local resources, through `createEnv({ bindings })` or through
+`OPNGW_BINDINGS` in `.env`:
+
+```ts
+import { createEnv } from "@opngw/sdk"
+
+export const env = createEnv({
+  bindings: {
+    cache: { kind: "sqlite", file: "./dev.db" }, // node:sqlite, same one-transaction-per-call semantics
+    files: { kind: "bucket", memory: true },
+    db: { kind: "postgres", connectionString: "postgres://app:app@localhost:5432/app" },
+  },
+})
+```
+
+```sh
+OPNGW_BINDINGS='{"cache":{"kind":"sqlite","file":"./dev.db"},"files":{"kind":"bucket","memory":true}}'
+```
+
+You can also reach a database node's query API directly with
+`{ kind: "sqlite", queryUrl, token }`, or override the RPC endpoint per binding with
+`{ kind: "sqlite", url }`.
+
+`@opngw/sdk/testing` (Node only) starts a mock of the bindings proxy, backed by in-memory SQLite
+and buckets:
+
+```ts
+import { startMockBindingsServer } from "@opngw/sdk/testing"
+
+const server = await startMockBindingsServer({
+  cache: { kind: "sqlite" },
+  files: { kind: "bucket" },
+})
+const env = createEnv({
+  vars: { OPNGW_BINDINGS_URL: server.url, OPNGW_BINDINGS: server.bindingsJson },
+})
+```
+
+## Frameworks
+
+**Next.js route handler** (`app/api/carts/[id]/route.ts`). Keep one `env` per process; route
+handlers read from it:
+
+```ts
+import { sqlite } from "@opngw/sdk"
+
+export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  const cart = await sqlite("cache").prepare("select * from carts where id = ?").bind(id).first()
+  return cart ? Response.json(cart) : new Response(null, { status: 404 })
+}
+```
+
+Mark the route `export const runtime = "nodejs"` when it uses a local `file` binding.
+
+**Hono:**
+
+```ts
+import { Hono } from "hono"
+import { bucket, sqlite } from "@opngw/sdk"
+
+const app = new Hono()
+app.get("/carts/:id", async (c) => {
+  const cart = await sqlite("cache")
+    .prepare("select * from carts where id = ?")
+    .bind(c.req.param("id"))
+    .first()
+  return cart ? c.json(cart) : c.notFound()
+})
+app.put("/files/:key", async (c) => {
+  const stored = await bucket("files").put(c.req.param("key"), c.req.raw.body, {
+    httpMetadata: { contentType: c.req.header("content-type") ?? "application/octet-stream" },
+  })
+  return c.json(stored)
+})
+export default app
+```
+
+**workerd:** variables arrive with each request, so build the env from them:
+`const e = createEnv({ vars: workerEnv })`.
+
+## Errors
+
+Every error is an `OpngwError` with `code` and `status`. The subclasses are
+`BindingNotFoundError`, `WrongKindError`, `InvalidRequestError`, `NotFoundError`,
+`TooLargeError`, `UnavailableError`, `TimeoutError`, `SqliteError` and `ConfigurationError`. See
+[docs/contract.md](../../docs/contract.md).

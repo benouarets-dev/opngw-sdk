@@ -1,0 +1,166 @@
+import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import {
+  BindingNotFoundError,
+  createEnv,
+  sqlite,
+  SqliteError,
+  WrongKindError,
+  type Env,
+  type SqliteBinding,
+} from "../src/index.js"
+import { startMockBindingsServer, type MockBindingsServer } from "../src/testing/index.js"
+
+let server: MockBindingsServer
+
+beforeAll(async () => {
+  server = await startMockBindingsServer({ cache: { kind: "sqlite" }, files: { kind: "bucket" } })
+})
+afterAll(() => server.close())
+
+const variants: [string, () => Env][] = [
+  [
+    "bindings RPC",
+    () =>
+      createEnv({ vars: { OPNGW_BINDINGS_URL: server.url, OPNGW_BINDINGS: server.bindingsJson } }),
+  ],
+  [
+    "local node:sqlite",
+    () => createEnv({ vars: {}, bindings: { cache: { kind: "sqlite", file: ":memory:" } } }),
+  ],
+]
+
+describe.each(variants)("SQLite binding over %s", (_label, makeEnv) => {
+  let db: SqliteBinding
+  beforeAll(async () => {
+    db = sqlite("cache", makeEnv())
+    await db.exec(`
+      DROP TABLE IF EXISTS carts;
+      CREATE TABLE carts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, total REAL, paid INTEGER, data BLOB);
+      -- a comment; with a semicolon
+      INSERT INTO carts (name, total, paid) VALUES ('first; cart', 1.5, 1);
+    `)
+  })
+
+  test("all, first, run and raw", async () => {
+    const insert = await db
+      .prepare("INSERT INTO carts (name, total, paid) VALUES (?, ?, ?)")
+      .bind("second", 2, false)
+      .run()
+    expect(insert.success).toBe(true)
+    expect(insert.meta.changes).toBe(1)
+    expect(insert.meta.last_row_id).toBe(2)
+
+    const all = await db
+      .prepare("SELECT id, name, paid FROM carts ORDER BY id")
+      .all<{ id: number; name: string; paid: number }>()
+    expect(all.results).toEqual([
+      { id: 1, name: "first; cart", paid: 1 },
+      { id: 2, name: "second", paid: 0 },
+    ])
+    expect(await db.prepare("SELECT name FROM carts WHERE id = ?").bind(2).first("name")).toBe(
+      "second",
+    )
+    expect(await db.prepare("SELECT * FROM carts WHERE id = ?").bind(99).first()).toBeNull()
+    expect(await db.prepare("SELECT id, name FROM carts ORDER BY id").raw()).toEqual([
+      [1, "first; cart"],
+      [2, "second"],
+    ])
+    expect(await db.prepare("SELECT 1 AS a, 2 AS a").raw({ columnNames: true })).toEqual([
+      ["a", "a"],
+      [1, 2],
+    ])
+  })
+
+  test("blobs, nulls and 64-bit integers round-trip", async () => {
+    const bytes = new Uint8Array([0, 1, 2, 250, 255])
+    await db
+      .prepare("INSERT INTO carts (id, name, data, total) VALUES (?, ?, ?, ?)")
+      .bind(10, "blob", bytes, null)
+      .run()
+    const row = await db
+      .prepare("SELECT data, total FROM carts WHERE id = 10")
+      .first<{ data: Uint8Array; total: null }>()
+    expect(row?.data).toEqual(bytes)
+    expect(row?.total).toBeNull()
+    expect(
+      await db
+        .prepare("SELECT ? + 0 AS v")
+        .bind(2n ** 40n)
+        .first("v"),
+    ).toBe(2 ** 40)
+  })
+
+  test("batch is one transaction", async () => {
+    const before = await db.prepare("SELECT count(*) AS n FROM carts").first<number>("n")
+    const results = await db.batch([
+      db.prepare("INSERT INTO carts (name) VALUES (?)").bind("a"),
+      db.prepare("SELECT count(*) AS n FROM carts"),
+    ])
+    expect(results[1]?.results).toEqual([{ n: (before ?? 0) + 1 }])
+
+    await expect(
+      db.batch([
+        db.prepare("INSERT INTO carts (name) VALUES (?)").bind("b"),
+        db.prepare("INSERT INTO carts (name) VALUES (NULL)"),
+      ]),
+    ).rejects.toBeInstanceOf(SqliteError)
+    expect(await db.prepare("SELECT count(*) AS n FROM carts").first("n")).toBe((before ?? 0) + 1)
+  })
+
+  test("execute returns raw results", async () => {
+    const [r] = await db.execute([{ sql: "SELECT ? AS x, ? AS x", params: [1, "y"] }])
+    expect(r).toMatchObject({ columns: ["x", "x"], rows: [[1, "y"]] })
+  })
+
+  test("SQL errors are typed", async () => {
+    const err = await db
+      .prepare("SELECT * FROM missing")
+      .all()
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(SqliteError)
+    expect((err as SqliteError).message).toMatch(/missing/)
+  })
+})
+
+describe("binding resolution", () => {
+  test("unknown bindings name the known ones", () => {
+    const e = createEnv({
+      vars: { OPNGW_BINDINGS_URL: server.url, OPNGW_BINDINGS: server.bindingsJson },
+    })
+    expect(() => e.nope).toThrow(BindingNotFoundError)
+    expect(() => e.nope).toThrow(/cache, files/)
+    expect(() => sqlite("files", e)).toThrow(WrongKindError)
+  })
+
+  test("the proxy's wrong_kind and not_found map to typed errors", async () => {
+    const e = createEnv({
+      vars: { OPNGW_BINDINGS_URL: server.url },
+      bindings: { files: { kind: "sqlite" }, gone: { kind: "sqlite" } },
+    })
+    await expect(sqlite("files", e).prepare("SELECT 1").all()).rejects.toBeInstanceOf(
+      WrongKindError,
+    )
+    await expect(sqlite("gone", e).prepare("SELECT 1").all()).rejects.toBeInstanceOf(
+      BindingNotFoundError,
+    )
+  })
+
+  test("direct query API with a bearer token", async () => {
+    const e = createEnv({
+      vars: {},
+      bindings: {
+        cache: { kind: "sqlite", queryUrl: `${server.url}/v1/sqlite/cache/query`, token: "t0k" },
+      },
+    })
+    expect(await sqlite("cache", e).prepare("SELECT 41 + 1 AS v").first("v")).toBe(42)
+    expect(server.requests.at(-1)?.headers.authorization).toBe("Bearer t0k")
+  })
+
+  test("the request body follows the contract", async () => {
+    const e = createEnv({
+      vars: { OPNGW_BINDINGS_URL: server.url, OPNGW_BINDINGS: server.bindingsJson },
+    })
+    await sqlite("cache", e).prepare("SELECT ?").bind(true).all()
+    expect(server.requests.at(-1)).toMatchObject({ method: "POST", path: "/v1/sqlite/cache/query" })
+  })
+})
