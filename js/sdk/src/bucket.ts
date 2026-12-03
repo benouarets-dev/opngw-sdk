@@ -1,5 +1,19 @@
-import { InvalidRequestError } from "./errors.js"
-import type { BindingsRpc, WireListing, WireObject } from "./transport.js"
+import {
+  InvalidRequestError,
+  NotModifiedError,
+  PreconditionFailedError,
+  TooLargeError,
+} from "./errors.js"
+import {
+  HTTP_METADATA_HEADERS,
+  type BindingsRpc,
+  type HttpMetadata,
+  type WireGetOptions,
+  type WireListing,
+  type WireObject,
+} from "./transport.js"
+
+export type { HttpMetadata } from "./transport.js"
 
 /** Object metadata, shaped like R2's `R2Object`. */
 export interface BucketObject {
@@ -9,10 +23,12 @@ export interface BucketObject {
   /** The etag in quotes, as an HTTP `ETag` header carries it. */
   httpEtag: string
   uploaded: Date
-  httpMetadata: { contentType?: string }
+  httpMetadata: HttpMetadata
   customMetadata: Record<string, string>
   /** The returned byte range of a ranged `get`. */
   range?: { offset: number; length: number }
+  /** Sets the stored HTTP headers (`content-type`, …) and `etag` on `headers`, like R2. */
+  writeHttpMetadata(headers: Headers): void
 }
 
 /** An object with its body, shaped like R2's `R2ObjectBody`. The body can be read once. */
@@ -28,16 +44,40 @@ export interface BucketObjectBody extends BucketObject {
 
 export type BucketRange = { offset: number; length?: number } | { suffix: number }
 
+/**
+ * Conditions of a `get`, like R2's `R2Conditional`. RPC v1 carries entity tags only
+ * (`if-match` / `if-none-match`); `uploadedBefore` / `uploadedAfter` throw `InvalidRequestError`.
+ */
+export interface BucketConditional {
+  /** Read the body only if the object's etag is this one (or `*`). */
+  etagMatches?: string
+  /** Read the body only if the object's etag is not this one (`*`: no object at all). */
+  etagDoesNotMatch?: string
+  uploadedBefore?: Date
+  uploadedAfter?: Date
+}
+
 export interface BucketGetOptions {
   range?: BucketRange
+  /**
+   * Conditions, or request headers with `if-match` / `if-none-match`. When a condition does not
+   * hold, `get` returns the object's metadata without a body (as R2 does); test with
+   * `"body" in object`.
+   */
+  onlyIf?: BucketConditional | Headers
 }
 
 export type BucketPutValue =
   ReadableStream<Uint8Array> | ArrayBuffer | ArrayBufferView | string | Blob | null
 
 export interface BucketPutOptions {
-  httpMetadata?: { contentType?: string }
-  /** Custom metadata; see docs/contract.md (not part of RPC v1 yet). */
+  /** The HTTP headers stored with the object and returned on `get` and `head`. */
+  httpMetadata?: HttpMetadata | Headers
+  /**
+   * Custom metadata (`x-opngw-meta-<name>`). Names are HTTP tokens and are stored in lower case;
+   * values are printable ASCII without leading or trailing spaces; names and values together
+   * at most 2 KiB (`TooLargeError` otherwise).
+   */
   customMetadata?: Record<string, string>
 }
 
@@ -58,34 +98,108 @@ export interface BucketListing {
 
 /** What a bucket binding runs on: the bindings RPC, or memory for tests and local development. */
 export interface BucketBackend {
+  /**
+   * `null` for a missing object; a failed condition throws `PreconditionFailedError` or
+   * `NotModifiedError`, an unsatisfiable range `RangeNotSatisfiableError`.
+   */
   get(
     key: string,
-    options: { head?: boolean; range?: string },
+    options: WireGetOptions,
   ): Promise<{ object: WireObject; body: ReadableStream<Uint8Array> | null } | null>
   put(
     key: string,
     body: BodyInit | null,
-    options: { contentType?: string; customMetadata?: Record<string, string> },
+    options: { httpMetadata?: HttpMetadata; customMetadata?: Record<string, string> },
   ): Promise<{ key: string; size: number; etag: string }>
   delete(key: string): Promise<void>
   list(options: BucketListOptions): Promise<WireListing>
 }
 
+/** Longest object key, in UTF-8 bytes. */
+export const MAX_KEY_BYTES = 1024
+/** Custom metadata names and values together, in bytes. */
+export const MAX_CUSTOM_METADATA_BYTES = 2048
+
+function nonNegativeInteger(n: number): boolean {
+  return Number.isSafeInteger(n) && n >= 0
+}
+
 export function rangeHeader(range: BucketRange): string {
-  if ("suffix" in range) return `bytes=-${range.suffix}`
+  if ("suffix" in range) {
+    if (!nonNegativeInteger(range.suffix) || range.suffix === 0) {
+      throw new InvalidRequestError("invalid", "a suffix range needs a positive integer suffix")
+    }
+    return `bytes=-${range.suffix}`
+  }
+  if (!nonNegativeInteger(range.offset)) {
+    throw new InvalidRequestError("invalid", "a range offset is a non-negative integer")
+  }
   if (range.length === undefined) return `bytes=${range.offset}-`
+  if (!nonNegativeInteger(range.length) || range.length === 0) {
+    throw new InvalidRequestError("invalid", "a range length is a positive integer")
+  }
   return `bytes=${range.offset}-${range.offset + range.length - 1}`
 }
 
-function toObject(o: WireObject): BucketObject {
+/** An entity tag as `if-match` / `if-none-match` carry it: quoted, unless `*` or quoted already. */
+function quoteEtag(etag: string): string {
+  const t = etag.trim()
+  return t === "*" || t.startsWith('"') || t.startsWith('W/"') ? t : `"${t}"`
+}
+
+function conditions(onlyIf: BucketConditional | Headers | undefined): WireGetOptions {
+  const out: WireGetOptions = {}
+  if (!onlyIf) return out
+  if (onlyIf instanceof Headers) {
+    if (onlyIf.has("if-modified-since") || onlyIf.has("if-unmodified-since")) {
+      throw new InvalidRequestError(
+        "invalid",
+        "onlyIf: bindings RPC v1 has entity tag conditions only (if-match, if-none-match)",
+      )
+    }
+    const match = onlyIf.get("if-match")
+    const noneMatch = onlyIf.get("if-none-match")
+    if (match) out.ifMatch = match
+    if (noneMatch) out.ifNoneMatch = noneMatch
+    return out
+  }
+  if (onlyIf.uploadedBefore !== undefined || onlyIf.uploadedAfter !== undefined) {
+    throw new InvalidRequestError(
+      "invalid",
+      "onlyIf: uploadedBefore/uploadedAfter are not part of bindings RPC v1; use etagMatches or etagDoesNotMatch",
+    )
+  }
+  if (onlyIf.etagMatches) out.ifMatch = quoteEtag(onlyIf.etagMatches)
+  if (onlyIf.etagDoesNotMatch) out.ifNoneMatch = quoteEtag(onlyIf.etagDoesNotMatch)
+  return out
+}
+
+function writeHttpMetadata(this: BucketObject, headers: Headers): void {
+  for (const [field, header] of HTTP_METADATA_HEADERS) {
+    const value = this.httpMetadata[field]
+    if (value) headers.set(header, value)
+  }
+  headers.set("etag", this.httpEtag)
+}
+
+function makeObject(o: {
+  key: string
+  size: number
+  etag: string
+  uploaded: Date
+  httpMetadata?: HttpMetadata
+  customMetadata?: Record<string, string>
+  range?: { offset: number; length: number } | undefined
+}): BucketObject {
   const obj: BucketObject = {
     key: o.key,
     size: o.size,
     etag: o.etag,
     httpEtag: `"${o.etag}"`,
     uploaded: o.uploaded,
-    httpMetadata: o.contentType ? { contentType: o.contentType } : {},
-    customMetadata: o.customMetadata,
+    httpMetadata: o.httpMetadata ?? {},
+    customMetadata: o.customMetadata ?? {},
+    writeHttpMetadata,
   }
   if (o.range) obj.range = o.range
   return obj
@@ -108,8 +222,72 @@ function withBody(object: BucketObject, stream: ReadableStream<Uint8Array>): Buc
   })
 }
 
-function validateKey(key: string): void {
-  if (!key) throw new InvalidRequestError("invalid", "an object key must not be empty")
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+/** Keys are 1–1024 bytes of UTF-8; `.` and `..` cannot travel in a URL path. */
+export function validateKey(key: string): void {
+  if (typeof key !== "string" || !key) {
+    throw new InvalidRequestError("invalid", "an object key must not be empty")
+  }
+  if (LONE_SURROGATE.test(key)) {
+    throw new InvalidRequestError("invalid", "an object key must be valid Unicode")
+  }
+  if (new TextEncoder().encode(key).length > MAX_KEY_BYTES) {
+    throw new InvalidRequestError("invalid", `an object key has at most ${MAX_KEY_BYTES} bytes`)
+  }
+  if (key === "." || key === "..") {
+    throw new InvalidRequestError("invalid", `the object key ${key} cannot be used in a URL`)
+  }
+}
+
+const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/
+
+/**
+ * Checks custom metadata against RPC v1 (header names and values, 2 KiB together) and returns
+ * it with lower-case names, as the proxy stores and returns them.
+ */
+export function normalizeCustomMetadata(
+  metadata: Record<string, string> | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  let bytes = 0
+  for (const [name, value] of Object.entries(metadata ?? {})) {
+    if (!TOKEN.test(name)) {
+      throw new InvalidRequestError(
+        "invalid",
+        `metadata name ${JSON.stringify(name)} is not an HTTP token`,
+      )
+    }
+    if (typeof value !== "string" || !PRINTABLE_ASCII.test(value) || value.trim() !== value) {
+      throw new InvalidRequestError(
+        "invalid",
+        `metadata ${name}: values are printable ASCII without leading or trailing spaces`,
+      )
+    }
+    const lower = name.toLowerCase()
+    if (Object.hasOwn(out, lower)) {
+      throw new InvalidRequestError("invalid", `metadata name ${lower} is given twice`)
+    }
+    out[lower] = value
+    bytes += lower.length + value.length
+  }
+  if (bytes > MAX_CUSTOM_METADATA_BYTES) {
+    throw new TooLargeError(
+      "too_large",
+      `custom metadata has ${bytes} bytes; names and values together have at most ${MAX_CUSTOM_METADATA_BYTES}`,
+    )
+  }
+  return out
+}
+
+function httpMetadataOf(given: HttpMetadata | Headers | undefined): HttpMetadata {
+  const out: HttpMetadata = {}
+  for (const [field, header] of HTTP_METADATA_HEADERS) {
+    const value = given instanceof Headers ? given.get(header) : given?.[field]
+    if (value) out[field] = value
+  }
+  return out
 }
 
 /** A bucket binding (`kind: bucket`), shaped like Cloudflare R2. */
@@ -121,22 +299,45 @@ export class BucketBinding {
     private readonly backend: BucketBackend,
   ) {}
 
-  /** The object with a streamed body, or `null` when it does not exist. */
-  async get(key: string, options: BucketGetOptions = {}): Promise<BucketObjectBody | null> {
+  /**
+   * The object with a streamed body, or `null` when it does not exist. With `onlyIf`, a
+   * condition that does not hold returns the object's metadata without a body (as R2 does). An
+   * unsatisfiable range throws `RangeNotSatisfiableError` (with the object's `size`).
+   */
+  get(
+    key: string,
+    options: BucketGetOptions & { onlyIf: BucketConditional | Headers },
+  ): Promise<BucketObjectBody | BucketObject | null>
+  get(
+    key: string,
+    options?: Omit<BucketGetOptions, "onlyIf"> & { onlyIf?: undefined },
+  ): Promise<BucketObjectBody | null>
+  get(key: string, options?: BucketGetOptions): Promise<BucketObjectBody | BucketObject | null>
+  async get(
+    key: string,
+    options: BucketGetOptions = {},
+  ): Promise<BucketObjectBody | BucketObject | null> {
     validateKey(key)
-    const found = await this.backend.get(
-      key,
-      options.range ? { range: rangeHeader(options.range) } : {},
-    )
+    const request = conditions(options.onlyIf)
+    if (options.range) request.range = rangeHeader(options.range)
+    let found
+    try {
+      found = await this.backend.get(key, request)
+    } catch (err) {
+      if (!(err instanceof PreconditionFailedError || err instanceof NotModifiedError)) throw err
+      // Neither answer carries the whole metadata (a 304 has etag and last-modified only).
+      const meta = await this.backend.get(key, { head: true })
+      return meta ? makeObject(meta.object) : null
+    }
     if (!found) return null
-    return withBody(toObject(found.object), found.body ?? new ReadableStream())
+    return withBody(makeObject(found.object), found.body ?? new ReadableStream())
   }
 
   /** Metadata only, or `null` when the object does not exist. */
   async head(key: string): Promise<BucketObject | null> {
     validateKey(key)
     const found = await this.backend.get(key, { head: true })
-    return found ? toObject(found.object) : null
+    return found ? makeObject(found.object) : null
   }
 
   /** Stores an object; streams are sent as they are read (≤ 5 GiB). */
@@ -146,31 +347,21 @@ export class BucketBinding {
     options: BucketPutOptions = {},
   ): Promise<BucketObject> {
     validateKey(key)
+    const customMetadata = normalizeCustomMetadata(options.customMetadata)
+    const httpMetadata = httpMetadataOf(options.httpMetadata)
     let body: BodyInit | null
-    let contentType = options.httpMetadata?.contentType
     if (value === null || typeof value === "string" || value instanceof ReadableStream) {
       body = value
     } else if (value instanceof Blob) {
       body = value
-      contentType ??= value.type || undefined
+      if (!httpMetadata.contentType && value.type) httpMetadata.contentType = value.type
     } else if (value instanceof ArrayBuffer) {
       body = value
     } else {
       body = new Uint8Array(value.buffer, value.byteOffset, value.byteLength) as BodyInit
     }
-    const put: { contentType?: string; customMetadata?: Record<string, string> } = {}
-    if (contentType) put.contentType = contentType
-    if (options.customMetadata) put.customMetadata = options.customMetadata
-    const stored = await this.backend.put(key, body, put)
-    return {
-      key: stored.key,
-      size: stored.size,
-      etag: stored.etag,
-      httpEtag: `"${stored.etag}"`,
-      uploaded: new Date(),
-      httpMetadata: contentType ? { contentType } : {},
-      customMetadata: options.customMetadata ?? {},
-    }
+    const stored = await this.backend.put(key, body, { httpMetadata, customMetadata })
+    return makeObject({ ...stored, uploaded: new Date(), httpMetadata, customMetadata })
   }
 
   /** Deletes one or more objects; missing objects are not an error. */
@@ -187,15 +378,7 @@ export class BucketBinding {
     }
     const page = await this.backend.list(options)
     const listing: BucketListing = {
-      objects: page.objects.map((o) => ({
-        key: o.key,
-        size: o.size,
-        etag: o.etag,
-        httpEtag: `"${o.etag}"`,
-        uploaded: o.uploaded,
-        httpMetadata: {},
-        customMetadata: {},
-      })),
+      objects: page.objects.map((o) => makeObject(o)),
       delimitedPrefixes: page.prefixes,
       truncated: page.truncated,
     }

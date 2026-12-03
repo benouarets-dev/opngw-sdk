@@ -44,12 +44,27 @@ export function decodeValue(value: unknown): SqliteValue {
   throw new TypeError(`unexpected value in a SQLite result: ${JSON.stringify(value)}`)
 }
 
-const BIGINT_MARK = "\u0000opngw-bigint:"
+/**
+ * Marks a 64-bit integer in the text of `JSON.stringify` (which writes the NUL as `\u0000`). The
+ * random part keeps a caller's string from passing for a mark; it is made on first use, since
+ * isolates (workerd) refuse random values at module scope.
+ */
+let bigintTag: { tag: string; mark: string; text: RegExp } | undefined
+function tag(): { tag: string; mark: string; text: RegExp } {
+  if (!bigintTag) {
+    const t = `opngw-bigint-${Math.random().toString(36).slice(2)}:`
+    bigintTag = { tag: t, mark: "\u0000" + t, text: new RegExp(`"\\\\u0000${t}(-?\\d+)"`, "g") }
+  }
+  return bigintTag
+}
 
 /** `JSON.stringify` that writes 64-bit integers as exact JSON numbers. */
 export function toJson(body: unknown): string {
-  const text = JSON.stringify(body, (_key, value: unknown) =>
-    value instanceof WireBigInt ? BIGINT_MARK + value.value.toString() : value,
-  )
-  return text.includes(BIGINT_MARK) ? text.replace(/"\\u0000opngw-bigint:(-?\d+)"/g, "$1") : text
+  let used: ReturnType<typeof tag> | undefined
+  const text = JSON.stringify(body, (_key, value: unknown) => {
+    if (!(value instanceof WireBigInt)) return value
+    used ??= tag()
+    return used.mark + value.value.toString()
+  })
+  return used ? text.replace(used.text, "$1") : text
 }

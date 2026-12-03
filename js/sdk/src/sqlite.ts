@@ -11,7 +11,8 @@ export interface SqliteExecutor {
 /** Meta data of one statement (D1's names). */
 export interface SqliteMeta {
   changes: number
-  last_row_id: number
+  /** The last inserted row id; a decimal string outside ±(2^53 − 1), as integers in rows. */
+  last_row_id: number | string
   duration: number
 }
 

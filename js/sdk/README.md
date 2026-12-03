@@ -67,7 +67,9 @@ await db.exec("create table a (x); create table b (y);") // split at top-level s
   `batch()` for atomic writes.
 - You can bind `null`, numbers, bigints, strings, booleans (sent as 0/1), `Uint8Array` and
   `ArrayBuffer`. Blobs come back as `Uint8Array`.
-- SQL errors throw `SqliteError` with the query API's `code`.
+- Integers outside ±(2^53 − 1), in rows and `meta.last_row_id`, come back as decimal strings, so
+  no digit is lost (bind them as `bigint`).
+- SQL errors throw `SqliteError` with the query API's `code` (`sql`, `denied`, `full`, …).
 - For typed queries and migrations, use the binding with Strata (`@opngw/strata`, its own
   package): `createDb(bindingDriver(env.cache), { schema })`.
 
@@ -88,6 +90,22 @@ const page = await env.files.list({ prefix: "receipts/", delimiter: "/", limit: 
 
 `put` accepts strings, `ArrayBuffer`, typed arrays, `Blob` and `ReadableStream`. Streams are sent
 as they're read, up to 5 GiB.
+
+- `get` and `head` return `null` for a missing object. A missing binding throws
+  `BindingNotFoundError`, also from `head`.
+- Conditions work like R2's for entity tags: `get(key, { onlyIf: { etagMatches } })` or
+  `{ etagDoesNotMatch }` (or `Headers` with `if-match` / `if-none-match`). When the condition
+  doesn't hold, `get` returns the object's metadata without a body: check `"body" in obj`.
+  `uploadedBefore` / `uploadedAfter` aren't part of the RPC and throw `InvalidRequestError`.
+- A range outside the object throws `RangeNotSatisfiableError`, whose `size` is the object's size.
+- `httpMetadata` holds `contentType`, `contentLanguage`, `contentDisposition`, `contentEncoding`
+  and `cacheControl` (or pass `Headers`); `obj.writeHttpMetadata(headers)` copies them onto a
+  response. Custom metadata names are HTTP tokens and come back in lower case; values are
+  printable ASCII. Names and values together have at most 2 KiB (`TooLargeError`).
+- Keys are 1–1024 bytes of UTF-8. `.` and `..` can't be keys; keys with such segments
+  (`a/../b`) work.
+- `fetch` decodes a body stored with `content-encoding: gzip` (or `br`, `deflate`) while reading
+  it; `size` is still the stored size.
 
 ## PostgreSQL (Hyperdrive-like)
 
@@ -208,6 +226,8 @@ self-contained build of `src/workerd.ts`) as workerd's internal module `opngw:bi
 ## Errors
 
 Every error is an `OpngwError` with `code` and `status`. The subclasses are
-`BindingNotFoundError`, `WrongKindError`, `InvalidRequestError`, `NotFoundError`,
+`BindingNotFoundError`, `WrongKindError`, `InvalidRequestError`, `ObjectNotFoundError` (a
+`NotFoundError`), `UnknownCallError`, `MethodNotAllowedError` (with `allow`),
+`PreconditionFailedError`, `NotModifiedError`, `RangeNotSatisfiableError` (with `size`),
 `TooLargeError`, `UnavailableError`, `TimeoutError`, `SqliteError` and `ConfigurationError`. See
 [docs/contract.md](../../docs/contract.md).

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { createEnv, sqlite as sqliteOf } from "../src/env.js"
-import { OpngwError } from "../src/errors.js"
+import { BindingNotFoundError, OpngwError } from "../src/errors.js"
 import { bucket, postgres, sqlite, type WrappedEnv } from "../src/workerd.js"
 
 /** A fake socket of the bindings proxy that records the calls. */
@@ -40,6 +40,46 @@ describe("workerd bindings module", () => {
       url: "http://opngw-bindings/v1/buckets/files/objects/a/b%20c.txt",
       method: "DELETE",
     })
+  })
+
+  it("follows RPC v1's errors and conditions in isolates", async () => {
+    const { rpc, calls } = socket((_url, init) =>
+      init?.method === "HEAD"
+        ? new Response(null, { status: 404, headers: { "x-opngw-error": "binding_not_found" } })
+        : Response.json(
+            { error: { code: "precondition_failed", message: "if-match" } },
+            { status: 412, headers: { "x-opngw-error": "precondition_failed" } },
+          ),
+    )
+    const files = bucket({ rpc, name: "files" })
+    // The condition failed, then the HEAD for the metadata finds no binding.
+    await expect(files.get("k", { onlyIf: { etagMatches: "e" } })).rejects.toBeInstanceOf(
+      BindingNotFoundError,
+    )
+    expect(calls.map((c) => c.method)).toEqual(["GET", "HEAD"])
+    const db = sqlite({ rpc: socket(() => Response.json({ results: [] })).rpc, name: "cache" })
+    expect(db.kind).toBe("sqlite")
+  })
+
+  it("sends 64-bit integers exactly from isolates", async () => {
+    const { rpc, calls } = socket(() =>
+      Response.json({
+        results: [
+          {
+            columns: ["v"],
+            rows: [["9223372036854775807"]],
+            meta: { changes: 0, last_row_id: "9223372036854775807", duration_ms: 1 },
+          },
+        ],
+      }),
+    )
+    const db = sqlite({ rpc, name: "cache" })
+    const out = await db
+      .prepare("SELECT ? AS v")
+      .bind(2n ** 63n - 1n)
+      .run()
+    expect(out.meta.last_row_id).toBe("9223372036854775807")
+    expect(calls[0]?.body).toBe('{"sql":"SELECT ? AS v","params":[9223372036854775807]}')
   })
 
   it("refuses PostgreSQL in isolates with a clear code", () => {

@@ -28,6 +28,7 @@ export type { SqliteBindValue, SqliteValue } from "./values.js"
 export {
   BucketBinding,
   type BucketBackend,
+  type BucketConditional,
   type BucketGetOptions,
   type BucketListing,
   type BucketListOptions,
@@ -36,6 +37,7 @@ export {
   type BucketPutOptions,
   type BucketPutValue,
   type BucketRange,
+  type HttpMetadata,
 } from "./bucket.js"
 export { PostgresBinding, parseConnectionString, type PostgresConnectionInfo } from "./postgres.js"
 export type { BindingKind, FetchLike, PostgresRole } from "./transport.js"
@@ -45,6 +47,12 @@ export {
   WrongKindError,
   InvalidRequestError,
   NotFoundError,
+  ObjectNotFoundError,
+  UnknownCallError,
+  MethodNotAllowedError,
+  PreconditionFailedError,
+  NotModifiedError,
+  RangeNotSatisfiableError,
   TooLargeError,
   UnavailableError,
   TimeoutError,

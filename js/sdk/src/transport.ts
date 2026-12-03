@@ -5,12 +5,17 @@
 import {
   BindingNotFoundError,
   InvalidRequestError,
-  NotFoundError,
+  MethodNotAllowedError,
+  NotModifiedError,
+  ObjectNotFoundError,
   OpngwError,
+  PreconditionFailedError,
+  RangeNotSatisfiableError,
   SqliteError,
   TimeoutError,
   TooLargeError,
   UnavailableError,
+  UnknownCallError,
   WrongKindError,
 } from "./errors.js"
 import { toJson, type WireBigInt, type WireValue } from "./values.js"
@@ -30,12 +35,33 @@ export interface WireStatement {
   params: (WireValue | WireBigInt)[]
 }
 
-/** One statement's result of the SQLite query API. */
+/**
+ * One statement's result of the SQLite query API. Integers outside ±(2^53 − 1), in rows and
+ * `last_row_id`, are decimal strings (RPC v1).
+ */
 export interface WireResult {
   columns: string[]
   rows: unknown[][]
-  meta: { changes: number; last_row_id: number; duration_ms: number }
+  meta: { changes: number; last_row_id: number | string; duration_ms: number }
 }
+
+/** The HTTP headers stored with an object (R2's `httpMetadata`). */
+export interface HttpMetadata {
+  contentType?: string
+  contentLanguage?: string
+  contentDisposition?: string
+  contentEncoding?: string
+  cacheControl?: string
+}
+
+/** Header names of {@link HttpMetadata}, in the order of its fields. */
+export const HTTP_METADATA_HEADERS: [keyof HttpMetadata, string][] = [
+  ["contentType", "content-type"],
+  ["contentLanguage", "content-language"],
+  ["contentDisposition", "content-disposition"],
+  ["contentEncoding", "content-encoding"],
+  ["cacheControl", "cache-control"],
+]
 
 /** Object metadata as the bucket endpoints return it in headers or listings. */
 export interface WireObject {
@@ -43,9 +69,19 @@ export interface WireObject {
   size: number
   etag: string
   uploaded: Date
-  contentType: string | undefined
+  httpMetadata: HttpMetadata
   customMetadata: Record<string, string>
   range: { offset: number; length: number } | undefined
+}
+
+/** What a `GET`/`HEAD` of an object sends besides the key. */
+export interface WireGetOptions {
+  head?: boolean
+  /** A `Range` header value (`bytes=…`). */
+  range?: string
+  /** `if-match` / `if-none-match` header values (entity tags in quotes, or `*`). */
+  ifMatch?: string
+  ifNoneMatch?: string
 }
 
 export interface WireListing {
@@ -66,46 +102,109 @@ export interface WirePostgres {
   password: string
 }
 
-/**
- * Custom object metadata is not part of RPC v1 yet. The SDK sends it as `x-opngw-meta-<name>`
- * headers and reads them back; a proxy without support ignores them (see docs/contract.md).
- */
-const META_PREFIX = "x-opngw-meta-"
+/** Custom object metadata travels as `x-opngw-meta-<name>` headers (RPC v1). */
+export const META_PREFIX = "x-opngw-meta-"
 
-/** Maps an RPC error response to a typed error. */
-export async function errorFromResponse(response: Response, context: string): Promise<OpngwError> {
-  let code = `http_${response.status}`
-  let message = response.statusText || `HTTP ${response.status}`
+/** The header that carries an error's code; all a `HEAD` answer has. */
+export const ERROR_HEADER = "x-opngw-error"
+
+/** What kind of call an answer belongs to; it decides codes that depend on the call. */
+export interface CallKind {
+  /** A SQLite call: unknown codes are SQLite errors, `400` without a code is `sql`. */
+  sqlite?: boolean
+  /** A call on one bucket object: a bare `404` is the object, not the binding. */
+  object?: boolean
+}
+
+/** The code of an answer that names none (a `HEAD` answer of an older proxy, a bare status). */
+function codeOfStatus(status: number, kind: CallKind): string {
+  switch (status) {
+    case 304:
+      return "not_modified"
+    case 400:
+      return kind.sqlite ? "sql" : "invalid"
+    case 404:
+      return kind.object ? "object_not_found" : "binding_not_found"
+    case 405:
+      return "method_not_allowed"
+    case 409:
+      return "wrong_kind"
+    case 412:
+      return "precondition_failed"
+    case 413:
+      return "too_large"
+    case 416:
+      return "range_not_satisfiable"
+    case 502:
+    case 503:
+      return "unavailable"
+    case 408:
+    case 504:
+      return "timeout"
+  }
+  return `http_${status}`
+}
+
+/**
+ * Maps an RPC error answer to a typed error. The code comes from the JSON body, else from the
+ * `x-opngw-error` header (a `HEAD` answer has no body), else from the status.
+ */
+export async function errorFromResponse(
+  response: Response,
+  context: string,
+  kind: CallKind = {},
+): Promise<OpngwError> {
+  let code = ""
+  let message = ""
   try {
     const body = (await response.json()) as { error?: { code?: unknown; message?: unknown } }
     if (typeof body.error?.code === "string") code = body.error.code
     if (typeof body.error?.message === "string") message = body.error.message
   } catch {
-    // not a JSON error body
+    // no body (HEAD, 304) or not a JSON error body
   }
+  code ||= response.headers.get(ERROR_HEADER) ?? ""
+  code ||= codeOfStatus(response.status, kind)
+  message ||= response.statusText || `HTTP ${response.status}`
   const text = `${context}: ${message}`
   const status = response.status
   switch (code) {
     case "invalid":
       return new InvalidRequestError(code, text, status)
+    case "binding_not_found":
+      return new BindingNotFoundError(code, text, status)
+    case "object_not_found":
+      return new ObjectNotFoundError(code, text, status)
     case "not_found":
-      // RPC v1 uses `not_found` for a missing binding and a missing object alike; only bucket
-      // calls have objects, so elsewhere it always means the binding.
-      return context.startsWith("bucket") && !/binding/i.test(message)
-        ? new NotFoundError(code, text, status)
+      // Proxies before ADR-0083's codes answered not_found for a missing binding and a missing
+      // object alike; only object calls have objects.
+      return kind.object && !/binding/i.test(message)
+        ? new ObjectNotFoundError(code, text, status)
         : new BindingNotFoundError(code, text, status)
+    case "unknown_call":
+      return new UnknownCallError(code, text, status)
+    case "method_not_allowed": {
+      const allow = response.headers.get("allow")
+      return new MethodNotAllowedError(code, text, status, allow ? { allow } : {})
+    }
     case "wrong_kind":
       return new WrongKindError(code, text, status)
+    case "precondition_failed":
+      return new PreconditionFailedError(code, text, status)
+    case "not_modified":
+      return new NotModifiedError(code, text, status)
     case "too_large":
       return new TooLargeError(code, text, status)
+    case "range_not_satisfiable": {
+      const m = /^bytes \*\/(\d+)$/.exec(response.headers.get("content-range") ?? "")
+      return new RangeNotSatisfiableError(code, text, status, m ? { size: Number(m[1]) } : {})
+    }
     case "unavailable":
       return new UnavailableError(code, text, status)
     case "timeout":
       return new TimeoutError(code, text, status)
   }
-  return context.includes("sqlite")
-    ? new SqliteError(code, text, status)
-    : new OpngwError(code, text, status)
+  return kind.sqlite ? new SqliteError(code, text, status) : new OpngwError(code, text, status)
 }
 
 function networkError(context: string, cause: unknown): OpngwError {
@@ -113,9 +212,24 @@ function networkError(context: string, cause: unknown): OpngwError {
   return new UnavailableError("unavailable", `${context}: ${detail}`, 0, { cause })
 }
 
-/** Percent-encodes an object key segment by segment; `/` stays a path separator. */
+/** Characters an object key keeps unencoded: RFC 3986's unreserved ones. */
+const UNRESERVED = /^[A-Za-z0-9\-._~]$/
+
+/**
+ * Percent-encodes an object key: every UTF-8 byte but RFC 3986's unreserved characters, segment
+ * by segment, so `/` stays a path separator. A key with a `.` or `..` segment is sent with every
+ * `/` as `%2F` instead (the proxy decodes the whole rest of the path), because URL parsers
+ * (WHATWG, as in `fetch`) would remove such segments. The keys `.` and `..` cannot be sent.
+ */
 export function encodeKey(key: string): string {
-  return key.split("/").map(encodeURIComponent).join("/")
+  let out = ""
+  for (const byte of new TextEncoder().encode(key)) {
+    const c = String.fromCharCode(byte)
+    out +=
+      c === "/" || UNRESERVED.test(c) ? c : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`
+  }
+  const segments = out.split("/")
+  return segments.some((s) => s === "." || s === "..") ? segments.join("%2F") : out
 }
 
 export class BindingsRpc {
@@ -137,8 +251,12 @@ export class BindingsRpc {
     return response
   }
 
-  private async expectOk(response: Response, context: string): Promise<Response> {
-    if (!response.ok) throw await errorFromResponse(response, context)
+  private async expectOk(
+    response: Response,
+    context: string,
+    kind: CallKind = {},
+  ): Promise<Response> {
+    if (!response.ok) throw await errorFromResponse(response, context, kind)
     return response
   }
 
@@ -165,28 +283,31 @@ export class BindingsRpc {
     return `${this.baseUrl}/v1/buckets/${encodeURIComponent(name)}/objects/${encodeKey(key)}`
   }
 
-  /** `GET`/`HEAD` of an object; `null` for a missing object. */
+  /**
+   * `GET`/`HEAD` of an object; `null` for a missing object (`object_not_found`). A missing
+   * binding throws `BindingNotFoundError`, also for `HEAD` (by the `x-opngw-error` header); a
+   * failed condition throws `PreconditionFailedError` (412) or `NotModifiedError` (304).
+   */
   async bucketGet(
     name: string,
     key: string,
-    options: { head?: boolean; range?: string },
+    options: WireGetOptions,
   ): Promise<{ object: WireObject; body: ReadableStream<Uint8Array> | null } | null> {
     const ctx = `bucket ${name}`
     const headers: Record<string, string> = {}
     if (options.range) headers.range = options.range
+    if (options.ifMatch) headers["if-match"] = options.ifMatch
+    if (options.ifNoneMatch) headers["if-none-match"] = options.ifNoneMatch
     const res = await this.call(
       this.objectUrl(name, key),
       { method: options.head ? "HEAD" : "GET", headers },
       ctx,
     )
-    if (res.status === 404) {
-      // A HEAD answer has no body, so a missing binding cannot be told apart from a missing object.
-      if (options.head) return null
-      const err = await errorFromResponse(res, ctx)
-      if (err instanceof BindingNotFoundError) throw err
-      return null
+    if (res.status !== 200 && res.status !== 206) {
+      const err = await errorFromResponse(res, ctx, { object: true })
+      if (err instanceof ObjectNotFoundError) return null
+      throw err
     }
-    await this.expectOk(res, ctx)
     return { object: objectFromHeaders(key, res.headers), body: options.head ? null : res.body }
   }
 
@@ -195,18 +316,23 @@ export class BindingsRpc {
     name: string,
     key: string,
     body: BodyInit | null,
-    options: { contentType?: string; customMetadata?: Record<string, string> },
+    options: { httpMetadata?: HttpMetadata; customMetadata?: Record<string, string> },
   ): Promise<{ key: string; size: number; etag: string }> {
     const ctx = `bucket ${name}`
     const headers: Record<string, string> = {}
-    if (options.contentType) headers["content-type"] = options.contentType
+    for (const [field, header] of HTTP_METADATA_HEADERS) {
+      const value = options.httpMetadata?.[field]
+      if (value) headers[header] = value
+    }
     for (const [k, v] of Object.entries(options.customMetadata ?? {})) {
       headers[META_PREFIX + k.toLowerCase()] = v
     }
     const init: RequestInit & { duplex?: "half" } = { method: "PUT", headers, body }
     if (body instanceof ReadableStream) init.duplex = "half"
+    // A 404 here is the binding: only GET and HEAD look for an existing object.
     const res = await this.expectOk(await this.call(this.objectUrl(name, key), init, ctx), ctx)
-    return (await res.json()) as { key: string; size: number; etag: string }
+    const stored = (await res.json()) as { key?: string; size: number; etag: string }
+    return { key: stored.key || key, size: stored.size, etag: stored.etag.replace(/"/g, "") }
   }
 
   /** `DELETE` of an object (`204`, also for a missing object). */
@@ -238,7 +364,11 @@ export class BindingsRpc {
       cursor?: string | null
     }
     return {
-      objects: body.objects.map((o) => ({ ...o, uploaded: new Date(o.uploaded) })),
+      objects: body.objects.map((o) => ({
+        ...o,
+        etag: o.etag.replace(/"/g, ""),
+        uploaded: new Date(o.uploaded),
+      })),
       prefixes: body.prefixes ?? [],
       truncated: body.truncated,
       cursor: body.cursor ?? undefined,
@@ -293,7 +423,7 @@ export async function postSqliteQuery(
   } catch (cause) {
     throw networkError(context, cause)
   }
-  if (!res.ok) throw await errorFromResponse(res, context)
+  if (!res.ok) throw await errorFromResponse(res, context, { sqlite: true })
   const parsed = (await res.json()) as { results: WireResult[] }
   return parsed.results
 }
@@ -303,10 +433,14 @@ function objectFromHeaders(key: string, headers: Headers): WireObject {
   headers.forEach((value, name) => {
     if (name.startsWith(META_PREFIX)) customMetadata[name.slice(META_PREFIX.length)] = value
   })
+  const httpMetadata: HttpMetadata = {}
+  for (const [field, header] of HTTP_METADATA_HEADERS) {
+    const value = headers.get(header)
+    if (value !== null) httpMetadata[field] = value
+  }
   const modified = headers.get("last-modified")
   const contentRange = headers.get("content-range")
-  const length = Number(headers.get("content-length") ?? "0")
-  let size = length
+  let size = Number(headers.get("content-length") ?? "0")
   let range: WireObject["range"]
   const m = contentRange ? /bytes (\d+)-(\d+)\/(\d+|\*)/.exec(contentRange) : null
   if (m) {
@@ -318,7 +452,7 @@ function objectFromHeaders(key: string, headers: Headers): WireObject {
     size,
     etag: (headers.get("etag") ?? "").replace(/^W\//, "").replace(/"/g, ""),
     uploaded: modified ? new Date(modified) : new Date(0),
-    contentType: headers.get("content-type") ?? undefined,
+    httpMetadata,
     customMetadata,
     range,
   }

@@ -24,9 +24,17 @@ function toNative(value: WireStatement["params"][number]): unknown {
   return value
 }
 
+const SAFE = BigInt(Number.MAX_SAFE_INTEGER)
+
+/** An integer as RPC v1 sends it: a number within ±(2^53 − 1), a decimal string beyond. */
+function exactInteger(value: number | bigint): number | string {
+  if (typeof value === "number") return value
+  return value >= -SAFE && value <= SAFE ? Number(value) : value.toString()
+}
+
 function toWire(value: unknown): unknown {
   if (value instanceof Uint8Array) return { blob: encodeBase64(value) }
-  if (typeof value === "bigint") return Number(value)
+  if (typeof value === "bigint") return exactInteger(value)
   return value
 }
 
@@ -60,12 +68,15 @@ export class LocalSqliteExecutor implements SqliteExecutor {
   private runAll(db: DatabaseSync, statements: WireStatement[]): WireResult[] {
     const results: WireResult[] = []
     const totals = db.prepare("SELECT total_changes() AS c, last_insert_rowid() AS r")
+    totals.setReadBigInts(true)
     db.exec("BEGIN")
     try {
       for (const s of statements) {
         const started = performance.now()
         const before = Number((totals.all()[0] as { c: number | bigint }).c)
         const stmt = db.prepare(s.sql)
+        // Integers are read exactly and sent like the proxy sends them.
+        stmt.setReadBigInts(true)
         const params = s.params.map(toNative)
         const columns = stmt.columns?.().map((c) => c.name) ?? []
         let rows: unknown[][] = []
@@ -85,7 +96,7 @@ export class LocalSqliteExecutor implements SqliteExecutor {
           rows,
           meta: {
             changes: Number(after.c) - before,
-            last_row_id: Number(after.r),
+            last_row_id: exactInteger(after.r),
             duration_ms: performance.now() - started,
           },
         })
@@ -94,7 +105,7 @@ export class LocalSqliteExecutor implements SqliteExecutor {
     } catch (err) {
       db.exec("ROLLBACK")
       const message = err instanceof Error ? err.message : String(err)
-      throw new SqliteError("sql_error", `sqlite ${this.file}: ${message}`, 400, { cause: err })
+      throw new SqliteError("sql", `sqlite ${this.file}: ${message}`, 400, { cause: err })
     }
     return results
   }

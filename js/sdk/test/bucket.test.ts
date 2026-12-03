@@ -4,6 +4,8 @@ import {
   BindingNotFoundError,
   createEnv,
   InvalidRequestError,
+  RangeNotSatisfiableError,
+  TooLargeError,
   type BucketBinding,
   type Env,
 } from "../src/index.js"
@@ -66,6 +68,103 @@ describe.each(variants)("bucket binding over %s", (_label, makeEnv) => {
     expect(await tail?.bytes()).toEqual(new Uint8Array([8, 9]))
   })
 
+  test("an unsatisfiable range throws with the object's size", async () => {
+    await files.put("short.bin", new Uint8Array(10))
+    const err = await files
+      .get("short.bin", { range: { offset: 50, length: 5 } })
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(RangeNotSatisfiableError)
+    expect(err).toMatchObject({ code: "range_not_satisfiable", status: 416, size: 10 })
+    await expect(files.get("short.bin", { range: { offset: -1 } })).rejects.toBeInstanceOf(
+      InvalidRequestError,
+    )
+    await expect(files.get("short.bin", { range: { suffix: 0 } })).rejects.toBeInstanceOf(
+      InvalidRequestError,
+    )
+  })
+
+  test("onlyIf: entity tag conditions like R2", async () => {
+    const put = await files.put("cond.txt", "v1", { httpMetadata: { contentType: "text/plain" } })
+    const hit = await files.get("cond.txt", { onlyIf: { etagMatches: put.etag } })
+    expect(hit && "body" in hit && (await hit.text())).toBe("v1")
+    expect(await files.get("cond.txt", { onlyIf: { etagMatches: put.httpEtag } })).toHaveProperty(
+      "body",
+    )
+    // A condition that does not hold: the object without a body, with its metadata.
+    const miss = await files.get("cond.txt", { onlyIf: { etagMatches: "other" } })
+    expect(miss).not.toBeNull()
+    expect(miss && "body" in miss).toBe(false)
+    expect(miss).toMatchObject({ key: "cond.txt", size: 2, etag: put.etag })
+    expect(miss?.httpMetadata.contentType).toBe("text/plain")
+    const same = await files.get("cond.txt", { onlyIf: { etagDoesNotMatch: put.etag } })
+    expect(same && "body" in same).toBe(false)
+    expect(same?.etag).toBe(put.etag)
+    const changed = await files.get("cond.txt", { onlyIf: { etagDoesNotMatch: "old" } })
+    expect(changed && "body" in changed).toBe(true)
+    const viaHeaders = await files.get("cond.txt", {
+      onlyIf: new Headers({ "if-none-match": put.httpEtag }),
+    })
+    expect(viaHeaders && "body" in viaHeaders).toBe(false)
+    expect(await files.get("missing", { onlyIf: { etagMatches: "x" } })).toBeNull()
+    await expect(
+      files.get("cond.txt", { onlyIf: { uploadedAfter: new Date(0) } }),
+    ).rejects.toBeInstanceOf(InvalidRequestError)
+  })
+
+  test("HTTP and custom metadata", async () => {
+    const httpMetadata = {
+      contentType: "text/html",
+      contentLanguage: "de",
+      contentDisposition: 'attachment; filename="a.html"',
+      cacheControl: "max-age=60",
+    }
+    const put = await files.put("meta.html", "<p>", {
+      httpMetadata,
+      customMetadata: { Owner: "ada", "x-Trace": "1 2" },
+    })
+    expect(put.customMetadata).toEqual({ owner: "ada", "x-trace": "1 2" })
+    const head = await files.head("meta.html")
+    expect(head?.httpMetadata).toEqual(httpMetadata)
+    expect(head?.customMetadata).toEqual({ owner: "ada", "x-trace": "1 2" })
+    const headers = new Headers()
+    head?.writeHttpMetadata(headers)
+    expect(headers.get("content-language")).toBe("de")
+    expect(headers.get("etag")).toBe(head?.httpEtag)
+    // Headers as httpMetadata, like R2.
+    await files.put("meta2.txt", "x", { httpMetadata: new Headers({ "content-type": "a/b" }) })
+    expect((await files.head("meta2.txt"))?.httpMetadata).toEqual({ contentType: "a/b" })
+
+    const big = { a: "x".repeat(1024), b: "y".repeat(1023) }
+    await expect(files.put("m", "x", { customMetadata: big })).rejects.toBeInstanceOf(TooLargeError)
+    await files.put("m", "x", { customMetadata: { a: "x".repeat(1024), b: "y".repeat(1022) } })
+    const bad: Record<string, string>[] = [
+      { "a b": "x" },
+      { a: "ü" },
+      { a: " x" },
+      { A: "1", a: "2" },
+    ]
+    for (const customMetadata of bad) {
+      await expect(files.put("m", "x", { customMetadata })).rejects.toBeInstanceOf(
+        InvalidRequestError,
+      )
+    }
+  })
+
+  test("keys: UTF-8, dot segments, limits", async () => {
+    for (const key of ["a/./b", "../up", "x/..", "ü/ß 1!*'()~", "/lead", "trail/", "a//b"]) {
+      await files.put(key, key)
+      expect(await (await files.get(key))?.text()).toBe(key)
+    }
+    const listed = (await files.list({ prefix: "a/" })).objects.map((o) => o.key)
+    expect(listed).toContain("a/./b")
+    for (const key of [".", "..", "", "k".repeat(1025), "\uD800x"]) {
+      await expect(files.get(key)).rejects.toBeInstanceOf(InvalidRequestError)
+    }
+    await files.put("k".repeat(1024), "max")
+    await files.put("é".repeat(512), "max in bytes")
+    await expect(files.put("é".repeat(513), "x")).rejects.toBeInstanceOf(InvalidRequestError)
+  })
+
   test("streamed bodies in both directions", async () => {
     const chunk = new Uint8Array(64 * 1024).fill(7)
     const chunks = 32
@@ -111,7 +210,26 @@ test("a missing bucket binding is not a missing object", async () => {
     vars: { OPNGW_BINDINGS_URL: server.url },
     bindings: { gone: { kind: "bucket" } },
   })
-  await expect(bucket("gone", e).get("x")).rejects.toBeInstanceOf(BindingNotFoundError)
+  const gone = bucket("gone", e)
+  await expect(gone.get("x")).rejects.toBeInstanceOf(BindingNotFoundError)
+  await expect(gone.head("x")).rejects.toBeInstanceOf(BindingNotFoundError)
+  await expect(gone.put("x", "y")).rejects.toBeInstanceOf(BindingNotFoundError)
+  await expect(gone.list()).rejects.toBeInstanceOf(BindingNotFoundError)
+})
+
+test("conditions and dot segments on the wire", async () => {
+  const e = createEnv({
+    vars: { OPNGW_BINDINGS_URL: server.url, OPNGW_BINDINGS: server.bindingsJson },
+  })
+  const other = bucket("other", e)
+  await other.put("w.txt", "x")
+  await other.get("w.txt", { onlyIf: { etagMatches: "abc", etagDoesNotMatch: "*" } })
+  const sent = server.requests.findLast((r) => r.headers["if-match"] === `"abc"`)
+  expect(sent?.headers).toMatchObject({ "if-match": '"abc"', "if-none-match": "*" })
+  await other.put("a/../b", "x")
+  expect(server.requests.at(-1)?.path).toBe("/v1/buckets/other/objects/a%2F..%2Fb")
+  await other.put("(1)!*", "x")
+  expect(server.requests.at(-1)?.path).toBe("/v1/buckets/other/objects/%281%29%21%2A")
 })
 
 test("keys are percent-encoded per segment", async () => {

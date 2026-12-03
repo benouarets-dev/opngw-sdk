@@ -28,9 +28,74 @@ export class InvalidRequestError extends OpngwError {
   override readonly name = "InvalidRequestError"
 }
 
-/** An object (bucket) or resource that does not exist (`404 not_found`). */
+/** An object (bucket) or resource that does not exist. */
 export class NotFoundError extends OpngwError {
-  override readonly name = "NotFoundError"
+  override readonly name: string = "NotFoundError"
+}
+
+/**
+ * A bucket object that does not exist (`404 object_not_found`). `get` and `head` answer `null`
+ * instead, like R2; the class is for callers of the lower layers and for `instanceof` checks.
+ */
+export class ObjectNotFoundError extends NotFoundError {
+  override readonly name = "ObjectNotFoundError"
+}
+
+/** A path the RPC does not know (`404 unknown_call`): a proxy older than this SDK. */
+export class UnknownCallError extends OpngwError {
+  override readonly name = "UnknownCallError"
+}
+
+/** A method the call does not take (`405 method_not_allowed`); `allow` lists the methods. */
+export class MethodNotAllowedError extends OpngwError {
+  override readonly name = "MethodNotAllowedError"
+  /** The `allow` header of the answer, if any. */
+  readonly allow: string | undefined
+
+  constructor(
+    code: string,
+    message: string,
+    status = 0,
+    options?: ErrorOptions & { allow?: string },
+  ) {
+    super(code, message, status, options)
+    this.allow = options?.allow
+  }
+}
+
+/**
+ * An `if-match` condition did not hold (`412 precondition_failed`). `get` with `onlyIf` answers
+ * the object without a body instead, like R2.
+ */
+export class PreconditionFailedError extends OpngwError {
+  override readonly name = "PreconditionFailedError"
+}
+
+/**
+ * An `if-none-match` condition did not hold (`304`). `get` with `onlyIf` answers the object
+ * without a body instead, like R2.
+ */
+export class NotModifiedError extends OpngwError {
+  override readonly name = "NotModifiedError"
+}
+
+/**
+ * The requested range lies outside the object (`416 range_not_satisfiable`); `size` is the
+ * object's size from `content-range: bytes *\/<size>`, when the answer carried it.
+ */
+export class RangeNotSatisfiableError extends OpngwError {
+  override readonly name = "RangeNotSatisfiableError"
+  readonly size: number | undefined
+
+  constructor(
+    code: string,
+    message: string,
+    status = 0,
+    options?: ErrorOptions & { size?: number },
+  ) {
+    super(code, message, status, options)
+    this.size = options?.size
+  }
 }
 
 /** A body, value or result over a limit (`413 too_large`). */

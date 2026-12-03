@@ -5,12 +5,24 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
-import type { BucketBackend } from "../bucket.js"
-import { OpngwError } from "../errors.js"
+import { MAX_CUSTOM_METADATA_BYTES, MAX_KEY_BYTES, type BucketBackend } from "../bucket.js"
+import {
+  NotModifiedError,
+  OpngwError,
+  PreconditionFailedError,
+  RangeNotSatisfiableError,
+} from "../errors.js"
 import { LocalSqliteExecutor } from "../local-sqlite.js"
 import { memoryBucketBackend } from "../memory-bucket.js"
+import { WireBigInt } from "../values.js"
 import { parseConnectionString } from "../postgres.js"
-import type { WireStatement } from "../transport.js"
+import {
+  ERROR_HEADER,
+  HTTP_METADATA_HEADERS,
+  META_PREFIX,
+  type HttpMetadata,
+  type WireStatement,
+} from "../transport.js"
 
 export type MockBinding =
   | { kind: "sqlite"; file?: string }
@@ -51,8 +63,40 @@ function send(
   res.end(text)
 }
 
-function fail(res: ServerResponse, status: number, code: string, message: string) {
-  send(res, status, { error: { code, message } })
+/** `JSON.parse` that keeps integers beyond ±(2^53 − 1) exact, as the proxy does (64 bits). */
+function parseExact(text: string): unknown {
+  const reviver = (_key: string, value: unknown, context?: { source?: string }) =>
+    typeof value === "number" &&
+    !Number.isSafeInteger(value) &&
+    context?.source !== undefined &&
+    /^-?\d+$/.test(context.source)
+      ? new WireBigInt(BigInt(context.source))
+      : value
+  return JSON.parse(text, reviver)
+}
+
+/** An error answer as RPC v1 sends it: JSON body and the code in `x-opngw-error`. */
+function fail(
+  res: ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+  headers: Record<string, string> = {},
+) {
+  if (res.req.method === "HEAD") {
+    send(res, status, undefined, { [ERROR_HEADER]: code, ...headers })
+    return
+  }
+  send(res, status, { error: { code, message } }, { [ERROR_HEADER]: code, ...headers })
+}
+
+function methodNotAllowed(res: ServerResponse, allow: string) {
+  fail(res, 405, "method_not_allowed", `use ${allow}`, { allow })
+}
+
+function header(req: IncomingMessage, name: string): string | undefined {
+  const value = req.headers[name]
+  return Array.isArray(value) ? value.join(", ") : value
 }
 
 async function readBody(req: IncomingMessage): Promise<Uint8Array> {
@@ -81,7 +125,7 @@ export async function startMockBindingsServer(
   const binding = (res: ServerResponse, name: string, kind: string) => {
     const b = bindings[name]
     if (!b) {
-      fail(res, 404, "not_found", `binding ${name} not found`)
+      fail(res, 404, "binding_not_found", `no binding ${name}`)
       return false
     }
     if (b.kind !== kind) {
@@ -94,20 +138,24 @@ export async function startMockBindingsServer(
   const handle: Handler = async (req, res, url) => {
     const parts = url.pathname.split("/")
     // ["", "v1", area, name, ...]
-    if (url.pathname === "/v1/bindings" && req.method === "GET") {
+    if (url.pathname === "/v1/bindings") {
+      if (req.method !== "GET") return methodNotAllowed(res, "GET")
       const out: Record<string, { kind: string }> = {}
       for (const [n, b] of Object.entries(bindings)) out[n] = { kind: b.kind }
       send(res, 200, { version: 1, bindings: out })
       return
     }
-    if (parts[1] !== "v1" || !parts[3]) return fail(res, 404, "not_found", "no such endpoint")
+    if (parts[1] !== "v1" || !parts[3]) return fail(res, 404, "unknown_call", "no such call")
     const name = decodeURIComponent(parts[3])
 
-    if (parts[2] === "sqlite" && parts[4] === "query" && req.method === "POST") {
+    if (parts[2] === "sqlite") {
       if (!binding(res, name, "sqlite")) return
+      if (parts[4] !== "query" || parts.length !== 5)
+        return fail(res, 404, "unknown_call", "no such call")
+      if (req.method !== "POST") return methodNotAllowed(res, "POST")
       let body: { sql?: unknown; params?: unknown; batch?: unknown }
       try {
-        body = JSON.parse(new TextDecoder().decode(await readBody(req))) as typeof body
+        body = parseExact(new TextDecoder().decode(await readBody(req))) as typeof body
       } catch {
         return fail(res, 400, "invalid", "body is not JSON")
       }
@@ -128,20 +176,21 @@ export async function startMockBindingsServer(
         fail(
           res,
           400,
-          err instanceof OpngwError ? err.code : "sql_error",
+          err instanceof OpngwError ? err.code : "sql",
           err instanceof Error ? err.message : String(err),
         )
       }
       return
     }
 
-    if (parts[2] === "buckets" && parts[4] === "objects") {
+    if (parts[2] === "buckets") {
       if (!binding(res, name, "bucket")) return
+      if (parts[4] !== "objects") return fail(res, 404, "unknown_call", "no such call")
       const store = buckets.get(name)!
-      if (parts.length === 5 || (parts.length === 6 && parts[5] === "")) {
-        if (req.method !== "GET") return fail(res, 400, "invalid", "method not allowed")
+      if (parts.length === 5) {
+        if (req.method !== "GET") return methodNotAllowed(res, "GET")
         const limit = url.searchParams.get("limit")
-        if (limit !== null && (Number(limit) < 1 || Number(limit) > 1000)) {
+        if (limit !== null && !(Number(limit) >= 1 && Number(limit) <= 1000)) {
           return fail(res, 400, "invalid", "limit must be 1-1000")
         }
         const listing = await store.list({
@@ -158,32 +207,60 @@ export async function startMockBindingsServer(
         })
         return
       }
-      const key = parts.slice(5).map(decodeURIComponent).join("/")
+      // The proxy decodes the whole rest of the path, so %2F is a separator too.
+      const raw = (req.url ?? "").split("?")[0]!.split("/").slice(5).join("/")
+      let key: string
+      try {
+        key = decodeURIComponent(raw)
+      } catch {
+        return fail(res, 400, "invalid", "the key is not UTF-8")
+      }
+      if (!key || new TextEncoder().encode(key).length > MAX_KEY_BYTES)
+        return fail(res, 400, "invalid", "a key has 1 to 1024 bytes")
       switch (req.method) {
         case "GET":
         case "HEAD": {
-          const range = req.headers.range
           let found
           try {
-            found = await store.get(key, { head: req.method === "HEAD", range })
+            found = await store.get(key, {
+              head: req.method === "HEAD",
+              ...(header(req, "range") ? { range: header(req, "range")! } : {}),
+              ...(header(req, "if-match") ? { ifMatch: header(req, "if-match")! } : {}),
+              ...(header(req, "if-none-match")
+                ? { ifNoneMatch: header(req, "if-none-match")! }
+                : {}),
+            })
           } catch (err) {
-            return fail(res, 416, "invalid", err instanceof Error ? err.message : "bad range")
+            if (err instanceof RangeNotSatisfiableError)
+              return fail(res, 416, err.code, err.message, {
+                "content-range": `bytes */${err.size ?? 0}`,
+              })
+            if (err instanceof PreconditionFailedError) return fail(res, 412, err.code, err.message)
+            if (err instanceof NotModifiedError) {
+              // As the storage node: etag and last-modified only.
+              const meta = await store.get(key, { head: true })
+              return send(res, 304, undefined, {
+                etag: `"${meta?.object.etag ?? ""}"`,
+                "last-modified": (meta?.object.uploaded ?? new Date(0)).toUTCString(),
+              })
+            }
+            throw err
           }
-          if (!found)
-            return req.method === "HEAD"
-              ? send(res, 404)
-              : fail(res, 404, "not_found", `object ${key} not found`)
+          if (!found) return fail(res, 404, "object_not_found", `no object ${key}`)
           const o = found.object
           const headers: Record<string, string> = {
             etag: `"${o.etag}"`,
             "last-modified": o.uploaded.toUTCString(),
             "content-length": String(o.range ? o.range.length : o.size),
           }
-          if (o.contentType) headers["content-type"] = o.contentType
+          for (const [field, h] of HTTP_METADATA_HEADERS) {
+            const value = o.httpMetadata[field]
+            if (value) headers[h] = value
+          }
           if (o.range)
             headers["content-range"] =
               `bytes ${o.range.offset}-${o.range.offset + o.range.length - 1}/${o.size}`
-          for (const [k, v] of Object.entries(o.customMetadata)) headers[`x-opngw-meta-${k}`] = v
+          for (const [k, v] of Object.entries(o.customMetadata)) headers[META_PREFIX + k] = v
           res.writeHead(o.range ? 206 : 200, headers)
           if (found.body) {
             for await (const chunk of found.body) res.write(chunk)
@@ -193,16 +270,24 @@ export async function startMockBindingsServer(
         }
         case "PUT": {
           const customMetadata: Record<string, string> = {}
+          let metaBytes = 0
           for (const [k, v] of Object.entries(req.headers)) {
-            if (k.startsWith("x-opngw-meta-") && typeof v === "string")
-              customMetadata[k.slice(13)] = v
+            if (k.startsWith(META_PREFIX) && typeof v === "string") {
+              if (!/^[\x20-\x7e\t]*$/.test(v))
+                return fail(res, 400, "invalid", "metadata values must be ASCII")
+              customMetadata[k.slice(META_PREFIX.length)] = v
+              metaBytes += k.length - META_PREFIX.length + v.length
+            }
+          }
+          if (metaBytes > MAX_CUSTOM_METADATA_BYTES)
+            return fail(res, 413, "too_large", "custom metadata has at most 2 KiB")
+          const httpMetadata: HttpMetadata = {}
+          for (const [field, h] of HTTP_METADATA_HEADERS) {
+            const value = header(req, h)
+            if (value) httpMetadata[field] = value
           }
           const body = await readBody(req)
-          const ct = req.headers["content-type"]
-          const stored = await store.put(key, body as BodyInit, {
-            ...(ct ? { contentType: ct } : {}),
-            customMetadata,
-          })
+          const stored = await store.put(key, body as BodyInit, { httpMetadata, customMetadata })
           send(res, 200, stored)
           return
         }
@@ -211,11 +296,13 @@ export async function startMockBindingsServer(
           send(res, 204)
           return
       }
-      return fail(res, 400, "invalid", "method not allowed")
+      return methodNotAllowed(res, "GET, HEAD, PUT, DELETE")
     }
 
-    if (parts[2] === "postgres" && req.method === "GET" && parts.length === 4) {
+    if (parts[2] === "postgres") {
       if (!binding(res, name, "postgres")) return
+      if (parts.length !== 4) return fail(res, 404, "unknown_call", "no such call")
+      if (req.method !== "GET") return methodNotAllowed(res, "GET")
       const b = bindings[name] as Extract<MockBinding, { kind: "postgres" }>
       const role = url.searchParams.get("role") ?? "app"
       if (role !== "app" && role !== "owner")
@@ -233,7 +320,7 @@ export async function startMockBindingsServer(
       })
       return
     }
-    fail(res, 404, "not_found", "no such endpoint")
+    fail(res, 404, "unknown_call", "no such call")
   }
 
   const server = createServer((req, res) => {

@@ -1,13 +1,21 @@
 import type { BucketBackend, BucketListOptions } from "./bucket.js"
-import { InvalidRequestError } from "./errors.js"
-import type { WireListing } from "./transport.js"
+import { NotModifiedError, PreconditionFailedError, RangeNotSatisfiableError } from "./errors.js"
+import type { HttpMetadata, WireListing } from "./transport.js"
 
 interface Stored {
   bytes: Uint8Array
   etag: string
   uploaded: Date
-  contentType: string | undefined
+  httpMetadata: HttpMetadata
   customMetadata: Record<string, string>
+}
+
+/** Whether an `if-match` / `if-none-match` list (`*`, `"a", W/"b"`) names this entity tag. */
+export function etagListMatches(list: string, etag: string): boolean {
+  return list
+    .split(",")
+    .map((t) => t.trim())
+    .some((t) => t === "*" || t.replace(/^W\//, "").replace(/"/g, "") === etag)
 }
 
 async function digest(bytes: Uint8Array): Promise<string> {
@@ -80,12 +88,28 @@ export function memoryBucketBackend(): BucketBackend {
     get(key, options) {
       const found = objects.get(key)
       if (!found) return Promise.resolve(null)
+      // As the storage node: if-match first (412), then if-none-match (304), then the range.
+      if (options.ifMatch && !etagListMatches(options.ifMatch, found.etag)) {
+        return Promise.reject(
+          new PreconditionFailedError("precondition_failed", `${key}: if-match does not hold`, 412),
+        )
+      }
+      if (options.ifNoneMatch && etagListMatches(options.ifNoneMatch, found.etag)) {
+        return Promise.reject(new NotModifiedError("not_modified", `${key}: not modified`, 304))
+      }
       let bytes = found.bytes
       let range: { offset: number; length: number } | undefined
       if (options.range) {
         const r = parseRange(options.range, found.bytes.length)
         if (!r)
-          throw new InvalidRequestError("invalid", `unsatisfiable range ${options.range}`, 416)
+          return Promise.reject(
+            new RangeNotSatisfiableError(
+              "range_not_satisfiable",
+              `${key}: range ${options.range} is not satisfiable`,
+              416,
+              { size: found.bytes.length },
+            ),
+          )
         bytes = found.bytes.subarray(r.start, r.end + 1)
         range = { offset: r.start, length: bytes.length }
       }
@@ -96,7 +120,7 @@ export function memoryBucketBackend(): BucketBackend {
           size: found.bytes.length,
           etag: found.etag,
           uploaded: found.uploaded,
-          contentType: found.contentType,
+          httpMetadata: { ...found.httpMetadata },
           customMetadata: { ...found.customMetadata },
           range,
         },
@@ -117,7 +141,7 @@ export function memoryBucketBackend(): BucketBackend {
         bytes,
         etag,
         uploaded: new Date(),
-        contentType: options.contentType,
+        httpMetadata: { ...(options.httpMetadata ?? {}) },
         customMetadata: { ...(options.customMetadata ?? {}) },
       })
       return { key, size: bytes.length, etag }

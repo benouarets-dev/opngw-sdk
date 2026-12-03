@@ -90,6 +90,24 @@ describe.each(variants)("SQLite binding over %s", (_label, makeEnv) => {
     ).toBe(2 ** 40)
   })
 
+  test("integers beyond ±(2^53 − 1) come back as decimal strings, booleans as 0/1", async () => {
+    await db.exec("CREATE TABLE IF NOT EXISTS big (id INTEGER PRIMARY KEY, v INTEGER, b INTEGER)")
+    const max = 2n ** 63n - 1n
+    const run = await db
+      .prepare("INSERT INTO big (id, v, b) VALUES (?, ?, ?)")
+      .bind(max, -(2n ** 53n), true)
+      .run()
+    expect(run.meta.last_row_id).toBe("9223372036854775807")
+    const row = await db.prepare("SELECT id, v, b FROM big WHERE id = ?").bind(max).first()
+    expect(row).toEqual({ id: "9223372036854775807", v: "-9007199254740992", b: 1 })
+    expect(
+      await db
+        .prepare("SELECT ? AS edge")
+        .bind(2 ** 53 - 1)
+        .first("edge"),
+    ).toBe(2 ** 53 - 1)
+  })
+
   test("batch is one transaction", async () => {
     const before = await db.prepare("SELECT count(*) AS n FROM carts").first<number>("n")
     const results = await db.batch([
@@ -118,6 +136,7 @@ describe.each(variants)("SQLite binding over %s", (_label, makeEnv) => {
       .all()
       .catch((e: unknown) => e)
     expect(err).toBeInstanceOf(SqliteError)
+    expect(err).toMatchObject({ code: "sql", status: 400 })
     expect((err as SqliteError).message).toMatch(/missing/)
   })
 })
@@ -163,4 +182,12 @@ describe("binding resolution", () => {
     await sqlite("cache", e).prepare("SELECT ?").bind(true).all()
     expect(server.requests.at(-1)).toMatchObject({ method: "POST", path: "/v1/sqlite/cache/query" })
   })
+})
+
+test("64-bit integers are bare JSON numbers on the wire, strings stay strings", async () => {
+  const { toJson, encodeValue } = await import("../src/values.js")
+  expect(toJson({ params: [encodeValue(2n ** 63n - 1n), encodeValue(-(2n ** 60n)), "x"] })).toBe(
+    '{"params":[9223372036854775807,-1152921504606846976,"x"]}',
+  )
+  expect(toJson({ s: "\u0000opngw-bigint:1" })).toBe('{"s":"\\u0000opngw-bigint:1"}')
 })

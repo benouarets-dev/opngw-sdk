@@ -28,25 +28,35 @@ differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts`
   Both SDKs send booleans as `0`/`1` (v1 also takes JSON booleans) and 64-bit integers as exact
   JSON numbers. Go sends floats with a fraction (`3.0`), so SQLite stores a REAL.
 - Results: integers outside ±(2^53 − 1), in rows and `last_row_id`, are **decimal strings**. Go
-  keeps them as strings in `Row.Values` and reads them exactly in `Row.Scan` into integers.
+  keeps them as strings in `Row.Values` and reads them exactly in `Row.Scan` into integers;
+  TypeScript returns the strings (`meta.last_row_id` is `number | string`). The local
+  `node:sqlite` executor and the mock proxy (`@opngw/sdk/testing`) answer the same way.
 - `exec()` / `Exec` split SQL text at top-level semicolons and send one batch.
 
 ## Buckets
 
 - `GET|HEAD|PUT|DELETE /v1/buckets/{name}/objects/{key}`: the key is percent-encoded per segment
-  and `/` stays a separator (the proxy decodes the whole rest); 1–1024 bytes. Go encodes every
-  byte but RFC 3986's unreserved characters.
+  and `/` stays a separator (the proxy decodes the whole rest); 1–1024 bytes of UTF-8. Both SDKs
+  encode every byte but RFC 3986's unreserved characters. TypeScript sends a key with a `.` or
+  `..` segment with every `/` as `%2F` (WHATWG URL parsers, as in `fetch`, would remove such
+  segments) and refuses the keys `.` and `..`; Go sends them as they are.
 - `GET` streams the body with `content-type`, `content-length`, `etag` (quoted), `last-modified`,
   `cache-control`, `content-encoding`, `content-disposition`, `content-language`. `Range` → `206`
   with `content-range`; an unsatisfiable range → `416 range_not_satisfiable` with
   `content-range: bytes */<size>`. `if-match` → `412 precondition_failed`, `if-none-match` →
-  `304`. `HEAD`: the same headers, no body.
+  `304` (with `etag` and `last-modified` only). `HEAD`: the same headers, no body.
+- Conditions: Go fails with `ErrPreconditionFailed` / `ErrNotModified`. TypeScript follows R2:
+  `get(key, { onlyIf })` returns the object's metadata without a body (from a `HEAD` after the
+  412 or 304), `null` when the object is gone; `uploadedBefore` / `uploadedAfter` are refused.
 - `PUT` (≤ 5 GiB) with `content-type` and the other headers above → `{"key", "size", "etag"}`;
   with `content-length` in one request, without it (chunked) the proxy stores a long body in
   parts of 8 MiB.
 - `DELETE` → `204`, also for a missing object.
-- Custom metadata: `x-opngw-meta-<name>` request headers on `PUT` (at most 2 KiB together),
-  returned on `GET` and `HEAD`. Names come back in lower case.
+- Custom metadata: `x-opngw-meta-<name>` request headers on `PUT`, returned on `GET` and `HEAD`.
+  Names come back in lower case. The storage node takes ASCII values (`400 invalid` otherwise)
+  and at most 2 KiB of names and values together (`413 too_large`). TypeScript checks both
+  before sending (names as HTTP tokens, printable ASCII values without surrounding spaces, which
+  `fetch` would trim); Go checks the names.
 - `GET /v1/buckets/{name}/objects?prefix=&delimiter=&cursor=&limit=` (limit 1–1000, default 1000)
   → `{"objects": [{"key", "size", "etag", "uploaded"}], "prefixes", "truncated", "cursor"}`;
   `uploaded` is ISO 8601 in UTC with milliseconds, `cursor` is `null` unless `truncated`. Entity
@@ -68,24 +78,26 @@ it parses back to the same user and password (otherwise it builds an escaped one
 | Status / code | TypeScript | Go (`errors.Is`) |
 | --- | --- | --- |
 | `400 invalid` | `InvalidRequestError` | `ErrInvalid` |
-| `404 binding_not_found` | see below | `ErrBindingNotFound` |
-| `404 object_not_found` | `null` from `get`/`head` | `ErrObjectNotFound` |
-| `404 unknown_call`, `405 method_not_allowed` | `OpngwError` | `*Error` with the code |
+| `404 binding_not_found` | `BindingNotFoundError` (also on `HEAD`) | `ErrBindingNotFound` |
+| `404 object_not_found` | `null` from `get`/`head` (`ObjectNotFoundError` below) | `ErrObjectNotFound` |
+| `404 unknown_call` | `UnknownCallError` | `*Error` with the code |
+| `405 method_not_allowed` | `MethodNotAllowedError` (`allow`) | `*Error` with the code |
 | `409 wrong_kind` | `WrongKindError` | `ErrWrongKind` |
-| `412 precondition_failed` | `OpngwError` | `ErrPreconditionFailed` |
-| `304` (if-none-match) | — | `ErrNotModified` |
+| `412 precondition_failed` | object without body from `get` (`PreconditionFailedError` below) | `ErrPreconditionFailed` |
+| `304` (if-none-match) | object without body from `get` (`NotModifiedError` below) | `ErrNotModified` |
 | `413 too_large` | `TooLargeError` | `ErrTooLarge` |
-| `416 range_not_satisfiable` | `OpngwError` | `ErrRangeNotSatisfiable` (`Error.Size`) |
+| `416 range_not_satisfiable` | `RangeNotSatisfiableError` (`size`) | `ErrRangeNotSatisfiable` (`Error.Size`) |
 | `502 unavailable`, network failure | `UnavailableError` | `ErrUnavailable` |
 | `504 timeout`, `408 timeout`, deadline | `TimeoutError` | `ErrTimeout` (and `context.DeadlineExceeded`) |
 | `400 sql` and other codes on a SQLite call | `SqliteError` | `ErrSQLite` |
 
-Every error carries `code` and `status`. Both SDKs still accept the code `not_found` of proxies
-before ADR-0083's codes: on an object call it means the object unless the message names the
-binding, elsewhere the binding.
+Every error carries `code` and `status`. Both SDKs take the code from the JSON body, else from
+`x-opngw-error`, else from the status (a bare `404` on `GET`/`HEAD` of an object is the object,
+elsewhere the binding). "Below" means the bucket layer turns the error into R2's answer; the
+transport (`BindingsRpc`, `BucketBackend`) raises it. Both SDKs still accept the code
+`not_found` of proxies before ADR-0083's codes: on `GET`/`HEAD` of an object it means the
+object unless the message names the binding, elsewhere the binding.
 
-**Open in TypeScript:** `transport.ts` predates the final codes. It knows `not_found` but not
-`binding_not_found` / `object_not_found`, so a `GET` on a missing bucket binding returns `null`
-like a missing object, and other calls raise a plain `OpngwError` (or `SqliteError`) instead of
-`BindingNotFoundError`; it sends no `if-match` / `if-none-match` and has no typed errors for 412
-and 416. The Go SDK follows the ADR.
+TypeScript differs from Go only where R2 or D1 answer differently (conditions, `null` for a
+missing object) and where `fetch` decides: it decodes bodies stored with `content-encoding`
+(`gzip`, `br`, `deflate`) while reading them, Go returns them as stored.
