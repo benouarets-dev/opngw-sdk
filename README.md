@@ -51,7 +51,16 @@ cd js && pnpm test          # tests only
    `git push origin vX.Y.Z`.
 3. The workflow `.github/workflows/release.yml` runs the gate and
    `npm publish --access public --provenance` for `js/sdk` under the dist-tag `latest`, or `beta`
-   for a prerelease. It needs the secret `NPM_TOKEN` or npm trusted publishing for this repository.
+   for a prerelease. It authenticates with npm trusted publishing (OIDC, no stored token); the secret `NPM_TOKEN`
+   is only a fallback.
+
+One-time setup on npm (needs the `opngw` npm organization, 2FA and npm >= 11.15): publish the first
+version from a machine with `scripts/publish.sh` (trusted publishing needs an existing package),
+then trust this workflow:
+
+```sh
+npm trust github @opngw/sdk --repo benouarets-dev/opngw-sdk --file release.yml --allow-publish
+```
 
 Fallback from a machine: `scripts/publish.sh` (gate, `npm publish`, local tag; no provenance).
 `OPNGW_PUBLISH_DRY_RUN=1 scripts/publish.sh` shows what would be published. The Go module will be

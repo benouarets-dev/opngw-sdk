@@ -5,8 +5,10 @@
 # Channels: a tag vX.Y.Z publishes under the npm dist-tag `latest`; a tag with a prerelease suffix,
 # e.g. vX.Y.Z-beta.N, under `beta`.
 #
-# Needs the repository secret NPM_TOKEN (an npm automation or granular token with publish rights on
-# the @opngw scope), or npm trusted publishing configured for this repository and workflow.
+# Authentication: npm trusted publishing (OIDC) for this repository and workflow file, configured
+# once per package with `npm trust github <package> --repo <owner/repo> --file release.yml
+# --allow-publish` (npm >= 11.15, the package must exist, so the very first version is published
+# with scripts/publish.sh). No token is stored then. Fallback: the repository secret NPM_TOKEN.
 name: release
 
 on:
@@ -33,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      id-token: write # npm provenance
+      id-token: write # npm trusted publishing and provenance
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,8 +58,8 @@ jobs:
             exit 1
           fi
           echo "dist_tag=$dist_tag" >>"$GITHUB_OUTPUT"
-      - name: pnpm
-        run: npm install -g pnpm@11.17.0
+      - name: npm with trusted publishing, pnpm
+        run: npm install -g npm@11.21.3 pnpm@11.17.0
       - name: Gate (scripts/check.sh)
         run: scripts/check.sh
       - name: Publish to npm
