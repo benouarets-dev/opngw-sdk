@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # All quality gates of the opngw SDKs. Run before every commit and before tagging a release; the
 # release workflow runs it too, there is no other CI.
+#
+# The Go SDK's PostgreSQL integration tests (integration/, own module with pgx) run when
+# OPNGW_SDK_TEST_PG_URL is set, or when ~/.config/opngw-dev-pg-url holds a connection URL (the
+# shared dev server; never commit it). They only connect and query, nothing is created.
+# OPNGW_SKIP_PG=1 skips them.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,6 +37,16 @@ fi
 
 step "Go: vet (tools module)"
 (cd scripts && go vet ./...)
+
+if [ "${OPNGW_SKIP_PG:-0}" = 1 ]; then
+  unset OPNGW_SDK_TEST_PG_URL
+elif [ -z "${OPNGW_SDK_TEST_PG_URL:-}" ] && [ -r "$HOME/.config/opngw-dev-pg-url" ]; then
+  OPNGW_SDK_TEST_PG_URL="$(cat "$HOME/.config/opngw-dev-pg-url")"
+  export OPNGW_SDK_TEST_PG_URL
+fi
+[ -n "${OPNGW_SDK_TEST_PG_URL:-}" ] || echo "OPNGW_SDK_TEST_PG_URL not set: PostgreSQL integration tests are skipped" >&2
+step "Go: integration tests (integration module)"
+(cd integration && go vet ./... && go test -count=1 ./...)
 
 step "Go: module zip as the Go proxy builds it"
 (cd scripts && go run ./modzip -repo ..)
