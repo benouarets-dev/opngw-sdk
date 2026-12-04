@@ -168,6 +168,36 @@ const env = createEnv({
 })
 ```
 
+## Cron triggers
+
+A component with `triggers.cron` in `opngw.yaml` gets `POST /.opngw/v1/scheduled` from its
+runner at each fire, with `authorization: Bearer $OPNGW_INVOCATION_TOKEN` (opngw ADR-0087). In
+an isolate, the module's `scheduled(controller, env, ctx)` is called as on Workers. In a
+container, let the SDK answer the path; it checks the token in constant time (`401` otherwise)
+and answers once the handler and everything passed to `ctx.waitUntil` are done:
+
+```ts
+import { handleOpngw, withOpngw, opngwMiddleware, type ScheduledController } from "@opngw/sdk"
+
+async function scheduled(controller: ScheduledController) {
+  await env.cache
+    .prepare("delete from sessions where expires < ?")
+    .bind(controller.scheduledTime)
+    .run()
+}
+
+// Fetch-style servers (Bun, Deno, Hono): null means "not an invocation".
+Bun.serve({ fetch: async (req) => (await handleOpngw(req, { scheduled })) ?? app.fetch(req) })
+
+// A Workers-style module ({ fetch, scheduled }) unchanged:
+Bun.serve({ fetch: withOpngw(worker) })
+
+// node:http and Express:
+app.use(opngwMiddleware({ scheduled }))
+```
+
+A failed fire (the handler throws: `500`) is not retried; the next fire is the next attempt.
+
 ## Frameworks
 
 **Next.js route handler** (`app/api/carts/[id]/route.ts`). Keep one `env` per process; route

@@ -1,0 +1,312 @@
+/**
+ * The calls opngw makes to a component (opngw ADR-0087): cron fires (`POST /.opngw/v1/scheduled`)
+ * and workflow calls (`POST /.opngw/v1/workflow`). The runner sends them to the component's own
+ * port, never through a route, with `authorization: Bearer $OPNGW_INVOCATION_TOKEN`; requests
+ * through public routes never carry the token.
+ *
+ * In an isolate the runner's entry module answers these paths itself and calls the main
+ * module's `scheduled(controller, env, ctx)` and `workflow(body, env, ctx)`, as on Workers. In a
+ * container, {@link handleOpngw}, {@link withOpngw} or {@link opngwMiddleware} answer them.
+ */
+import type { IncomingMessage, ServerResponse } from "node:http"
+import { env as defaultEnv } from "./env.js"
+
+/** Path of a cron fire. */
+export const SCHEDULED_PATH = "/.opngw/v1/scheduled"
+/** Path of a workflow call. */
+export const WORKFLOW_PATH = "/.opngw/v1/workflow"
+/** The variable that holds the invocation token. */
+export const TOKEN_VARIABLE = "OPNGW_INVOCATION_TOKEN"
+/** The largest body of an invocation, in each direction. */
+export const MAX_INVOCATION_BODY = 1 << 20
+
+/** A cron fire, like `ScheduledController` on Workers. */
+export interface ScheduledController {
+  /** The trigger's expression, e.g. `"*\/15 * * * *"`. */
+  readonly cron: string
+  /** The minute the fire was due, in milliseconds since the epoch. */
+  readonly scheduledTime: number
+  /** Accepted for Workers compatibility; a failed fire is never retried on opngw. */
+  noRetry(): void
+}
+
+/** What a handler may do beyond its answer, like `ExecutionContext` on Workers. */
+export interface ExecutionContext {
+  /** Keeps the call open until `promise` settles (invocations answer after it). */
+  waitUntil(promise: Promise<unknown>): void
+  /** Accepted for Workers compatibility; does nothing. */
+  passThroughOnException(): void
+}
+
+/** A `scheduled` handler, as on Workers. */
+export type ScheduledHandler<E = unknown> = (
+  controller: ScheduledController,
+  env: E,
+  ctx: ExecutionContext,
+) => unknown
+
+/** A workflow handler: takes a call's body and returns its answer (see `workflows`). */
+export type WorkflowCallHandler<E = unknown> = (
+  body: Record<string, unknown>,
+  env: E,
+  ctx: ExecutionContext,
+) => unknown
+
+/** A `fetch` handler, as on Workers. */
+export type FetchHandler<E = unknown> = (
+  request: Request,
+  env: E,
+  ctx: ExecutionContext,
+) => Response | Promise<Response>
+
+/** A module's default export, as on Workers: `export default { fetch, scheduled, workflow }`. */
+export interface ExportedHandler<E = unknown> {
+  fetch?: FetchHandler<E>
+  scheduled?: ScheduledHandler<E>
+  workflow?: WorkflowCallHandler<E>
+}
+
+export interface InvocationOptions<E = unknown> {
+  /** Called for cron fires. */
+  scheduled?: ScheduledHandler<E> | undefined
+  /** Called for workflow calls with the call's body; its result is the answer. */
+  workflow?: WorkflowCallHandler<E> | undefined
+  /** The `env` handlers get; default the SDK's `env` (the environment's bindings). */
+  env?: E
+  /** The expected token; default `process.env.OPNGW_INVOCATION_TOKEN` at the time of the call. */
+  token?: string
+}
+
+function problem(status: number, code: string, message: string): Response {
+  return Response.json({ error: { code, message } }, { status })
+}
+
+const encoder = new TextEncoder()
+
+/** Compares two strings in time that depends only on their lengths. */
+export function sameToken(a: string, b: string): boolean {
+  const x = encoder.encode(a)
+  const y = encoder.encode(b)
+  let diff = x.length ^ y.length
+  const n = Math.max(x.length, y.length)
+  for (let i = 0; i < n; i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0)
+  return diff === 0
+}
+
+function processToken(): string | undefined {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+  return proc?.env?.[TOKEN_VARIABLE]
+}
+
+/** Error text for an answer, at most 4 KiB like the runner keeps. */
+export function errorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.slice(0, 4096)
+}
+
+/** The invocation kind of a request (`scheduled`, `workflow`), or `null` for any other request. */
+export function invocationKind(request: Request): "scheduled" | "workflow" | null {
+  if (request.method !== "POST") return null
+  const path = new URL(request.url).pathname
+  if (path === SCHEDULED_PATH) return "scheduled"
+  if (path === WORKFLOW_PATH) return "workflow"
+  return null
+}
+
+/** An execution context whose promises are awaited before the invocation answers. */
+function context(): { ctx: ExecutionContext; settle: () => Promise<void> } {
+  const pending: Promise<unknown>[] = []
+  return {
+    ctx: {
+      waitUntil(promise) {
+        pending.push(promise)
+      },
+      passThroughOnException() {},
+    },
+    async settle() {
+      // Promises added while settling are awaited too.
+      for (let i = 0; i < pending.length; i++) await pending[i]
+    },
+  }
+}
+
+async function readBody(request: Request): Promise<Record<string, unknown> | Response> {
+  let text: string
+  try {
+    text = await request.text()
+  } catch {
+    return problem(400, "bad_request", "the body could not be read")
+  }
+  if (encoder.encode(text).length > MAX_INVOCATION_BODY) {
+    return problem(413, "too_large", "the body is larger than 1 MiB")
+  }
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return problem(400, "bad_request", "the body is not JSON")
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    return problem(400, "bad_request", "the body is not a JSON object")
+  }
+  return body as Record<string, unknown>
+}
+
+/**
+ * Answers opngw's invocations: `POST /.opngw/v1/scheduled` calls `options.scheduled`,
+ * `POST /.opngw/v1/workflow` calls `options.workflow`. Returns `null` for every other request,
+ * which the application answers itself.
+ *
+ * The bearer token is compared in constant time with `OPNGW_INVOCATION_TOKEN`; a missing or
+ * wrong one (or no token configured) is `401`. A handler that throws is `500` with the error's
+ * message, a missing handler `501`. A cron fire answers `200 {"ok": true}` once the handler and
+ * everything it passed to `ctx.waitUntil` are done.
+ *
+ * ```ts
+ * Bun.serve({
+ *   fetch: async (request) =>
+ *     (await handleOpngw(request, { scheduled: async (controller) => cleanUp(controller.cron) })) ??
+ *     app.fetch(request),
+ * })
+ * ```
+ */
+export async function handleOpngw<E = typeof defaultEnv>(
+  request: Request,
+  options: InvocationOptions<E> = {},
+): Promise<Response | null> {
+  const kind = invocationKind(request)
+  if (!kind) return null
+  const token = options.token ?? processToken()
+  const given = request.headers.get("authorization") ?? ""
+  if (!token || !sameToken(given, `Bearer ${token}`)) {
+    return problem(401, "unauthorized", "the invocation token is missing or wrong")
+  }
+  const body = await readBody(request)
+  if (body instanceof Response) return body
+  const env = (options.env ?? defaultEnv) as E
+  const { ctx, settle } = context()
+  try {
+    if (kind === "scheduled") {
+      if (!options.scheduled) {
+        return problem(501, "no_handler", "this component has no scheduled handler")
+      }
+      const controller: ScheduledController = {
+        cron: typeof body.cron === "string" ? body.cron : "",
+        scheduledTime: typeof body.scheduled_time === "number" ? body.scheduled_time : Date.now(),
+        noRetry() {},
+      }
+      await options.scheduled(controller, env, ctx)
+      await settle()
+      return Response.json({ ok: true })
+    }
+    if (!options.workflow) {
+      return problem(501, "no_handler", "this component has no workflow handler")
+    }
+    const answer = await options.workflow(body, env, ctx)
+    await settle()
+    return Response.json(answer)
+  } catch (error) {
+    return problem(500, "failed", errorText(error))
+  }
+}
+
+/**
+ * Serves a Workers-style module (`{ fetch, scheduled, workflow }`) in a container: the returned
+ * function answers opngw's invocations with the module's `scheduled`/`workflow` and passes every
+ * other request to its `fetch`. For `Bun.serve`, `Deno.serve` and other fetch-style servers.
+ *
+ * ```ts
+ * import worker from "./worker.js"
+ * Bun.serve({ port: 8080, fetch: withOpngw(worker) })
+ * ```
+ */
+export function withOpngw<E = typeof defaultEnv>(
+  handler: ExportedHandler<E>,
+  options: Omit<InvocationOptions<E>, "scheduled" | "workflow"> = {},
+): (request: Request) => Promise<Response> {
+  return async (request) => {
+    const answer = await handleOpngw(request, {
+      ...options,
+      scheduled: handler.scheduled?.bind(handler),
+      workflow: handler.workflow?.bind(handler),
+    })
+    if (answer) return answer
+    if (!handler.fetch) return problem(501, "no_handler", "this component has no fetch handler")
+    const env = (options.env ?? defaultEnv) as E
+    const ctx: ExecutionContext = {
+      waitUntil(promise) {
+        promise.catch(() => undefined)
+      },
+      passThroughOnException() {},
+    }
+    return handler.fetch(request, env, ctx)
+  }
+}
+
+/**
+ * The same as {@link handleOpngw} for `node:http` servers and Express: answers opngw's
+ * invocations and calls `next()` for every other request.
+ *
+ * ```ts
+ * app.use(opngwMiddleware({ scheduled: async (controller) => cleanUp(controller.cron) }))
+ * // or: createServer((req, res) => opngw(req, res, () => app(req, res)))
+ * ```
+ */
+export function opngwMiddleware<E = typeof defaultEnv>(
+  options: InvocationOptions<E> = {},
+): (req: IncomingMessage, res: ServerResponse, next?: (error?: unknown) => void) => void {
+  return (req, res, next) => {
+    const path = (req.url ?? "/").split("?")[0]
+    if (req.method !== "POST" || (path !== SCHEDULED_PATH && path !== WORKFLOW_PATH)) {
+      if (next) next()
+      else {
+        res.statusCode = 404
+        res.end()
+      }
+      return
+    }
+    void answerNode(req, res, options).catch((error: unknown) => {
+      if (next) next(error)
+      else {
+        res.statusCode = 500
+        res.end()
+      }
+    })
+  }
+}
+
+async function answerNode<E>(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: InvocationOptions<E>,
+): Promise<void> {
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for await (const chunk of req as AsyncIterable<Uint8Array | string>) {
+    const bytes = typeof chunk === "string" ? encoder.encode(chunk) : chunk
+    size += bytes.length
+    // One byte over the limit is enough for the handler to refuse it.
+    if (size <= MAX_INVOCATION_BODY + 1) chunks.push(bytes)
+  }
+  const headers = new Headers()
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value === undefined) continue
+    for (const v of Array.isArray(value) ? value : [value]) headers.append(name, v)
+  }
+  const body = new Uint8Array(Math.min(size, MAX_INVOCATION_BODY + 1))
+  let offset = 0
+  for (const chunk of chunks) {
+    const part = chunk.subarray(0, body.length - offset)
+    body.set(part, offset)
+    offset += part.length
+  }
+  const request = new Request(new URL(req.url ?? "/", "http://localhost"), {
+    method: "POST",
+    headers,
+    body,
+  })
+  const answer = (await handleOpngw(request, options))!
+  res.statusCode = answer.status
+  answer.headers.forEach((value, name) => res.setHeader(name, value))
+  res.end(new Uint8Array(await answer.arrayBuffer()))
+}
