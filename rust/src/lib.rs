@@ -1,0 +1,55 @@
+//! opngw SDK for Rust: bindings to the data services of an application's environment.
+//!
+//! The runner injects `OPNGW_BINDINGS_URL` and `OPNGW_BINDINGS` into every component; this crate
+//! speaks the bindings RPC (version 1) of opngw's ADR-0083 to the host's bindings proxy, async on
+//! tokio:
+//!
+//! ```no_run
+//! # async fn demo() -> opngw::Result<()> {
+//! use opngw::{Env, workflow_binding::CreateOptions};
+//!
+//! let env = Env::from_env()?;
+//! let carts = env.sqlite("cache")?.prepare("select * from carts where id = ?").bind(7).all().await?;
+//! env.bucket("files")?.put("receipts/7.pdf", b"%PDF".to_vec(), Default::default()).await?;
+//! env.kv("config")?.put("flags", r#"{"beta":true}"#, Default::default()).await?;
+//! env.queue("jobs")?.send_json(&serde_json::json!({"order": 7})).await?;
+//! env.workflow("checkout")?.create(CreateOptions::id("order-7")).await?;
+//! let dsn = env.postgres("db")?.connection_string(opngw::postgres::Role::App).await?;
+//! # Ok(()) }
+//! ```
+//!
+//! [`Invocations`] answers cron fires, queue batches and workflow calls (framework-neutral, and
+//! as a tower layer with the feature `tower`); [`workflows`] runs durable workflows.
+//!
+//! Errors are [`Error`]s whose [`kind`](Error::kind) is the category of the RPC code, as Go's
+//! `errors.Is` sentinels and Python's exception classes.
+#![warn(missing_docs)]
+
+pub mod body;
+pub mod bucket;
+pub mod durable_object;
+mod env;
+mod error;
+pub mod invocations;
+pub mod kv;
+pub mod postgres;
+pub mod queue;
+mod rpc;
+pub mod service;
+pub mod sqlite;
+#[cfg(feature = "tower")]
+pub mod tower;
+mod util;
+pub mod workflow_binding;
+pub mod workflows;
+
+pub use crate::body::{Body, RequestBody};
+pub use crate::durable_object::{DurableObjectId, DurableObjectNamespace, DurableObjectStub};
+pub use crate::env::{BindingConfig, Env, EnvBuilder, KINDS, parse_bindings, password_variable};
+pub use crate::error::{BoxError, Error, ErrorKind, OptionalExt, Result};
+pub use crate::invocations::{InvocationResponse, Invocations, ScheduledController, is_invocation};
+pub use ::http;
+pub use bytes::Bytes;
+
+/// The crate's version (the same for npm, PyPI, crates.io and the Go module).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

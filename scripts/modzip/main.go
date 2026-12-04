@@ -1,7 +1,7 @@
 // Command modzip builds the zip of the Go module github.com/benouarets-dev/opngw-sdk the way the
 // Go proxy does (git archive, then golang.org/x/mod/zip), and fails when it holds anything but
 // Go sources, go.mod, go.sum, README.md and LICENSE (files under testdata/ are allowed too). It
-// also checks that the directories of other languages and tools (js/, python/, docs/, …) keep
+// also checks that the directories of other languages and tools (js/, python/, rust/, docs/, …) keep
 // their stub go.mod, which is what leaves them out of the zip.
 //
 //	go run ./modzip -repo ..            # the working tree as it would be committed
@@ -32,7 +32,7 @@ const modulePath = "github.com/benouarets-dev/opngw-sdk"
 
 // stubbed are the directories with other languages and tools: each carries a go.mod of its own
 // (module <modulePath>/<dir>), which leaves it out of the module zip.
-var stubbed = []string{"docs", "integration", "js", "python", "scripts"}
+var stubbed = []string{"docs", "integration", "js", "python", "rust", "scripts"}
 
 func main() {
 	repo := flag.String("repo", ".", "root of the git repository")

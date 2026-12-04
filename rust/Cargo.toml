@@ -1,0 +1,54 @@
+[package]
+name = "opngw-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Bindings client for applications on opngw: SQLite (D1-like), buckets (R2-like), PostgreSQL, KV, queues, workflows and service bindings"
+license = "AGPL-3.0-only"
+authors = ["Björn Benouarets"]
+repository = "https://github.com/benouarets-dev/opngw-sdk"
+homepage = "https://opngw.com"
+documentation = "https://docs.rs/opngw-sdk"
+readme = "README.md"
+keywords = ["opngw", "bindings", "sqlite", "r2", "workflows"]
+categories = ["api-bindings", "database", "asynchronous"]
+include = ["src/**/*.rs", "examples/**/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+
+[lib]
+name = "opngw"
+
+[features]
+default = []
+# Answer opngw's invocations (cron, queues, workflows) as a tower Layer/Service, e.g. in axum.
+tower = ["dep:tower-layer", "dep:tower-service"]
+# https:// endpoints (local development against a TLS endpoint); the bindings proxy itself is
+# plain HTTP inside the environment's network.
+rustls = ["dep:hyper-rustls"]
+
+[dependencies]
+bytes = "1"
+futures-core = "0.3"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1.5", features = ["client", "http1"] }
+hyper-util = { version = "0.1.10", features = ["client-legacy", "http1", "tokio"] }
+pin-project-lite = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.38", features = ["rt", "time", "sync"] }
+hyper-rustls = { version = "0.27", optional = true, default-features = false, features = ["http1", "ring", "webpki-tokio"] }
+tower-layer = { version = "0.3", optional = true }
+tower-service = { version = "0.3", optional = true }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+hyper = { version = "1.5", features = ["server"] }
+tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "net", "io-util"] }
+
+[[example]]
+name = "axum"
+required-features = ["tower"]
+
+[package.metadata.docs.rs]
+all-features = true

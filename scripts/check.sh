@@ -9,12 +9,18 @@
 # per run and drops them; the others only connect and query. OPNGW_SKIP_PG=1 skips them.
 #
 # The contract tests of the SDKs against a real bindings proxy (integration/contract_test.go,
-# js/sdk/test/contract.test.ts, python/tests/test_contract.py) run when OPNGW_SDK_TEST_RPC_URL
+# js/sdk/test/contract.test.ts, python/tests/test_contract.py, rust/tests/contract.rs) run when OPNGW_SDK_TEST_RPC_URL
 # points at one: opngw-agent's test-only server (scripts/bindings-rpc-test-server.sh there).
 # scripts/contract-tests.sh runs only those.
 #
 # Python (python/, the package opngw-sdk) runs through uv: ruff, mypy --strict, pytest on the
 # oldest supported Python (3.10) and on uv's default, and a build of the sdist and wheel.
+#
+# Rust (rust/, the crate opngw-sdk): cargo fmt --check, clippy -D warnings and the tests with
+# every feature and without any, rustdoc without warnings, the MSRV (rust-version in Cargo.toml)
+# when that toolchain is installed (`rustup toolchain install <msrv> --profile minimal`; the
+# release workflow always checks it), and the files `cargo package` would upload. Build output
+# goes to rust/target (ignored); `cargo clean` there frees it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,6 +34,7 @@ require node "brew install node"
 require pnpm "brew install pnpm"
 require go "brew install go"
 require uv "brew install uv"
+require cargo "brew install rustup && rustup default stable"
 
 step "Go: formatting"
 unformatted="$(git ls-files -co --exclude-standard -- '*.go' | xargs gofmt -l)"
@@ -127,6 +134,45 @@ assert "opngw/py.typed" in names, names
 assert not [n for n in names if n.startswith("tests/") or "/tests/" in n], names
 print(f"{wheel.name}: {len(names)} files")
 PY
+cd "$ROOT"
+
+cd rust
+step "Rust: version and license match the other SDKs"
+rust_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+js_version="$(node -p 'require("../js/sdk/package.json").version')"
+# Cargo takes npm's X.Y.Z and X.Y.Z-beta.N as they are: one tag vX.Y.Z… releases every SDK.
+[ "$rust_version" = "$js_version" ] || { echo "rust/Cargo.toml version $rust_version does not match js/sdk $js_version" >&2; exit 1; }
+cmp -s LICENSE ../LICENSE || { echo "rust/LICENSE differs from LICENSE" >&2; exit 1; }
+
+step "Rust: formatting"
+cargo fmt --check
+
+step "Rust: clippy (every feature, and none)"
+cargo clippy --locked --all-features --all-targets -- -D warnings
+cargo clippy --locked --no-default-features --lib -- -D warnings
+
+step "Rust: tests (every feature, and none)"
+cargo test --locked --all-features
+cargo test --locked --no-default-features --lib --tests
+
+step "Rust: docs"
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps --quiet
+
+msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+if rustup run "$msrv" cargo --version >/dev/null 2>&1; then
+  step "Rust: MSRV $msrv"
+  cargo "+$msrv" check --locked --all-features --all-targets --quiet
+else
+  echo "Rust $msrv not installed: MSRV check skipped (rustup toolchain install $msrv --profile minimal)" >&2
+fi
+
+step "Rust: package contents"
+files="$(cargo package --locked --allow-dirty --list)"
+for f in Cargo.toml src/lib.rs README.md LICENSE; do
+  echo "$files" | grep -qx "$f" || { echo "the crate misses $f" >&2; exit 1; }
+done
+if echo "$files" | grep -E '^(tests/|target/|go\.mod)'; then echo "the crate holds files it should not" >&2; exit 1; fi
+echo "crate: $(echo "$files" | wc -l | tr -d ' ') files"
 cd "$ROOT"
 
 if command -v gitleaks >/dev/null 2>&1; then

@@ -1,0 +1,151 @@
+# opngw-sdk for Rust
+
+Bindings to the data services of an application's environment on [opngw](https://opngw.com):
+SQLite (like D1), buckets (like R2), PostgreSQL (like Hyperdrive), KV (like Workers KV), queues
+(like Cloudflare Queues), workflows (like Cloudflare Workflows), service bindings, and the
+invocations opngw sends to a component (cron fires, queue batches, workflow calls).
+
+The crate is `opngw-sdk`, the library `opngw`. Async on tokio, typed rows through serde, the
+same feature set, error codes and version as the TypeScript, Go and Python SDKs of
+[opngw-sdk](https://github.com/benouarets-dev/opngw-sdk).
+
+```toml
+[dependencies]
+opngw-sdk = "0.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+## Usage
+
+```rust
+use std::time::Duration;
+use opngw::{Env, OptionalExt};
+
+#[derive(serde::Deserialize)]
+struct Cart { id: i64, owner: String }
+
+async fn demo() -> opngw::Result<()> {
+    let env = Env::from_env()?; // OPNGW_BINDINGS_URL, OPNGW_BINDINGS
+
+    // SQLite, like D1: prepare/bind/all/first/run/batch/exec; rows into your types.
+    let cache = env.sqlite("cache")?;
+    let carts: Vec<Cart> = cache.prepare("select id, owner from carts where owner = ?").bind("ada").all_as().await?;
+    let first: Option<Cart> = cache.prepare("select id, owner from carts limit 1").first_as().await?;
+    cache.batch([
+        cache.prepare("insert into carts (owner) values (?)").bind("ada"),
+        cache.prepare("update stats set carts = carts + 1"),
+    ]).await?; // one transaction
+
+    // Buckets, like R2: get (ranges, conditions), head, put (bytes or streams), delete, list.
+    let files = env.bucket("files")?;
+    files.put("receipts/7.pdf", b"%PDF-1.7".to_vec(), Default::default()).await?;
+    let object = files.get("receipts/7.pdf", Default::default()).await?; // ErrorKind::ObjectNotFound
+    let bytes = object.body.bytes().await?;
+
+    // PostgreSQL, like Hyperdrive: the connection for your driver (none is bundled).
+    let dsn = env.postgres("db")?.connection_string(opngw::postgres::Role::App).await?;
+
+    // KV, like Workers KV.
+    let config = env.kv("config")?;
+    config.put("flags", r#"{"beta":true}"#, opngw::kv::PutOptions {
+        expiration_ttl: Some(Duration::from_secs(3600)),
+        ..Default::default()
+    }).await?;
+    let flags = config.get("flags", Default::default()).await.optional()?; // None when missing
+
+    // Queues, like Cloudflare Queues.
+    env.queue("jobs")?.send_json(&serde_json::json!({ "order": 7 })).await?;
+
+    // Workflows, like a Cloudflare Workflows binding.
+    let checkout = env.workflow("checkout")?;
+    let instance = checkout.create(opngw::workflow_binding::CreateOptions::id("order-7")).await?;
+    let status = instance.status().await?; // pause/resume/terminate/restart/send_event
+
+    // Service bindings, like a Workers service binding.
+    let response = env.service("payments")?
+        .fetch(http::Request::post("http://payments/charges").body(r#"{"amount":7}"#).unwrap())
+        .await?;
+    Ok(())
+}
+```
+
+### Cron, queue consumers and workflows
+
+`Invocations` answers `POST /.opngw/v1/scheduled`, `/.opngw/v1/queue` and `/.opngw/v1/workflow`
+(token-checked against `OPNGW_INVOCATION_TOKEN` in constant time). Use `handle` from any server,
+or the tower layer (feature `tower`) in axum, hyper or tonic:
+
+```rust
+use std::time::Duration;
+use opngw::workflows::{Step, StepConfig, Workflow, WorkflowEvent};
+use opngw::{BoxError, Invocations, ScheduledController, queue::MessageBatch};
+
+let checkout = Workflow::new(|event: WorkflowEvent, step: Step| async move {
+    let order: u64 = event.params()?;
+    let id: String = step.run_with("reserve", StepConfig::retries(5), move || reserve(order)).await?;
+    step.sleep("cool-off", Duration::from_secs(600)).await?;
+    let ok = step.wait_for_event::<serde_json::Value>("approval", "approved", None).await?;
+    Ok::<_, BoxError>(serde_json::json!({ "reservation": id, "approval": ok.payload }))
+});
+let invocations = Invocations::new()
+    .scheduled(|fire: ScheduledController| async move { clean_up(&fire.cron).await })
+    .queue(|batch: MessageBatch| async move { ship(&batch).await }) // undecided: ack on Ok, retry on Err
+    .workflow(checkout);
+let app = axum::Router::new().route("/", get(home)).layer(invocations.layer());
+```
+
+`step.run` is `step.do` of the other SDKs (`do` is a keyword in Rust). A step's function runs once
+in a task of its own and is replayed from its recorded output afterwards; `sleep`,
+`sleep_until` and `wait_for_event` suspend the call. When a call suspends, the workflow future is
+no longer polled (the `.await` of the suspending step never returns), steps already running
+finish first, and the answer goes back to the engine. Keep side effects inside steps. A step out
+of retries returns `StepError` at its place (`is_timeout()` for a wait that ran out); return
+`NonRetryableError` from a step to fail it without retries. See
+[`examples/axum.rs`](examples/axum.rs).
+
+## Notes
+
+- **Errors** are `opngw::Error` with `kind()` (`ErrorKind::ObjectNotFound`, `KeyNotFound`,
+  `PreconditionFailed`, `Sqlite`, …), `code()`, `status()`, `binding()`, `size()` (416) and
+  `allow()` (405) — the categories of Go's `errors.Is` sentinels and Python's classes.
+  `OptionalExt::optional()` turns "does not exist" into `Ok(None)`.
+- **SQLite values:** integers travel as exact 64-bit JSON numbers; integers outside ±(2^53 − 1)
+  come back as decimal strings (ADR-0083), so `Value::Text`, and `Row::get::<i64>`, `as_i64()`
+  and serde structs read them exactly. Booleans bind as 1/0, `Vec<u8>` as blobs, `SystemTime` as
+  ISO 8601 text. `first()` returns `Ok(None)` without rows, like D1, TypeScript and Python (Go
+  returns `ErrNoRows`).
+- **Buckets:** `get` fails with `ObjectNotFound`, `PreconditionFailed` or `NotModified` like Go and
+  Python (R2 returns a body-less object). A conditional upload sends `Expect: 100-continue` and
+  `Connection: close` and streams its body only after "100 Continue": the proxy answers a failed
+  condition before reading the body and closes the connection. Bodies come back as stored (no
+  decompression).
+- **PostgreSQL:** `ConnInfo::connection_string` works with tokio-postgres
+  (`tokio_postgres::connect(&dsn, NoTls)`) and sqlx (`PgPool::connect(&dsn)`). The proxy pools
+  by transaction: named prepared statements pin the server connection for the session.
+- **Durable Objects** (ADR-0091) live in isolates. `env.durable_object(name)` returns a namespace
+  shaped like the TypeScript binding (`id_from_name`, `get`, `get_by_name`, `stub.fetch`); in
+  containers every use fails with `ErrorKind::Unsupported` (`unsupported_in_containers`) until
+  the proxy has a route for objects.
+- **Locally:** `Env::builder().url(…).binding("db", BindingConfig { connection_string: …, ..BindingConfig::new("postgres") })`,
+  or `OPNGW_BINDINGS` entries with `connectionString`, `queryUrl`/`token` or `target`.
+- **Features:** `tower` (the invocations layer), `rustls` (https endpoints for local
+  development; the bindings proxy is plain HTTP inside the environment's network).
+
+## Dependencies
+
+| Crate | Why |
+| --- | --- |
+| `tokio` (`rt`, `time`, `sync`) | the runtime the SDK is async on; timeouts, step tasks |
+| `hyper`, `hyper-util` (`client-legacy`, `http1`) | HTTP/1.1 client with a connection pool, "100 Continue" callbacks |
+| `http`, `http-body`, `http-body-util` | request/response types shared with axum, tower and hyper |
+| `bytes`, `futures-core`, `pin-project-lite` | bodies and streams (already in hyper's tree) |
+| `serde`, `serde_json` | the RPC's JSON, typed rows, workflow outputs |
+| `tower-layer`, `tower-service` (feature `tower`) | the invocations layer |
+| `hyper-rustls` (feature `rustls`) | https with rustls and ring, no OpenSSL |
+
+No URL, base64, date or TLS crates by default: the few helpers live in the crate. MSRV: Rust
+1.85 (edition 2024).
+
+## License
+
+AGPL-3.0-only, like opngw.
