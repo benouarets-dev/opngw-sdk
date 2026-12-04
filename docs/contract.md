@@ -4,13 +4,15 @@ The authoritative contract is ADR-0083 ("SDK endpoint (bindings RPC, version 1)"
 Decision) in the opngw repository. This page records how the SDKs read it and where they still
 differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts` for TypeScript;
 `transport.go` (HTTP and errors) with `sqlite.go`, `bucket.go`, `postgres.go`, `service.go`,
-`kv.go` and `queue.go` for Go. KV and queues are ADR-0090's additions within v1.
+`kv.go`, `queue.go` and `workflow_binding.go` for Go. KV and queues are ADR-0090's additions
+within v1, workflow bindings ADR-0091's.
 
 ## Discovery
 
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
   `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
-  "queue"}}`). PostgreSQL entries
+  "queue" | "workflow"}}`; a workflow entry also names its component: `{"kind": "workflow",
+  "workflow": "<component>"}`). PostgreSQL entries
   (bindings and the environment's own instances) also carry the application role's `host`,
   `port`, `database` and `user`; the password is in `OPNGW_BINDING_<NAME>_PASSWORD` (the name in
   upper case, `-` as `_`).
@@ -140,6 +142,39 @@ sees only its own queue.
   delaySeconds })`, `pull({ batchSize, visibilityTimeoutMs })`, `ack(leaseIds | { acks, retries
   })`; Go `Queue.Send`, `SendBatch`, `Pull`, `Ack`.
 
+## Workflows
+
+ADR-0091, like a Cloudflare Workflows binding: instances of a workflow of the same application
+and environment, started and steered from code. The proxy passes each call to the control
+plane's bindings API with the environment's workflows token, which only it holds. Instance ids
+are 1–100 characters of `[A-Za-z0-9_-]`, not starting with `-` (both SDKs refuse others before
+sending: `InvalidRequestError` / `ErrInvalid`); without one the engine's UUID is the id. Params,
+event payloads and outputs are JSON of at most 1 MiB each.
+
+- `POST /v1/workflow/{name}/instances` with `{"id"?, "params"?}` → `201 {"id", "status"}`;
+  `409 instance_exists` for a taken id, `400 invalid` for a bad one.
+- `GET /v1/workflow/{name}/instances/{id}` → `{"id", "status", "output"?, "error"?: {"name",
+  "message"}}`; `404 instance_not_found`.
+- `POST /v1/workflow/{name}/instances/{id}/pause` | `resume` | `terminate` | `restart` (body
+  `{}`) → `200 {"id", "status"}`; `409 instance_finished` for pause or resume after the end,
+  `409 busy` for a restart while a call of the engine holds the instance. Restart drops steps and
+  events and queues the instance again with its params, also after the end.
+- `POST /v1/workflow/{name}/instances/{id}/events` with `{"type" (1–256 characters),
+  "payload"?}` → `204`; `409 instance_finished` after the end.
+- Also `404 workflow_not_found` (no live deployment has the workflow) and `401 denied` (the
+  control plane refused the proxy's token: redeploy the environment), besides the generic codes.
+- Statuses (Cloudflare's): `queued`, `running` (also while retrying), `waiting` (sleeping or
+  waiting for an event), `paused`, `waitingForPause`, `complete`, `errored`, `terminated`.
+  TypeScript reports a status it does not know as `unknown`; Go passes the string on.
+- SDK shape: TypeScript `create({ id, params })`, `createBatch([…])` (at most 100, one after
+  another; a taken id gives the existing instance, as Cloudflare's is idempotent), `get(id)` (a
+  status call, so a missing id throws), and the instance's `id`, `status()`, `pause()`,
+  `resume()`, `terminate()`, `restart()`, `sendEvent({ type, payload })`. Go: `Env.Workflow` →
+  `*WorkflowBinding` with `Create`, `CreateBatch`, `Get`, and `*WorkflowInstance` with `Status`
+  (`InstanceStatus{Status, Output json.RawMessage, Error *InstanceError}`), `Pause`, `Resume`,
+  `Terminate`, `Restart`, `SendEvent(ctx, type, payload)`. In isolates the runtime builds
+  `env.<name>` from the bindings module's `workflow` entrypoint.
+
 ## Invocations (cron and workflows)
 
 Not part of the bindings RPC, but the other contract the SDKs implement (ADR-0087, ADR-0090): the
@@ -173,6 +208,11 @@ opngw-agent's isolate entry module.
 | `412 precondition_failed` | object without body from `get` (`PreconditionFailedError` below) | `ErrPreconditionFailed` |
 | `304` (if-none-match) | object without body from `get` (`NotModifiedError` below) | `ErrNotModified` |
 | `404 key_not_found` | `null` from `get` | `ErrKeyNotFound` |
+| `404 instance_not_found` | `InstanceNotFoundError` (a `NotFoundError`) | `ErrInstanceNotFound` |
+| `404 workflow_not_found` | `WorkflowNotFoundError` (a `NotFoundError`) | `ErrWorkflowNotFound` |
+| `409 instance_exists` | `InstanceExistsError` (not from `createBatch`) | `ErrInstanceExists` (not from `CreateBatch`) |
+| `409 instance_finished` | `InstanceFinishedError` | `ErrInstanceFinished` |
+| `409 busy` | `InstanceBusyError` | `ErrBusy` |
 | `413 too_large` | `TooLargeError` | `ErrTooLarge` |
 | `507 full` | `FullError` | `ErrFull` |
 | `416 range_not_satisfiable` | `RangeNotSatisfiableError` (`size`) | `ErrRangeNotSatisfiable` (`Error.Size`) |

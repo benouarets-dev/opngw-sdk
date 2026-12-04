@@ -5,6 +5,10 @@
 import {
   BindingNotFoundError,
   FullError,
+  InstanceBusyError,
+  InstanceExistsError,
+  InstanceFinishedError,
+  InstanceNotFoundError,
   InvalidRequestError,
   MethodNotAllowedError,
   NotModifiedError,
@@ -17,15 +21,17 @@ import {
   TooLargeError,
   UnavailableError,
   UnknownCallError,
+  WorkflowNotFoundError,
   WrongKindError,
 } from "./errors.js"
 import type { KvEntry, KvListKey, KvListOptions, KvPutOptions } from "./kv.js"
 import type { QueueAckRequest, QueuePullOptions, WireMessage, WirePulled } from "./queue.js"
 import { toJson, type WireBigInt, type WireValue } from "./values.js"
+import type { WireInstance, WireInstanceStatus, WorkflowAction } from "./workflow-binding.js"
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
-export type BindingKind = "sqlite" | "bucket" | "postgres" | "service" | "kv" | "queue"
+export type BindingKind = "sqlite" | "bucket" | "postgres" | "service" | "kv" | "queue" | "workflow"
 
 /** `GET /v1/bindings`. */
 export interface BindingsListing {
@@ -228,6 +234,16 @@ export async function errorFromResponse(
     }
     case "full":
       return new FullError(code, text, status)
+    case "instance_not_found":
+      return new InstanceNotFoundError(code, text, status)
+    case "workflow_not_found":
+      return new WorkflowNotFoundError(code, text, status)
+    case "instance_exists":
+      return new InstanceExistsError(code, text, status)
+    case "instance_finished":
+      return new InstanceFinishedError(code, text, status)
+    case "busy":
+      return new InstanceBusyError(code, text, status)
     case "unavailable":
       return new UnavailableError(code, text, status)
     case "timeout":
@@ -549,6 +565,58 @@ export class BindingsRpc {
           : { lease_id: r.leaseId, delay_seconds: r.delaySeconds },
       ),
     })) as { acked: number; retried: number }
+  }
+
+  // --- Workflows (ADR-0091) ---------------------------------------------------------------
+
+  private async workflowCall(
+    name: string,
+    method: "GET" | "POST",
+    rest: string,
+    body?: unknown,
+  ): Promise<Response> {
+    const ctx = `workflow ${name}`
+    const init: RequestInit =
+      method === "GET"
+        ? {}
+        : {
+            method,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body ?? {}),
+          }
+    const url = `${this.baseUrl}/v1/workflow/${encodeURIComponent(name)}/instances${rest}`
+    return this.expectOk(await this.call(url, init, ctx), ctx)
+  }
+
+  /** `POST /v1/workflow/{name}/instances` `{"id"?, "params"?}` → `201 {"id", "status"}`. */
+  async workflowCreate(
+    name: string,
+    body: { id?: string; params?: unknown },
+  ): Promise<WireInstance> {
+    const res = await this.workflowCall(name, "POST", "", body)
+    return (await res.json()) as WireInstance
+  }
+
+  /** `GET /v1/workflow/{name}/instances/{id}`. */
+  async workflowStatus(name: string, id: string): Promise<WireInstanceStatus> {
+    const res = await this.workflowCall(name, "GET", `/${encodeURIComponent(id)}`)
+    return (await res.json()) as WireInstanceStatus
+  }
+
+  /** `POST /v1/workflow/{name}/instances/{id}/{pause|resume|terminate|restart}`. */
+  async workflowAction(name: string, id: string, action: WorkflowAction): Promise<WireInstance> {
+    const res = await this.workflowCall(name, "POST", `/${encodeURIComponent(id)}/${action}`, {})
+    return (await res.json()) as WireInstance
+  }
+
+  /** `POST /v1/workflow/{name}/instances/{id}/events` `{"type", "payload"?}` → `204`. */
+  async workflowEvent(
+    name: string,
+    id: string,
+    event: { type: string; payload?: unknown },
+  ): Promise<void> {
+    const res = await this.workflowCall(name, "POST", `/${encodeURIComponent(id)}/events`, event)
+    await res.body?.cancel()
   }
 
   // --- Services -----------------------------------------------------------------------------

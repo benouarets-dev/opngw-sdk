@@ -68,6 +68,10 @@ v, err := config.Get(ctx, "flags", nil) // errors.Is(err, opngw.ErrKeyNotFound) 
 jobs, err := env.Queue("jobs") // like Cloudflare Queues
 id, err := jobs.Send(ctx, map[string]int{"order": 7}, nil)
 
+checkout, err := env.Workflow("checkout") // like a Cloudflare Workflows binding (ADR-0091)
+instance, err := checkout.Create(ctx, &opngw.WorkflowCreateOptions{ID: "order-7", Params: order})
+status, err := instance.Status(ctx) // status.Status, status.Output; Pause/Resume/Terminate/Restart/SendEvent
+
 payments, err := env.Service("payments") // like a Workers service binding
 req, _ := http.NewRequestWithContext(ctx, "POST", "http://payments/charges", body)
 res, err := payments.Do(req)               // or payments.Client(), or as an http.RoundTripper

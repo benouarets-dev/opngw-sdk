@@ -12,7 +12,9 @@
 //   - [Env.Postgres]: a PostgreSQL database, like Hyperdrive: the connection values for a native
 //     driver, through the host's pooling proxy;
 //   - [Env.Service]: another application's component, like a Workers service binding
-//     ([Service.Do], an http.RoundTripper).
+//     ([Service.Do], an http.RoundTripper);
+//   - [Env.Workflow]: instances of a workflow of the same application, started and steered from
+//     code like a Cloudflare Workflows binding ([WorkflowBinding.Create], [WorkflowInstance]).
 //
 // [Invocations] answers the calls opngw makes to a component (opngw ADR-0087): cron fires
 // (Scheduled) and durable workflows ([Workflow], with [Do], [Step.Sleep], [Step.SleepUntil] and

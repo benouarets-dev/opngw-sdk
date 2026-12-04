@@ -12,6 +12,7 @@ export {
   service,
   kv,
   queue,
+  workflow,
   type Env,
   type EnvOptions,
   type Bindings,
@@ -80,6 +81,21 @@ export {
   type QueueSendBatchOptions,
   type QueueSendOptions,
 } from "./queue.js"
+export {
+  WorkflowBinding,
+  WorkflowInstance,
+  isWorkflowInstanceId,
+  WORKFLOW_MAX_BATCH,
+  WORKFLOW_MAX_EVENT_TYPE,
+  WORKFLOW_MAX_ID,
+  WORKFLOW_MAX_JSON,
+  type WorkflowAction,
+  type WorkflowBackend,
+  type WorkflowInstanceCreateOptions,
+  type WorkflowInstanceEvent,
+  type InstanceStatus,
+  type InstanceStatusName,
+} from "./workflow-binding.js"
 export type { BindingKind, FetchLike, PostgresRole } from "./transport.js"
 export {
   OpngwError,
@@ -95,6 +111,11 @@ export {
   RangeNotSatisfiableError,
   TooLargeError,
   FullError,
+  InstanceNotFoundError,
+  WorkflowNotFoundError,
+  InstanceExistsError,
+  InstanceFinishedError,
+  InstanceBusyError,
   UnavailableError,
   TimeoutError,
   SqliteError,

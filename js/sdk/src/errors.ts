@@ -41,6 +41,37 @@ export class ObjectNotFoundError extends NotFoundError {
   override readonly name = "ObjectNotFoundError"
 }
 
+/** A workflow instance that does not exist (`404 instance_not_found`, opngw ADR-0091). */
+export class InstanceNotFoundError extends NotFoundError {
+  override readonly name = "InstanceNotFoundError"
+}
+
+/**
+ * No live deployment of the environment has the bound workflow (`404 workflow_not_found`,
+ * opngw ADR-0091).
+ */
+export class WorkflowNotFoundError extends NotFoundError {
+  override readonly name = "WorkflowNotFoundError"
+}
+
+/** An instance with that id exists already (`409 instance_exists`, opngw ADR-0091). */
+export class InstanceExistsError extends OpngwError {
+  override readonly name = "InstanceExistsError"
+}
+
+/**
+ * The instance has ended: pause, resume or an event after the end (`409 instance_finished`,
+ * opngw ADR-0091).
+ */
+export class InstanceFinishedError extends OpngwError {
+  override readonly name = "InstanceFinishedError"
+}
+
+/** A call of the engine holds the instance; restart it later (`409 busy`, opngw ADR-0091). */
+export class InstanceBusyError extends OpngwError {
+  override readonly name = "InstanceBusyError"
+}
+
 /** A path the RPC does not know (`404 unknown_call`): a proxy older than this SDK. */
 export class UnknownCallError extends OpngwError {
   override readonly name = "UnknownCallError"

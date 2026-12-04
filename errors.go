@@ -60,6 +60,19 @@ var (
 	ErrKeyNotFound error = sentinel("opngw: key not found")
 	// ErrFull: a KV namespace's or queue's database reached its size limit (507 full).
 	ErrFull error = sentinel("opngw: full")
+	// ErrInstanceNotFound: a workflow instance does not exist (404 instance_not_found,
+	// ADR-0091).
+	ErrInstanceNotFound error = sentinel("opngw: instance not found")
+	// ErrWorkflowNotFound: no live deployment of the environment has the bound workflow
+	// (404 workflow_not_found).
+	ErrWorkflowNotFound error = sentinel("opngw: workflow not found")
+	// ErrInstanceExists: an instance with that id exists already (409 instance_exists).
+	ErrInstanceExists error = sentinel("opngw: instance exists")
+	// ErrInstanceFinished: the instance has ended; pause, resume or an event after the end
+	// (409 instance_finished).
+	ErrInstanceFinished error = sentinel("opngw: instance finished")
+	// ErrBusy: a call of the workflow engine holds the instance; restart it later (409 busy).
+	ErrBusy error = sentinel("opngw: instance busy")
 	// ErrPreconditionFailed: an if-match condition did not hold (412 precondition_failed).
 	ErrPreconditionFailed error = sentinel("opngw: precondition failed")
 	// ErrNotModified: an if-none-match condition did not hold (304).
@@ -116,8 +129,19 @@ func kindOf(code string, sqlite bool) error {
 	if sqlite {
 		return ErrSQLite
 	}
-	if code == "full" {
+	switch code {
+	case "full":
 		return ErrFull
+	case "instance_not_found":
+		return ErrInstanceNotFound
+	case "workflow_not_found":
+		return ErrWorkflowNotFound
+	case "instance_exists":
+		return ErrInstanceExists
+	case "instance_finished":
+		return ErrInstanceFinished
+	case "busy":
+		return ErrBusy
 	}
 	return nil
 }

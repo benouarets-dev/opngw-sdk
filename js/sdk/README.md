@@ -6,7 +6,9 @@ The client for the bindings of an application on [opngw](https://opngw.com), mod
 - SQLite like D1
 - buckets like R2
 - PostgreSQL like Hyperdrive
-- service bindings, cron triggers and durable workflows like Workers
+- KV like Workers KV, queues like Cloudflare Queues
+- service bindings, cron triggers and durable workflows like Workers, workflow bindings to start
+  them from code
 
 It is ESM, has no runtime dependencies and runs on Node 22.12+, Bun and workerd.
 
@@ -321,6 +323,26 @@ export class Checkout extends WorkflowEntrypoint<Env, { order: number }> {
 - Step outputs are JSON (a `Date` comes back as a string, also on the first run); at most
   1 MiB each. Steps run in parallel with `Promise.all` keep their outputs.
 
+### Starting instances from code
+
+A `kind: workflow` resource binds a workflow of the same application and environment (opngw
+ADR-0091) with the API of a Cloudflare Workflows binding, in containers and isolates:
+
+```ts
+const instance = await env.checkout.create({ id: `order-${order}`, params: { order } })
+await instance.sendEvent({ type: "approved", payload: { by: "ada" } })
+const { status, output, error } = await instance.status() // "queued", "running", "complete", …
+await instance.pause() // resume(), terminate(), restart()
+const same = await env.checkout.get(`order-${order}`) // InstanceNotFoundError when missing
+const started = await env.checkout.createBatch([{ params: { order: 8 } }, { params: { order: 9 } }])
+```
+
+Ids have 1–100 characters of `[A-Za-z0-9_-]` and do not start with `-` (default: a UUID); params,
+payloads and outputs at most 1 MiB of JSON. `create` throws `InstanceExistsError` for a taken
+id, `createBatch` (at most 100) returns the existing instance instead. `pause`, `resume` and
+`sendEvent` after the end throw `InstanceFinishedError`, `restart` while the engine calls the
+instance `InstanceBusyError`; `WorkflowNotFoundError` means no live deployment has the workflow.
+
 `@opngw/sdk/testing` has a local engine with a virtual clock for tests:
 
 ```ts
@@ -400,5 +422,7 @@ Every error is an `OpngwError` with `code` and `status`. The subclasses are
 `BindingNotFoundError`, `WrongKindError`, `InvalidRequestError`, `ObjectNotFoundError` (a
 `NotFoundError`), `UnknownCallError`, `MethodNotAllowedError` (with `allow`),
 `PreconditionFailedError`, `NotModifiedError`, `RangeNotSatisfiableError` (with `size`),
-`TooLargeError`, `UnavailableError`, `TimeoutError`, `SqliteError` and `ConfigurationError`. See
+`TooLargeError`, `FullError`, `InstanceNotFoundError` and `WorkflowNotFoundError` (both
+`NotFoundError`s), `InstanceExistsError`, `InstanceFinishedError`, `InstanceBusyError`,
+`UnavailableError`, `TimeoutError`, `SqliteError` and `ConfigurationError`. See
 [docs/contract.md](../../docs/contract.md).

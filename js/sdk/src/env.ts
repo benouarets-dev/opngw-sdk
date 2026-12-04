@@ -13,6 +13,7 @@ import { memoryQueueBackend, QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
 import { SqliteBinding, type SqliteExecutor } from "./sqlite.js"
 import { BindingsRpc, postSqliteQuery, type FetchLike, type PostgresRole } from "./transport.js"
+import { WorkflowBinding } from "./workflow-binding.js"
 
 /**
  * How one binding is reached. `{ kind }` alone uses the bindings RPC (what the runner injects);
@@ -58,9 +59,17 @@ export type BindingConfig =
   | { kind: "queue"; url?: string }
   /** A queue in memory (send and pull; nothing pushes to a consumer). */
   | { kind: "queue"; memory: true }
+  /** A workflow of the same application and environment over the bindings RPC (ADR-0091). */
+  | { kind: "workflow"; url?: string }
 
 export type Binding =
-  SqliteBinding | BucketBinding | PostgresBinding | ServiceBinding | KvNamespace | QueueBinding
+  | SqliteBinding
+  | BucketBinding
+  | PostgresBinding
+  | ServiceBinding
+  | KvNamespace
+  | QueueBinding
+  | WorkflowBinding
 
 /**
  * Augment this interface to type `env`:
@@ -91,7 +100,7 @@ export interface EnvOptions {
   fetch?: FetchLike
 }
 
-const KINDS = new Set(["sqlite", "bucket", "postgres", "service", "kv", "queue"])
+const KINDS = new Set(["sqlite", "bucket", "postgres", "service", "kv", "queue", "workflow"])
 
 /** Whether a value is a binding object (from this SDK or another copy of it, e.g. workerd's). */
 function isBinding(value: unknown): value is Binding {
@@ -276,6 +285,15 @@ class EnvState {
           ack: (r) => rpcFor().queueAck(name, r),
         })
       }
+      case "workflow": {
+        const rpcFor = () => this.rpc(name, config.url)
+        return new WorkflowBinding(name, {
+          create: (b) => rpcFor().workflowCreate(name, b),
+          status: (id) => rpcFor().workflowStatus(name, id),
+          action: (id, a) => rpcFor().workflowAction(name, id, a),
+          event: (id, e) => rpcFor().workflowEvent(name, id, e),
+        })
+      }
       case "service": {
         if ("target" in config) {
           const base = config.target.replace(/\/+$/, "")
@@ -432,6 +450,14 @@ export function kv(name: string, e: Env = env): KvNamespace {
 /** The queue of that name (ADR-0090); throws when it is missing or of another kind. */
 export function queue(name: string, e: Env = env): QueueBinding {
   return typed<QueueBinding>(e, name, "queue")
+}
+
+/**
+ * The workflow binding of that name (ADR-0091), like Cloudflare Workflows' binding; throws when
+ * it is missing or of another kind.
+ */
+export function workflow<P = unknown>(name: string, e: Env = env): WorkflowBinding<P> {
+  return typed<WorkflowBinding<P>>(e, name, "workflow")
 }
 
 /** The PostgreSQL binding of that name; throws when it is missing or of another kind. */

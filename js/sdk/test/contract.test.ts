@@ -4,13 +4,18 @@
  * Set OPNGW_SDK_TEST_RPC_URL (e.g. http://127.0.0.1:7787); skipped otherwise. The server's
  * bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db (PostgreSQL),
  * payments (a service binding to an echo server), down (a service binding without a target),
- * config (a KV namespace), jobs and jobs-dlq (queues; nothing pushes to consumers there).
+ * config (a KV namespace), jobs and jobs-dlq (queues; nothing pushes to consumers there),
+ * checkout (a workflow binding to a stand-in of the control plane, whose status answers carry the
+ * params and events as the output).
  */
 import { describe, expect, test } from "vitest"
 import {
   BindingNotFoundError,
   bindingNames,
   bucket,
+  InstanceExistsError,
+  InstanceFinishedError,
+  InstanceNotFoundError,
   InvalidRequestError,
   kv,
   loadEnv,
@@ -23,6 +28,7 @@ import {
   SqliteError,
   TooLargeError,
   UnavailableError,
+  workflow,
   WrongKindError,
   type BucketBinding,
   type Env,
@@ -42,6 +48,7 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
     files = bucket("files", env)
     expect(bindingNames(env).sort()).toEqual([
       "cache",
+      "checkout",
       "config",
       "db",
       "down",
@@ -471,5 +478,71 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
     })
     expect(tooBig.status).toBe(413)
     expect(() => queue("config", env)).toThrow(WrongKindError)
+  })
+
+  test("workflows (ADR-0091)", async () => {
+    const checkout = workflow<{ order: number; run: string }>("checkout", env)
+    const id = `${run}-order`
+    const instance = await checkout.create({ id, params: { order: 7, run } })
+    expect(instance.id).toBe(id)
+    expect(await instance.status()).toEqual({
+      status: "queued",
+      output: { params: { order: 7, run }, events: [] },
+    })
+    await expect(checkout.create({ id })).rejects.toBeInstanceOf(InstanceExistsError)
+    const generated = await checkout.create()
+    expect(generated.id).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/)
+    expect(generated.id).not.toBe(id)
+    const batch = await checkout.createBatch([{ id }, { id: `${run}-second` }])
+    expect(batch.map((i) => i.id)).toEqual([id, `${run}-second`])
+    expect((await checkout.get(id)).id).toBe(id)
+    await expect(checkout.get(`${run}-nothing`)).rejects.toBeInstanceOf(InstanceNotFoundError)
+
+    await instance.sendEvent({ type: "approved", payload: { by: "ops" } })
+    expect((await instance.status()).output).toEqual({
+      params: { order: 7, run },
+      events: [{ type: "approved", payload: { by: "ops" } }],
+    })
+    const steps: [() => Promise<void>, string][] = [
+      [() => instance.pause(), "paused"],
+      [() => instance.resume(), "queued"],
+      [() => instance.pause(), "paused"],
+      [() => instance.restart(), "queued"],
+      [() => instance.terminate(), "terminated"],
+    ]
+    for (const [step, want] of steps) {
+      await step()
+      expect((await instance.status()).status).toBe(want)
+    }
+    await expect(instance.pause()).rejects.toBeInstanceOf(InstanceFinishedError)
+    await expect(instance.resume()).rejects.toBeInstanceOf(InstanceFinishedError)
+
+    // Ids the SDK refuses before sending, as the proxy and the control plane answer them.
+    await expect(checkout.create({ id: `-${run}` })).rejects.toBeInstanceOf(InvalidRequestError)
+    const calls: [string, string, string | undefined, number, string][] = [
+      [
+        "POST",
+        "/v1/workflow/checkout/instances",
+        JSON.stringify({ id: `-${run}` }),
+        400,
+        "invalid",
+      ],
+      ["GET", `/v1/workflow/checkout/instances/-${run}`, undefined, 404, "instance_not_found"],
+      ["POST", `/v1/workflow/checkout/instances/${id}/stop`, "{}", 404, "unknown_call"],
+      ["GET", "/v1/workflow/checkout/instances", undefined, 405, "method_not_allowed"],
+      ["POST", "/v1/workflow/config/instances", "{}", 409, "wrong_kind"],
+      ["POST", "/v1/workflow/nope/instances", "{}", 404, "binding_not_found"],
+    ]
+    for (const [method, path, body, status, code] of calls) {
+      const res = await fetch(`${url}${path}`, { method, ...(body ? { body } : {}) })
+      await res.body?.cancel()
+      expect([method, path, res.status, res.headers.get("x-opngw-error")]).toEqual([
+        method,
+        path,
+        status,
+        code,
+      ])
+    }
+    expect(() => workflow("config", env)).toThrow(WrongKindError)
   })
 })

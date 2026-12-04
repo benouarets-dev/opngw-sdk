@@ -14,6 +14,7 @@ import { QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
 import { SqliteBinding } from "./sqlite.js"
 import { BindingsRpc } from "./transport.js"
+import { WorkflowBinding } from "./workflow-binding.js"
 
 /** The inner bindings workerd hands to an entrypoint. */
 export interface WrappedEnv {
@@ -67,6 +68,20 @@ export function queue(env: WrappedEnv): QueueBinding {
     send: (m) => rpc.queueSend(env.name, m),
     pull: (o) => rpc.queuePull(env.name, o),
     ack: (r) => rpc.queueAck(env.name, r),
+  })
+}
+
+/**
+ * `kind: workflow` (opngw ADR-0091): `env.<name>.create({ params })` like Cloudflare Workflows'
+ * binding, for a workflow of the same application and environment.
+ */
+export function workflow(env: WrappedEnv): WorkflowBinding {
+  const rpc = rpcOf(env)
+  return new WorkflowBinding(env.name, {
+    create: (b) => rpc.workflowCreate(env.name, b),
+    status: (id) => rpc.workflowStatus(env.name, id),
+    action: (id, a) => rpc.workflowAction(env.name, id, a),
+    event: (id, e) => rpc.workflowEvent(env.name, id, e),
   })
 }
 

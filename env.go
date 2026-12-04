@@ -22,6 +22,7 @@ const (
 	KindService  Kind = "service"
 	KindKV       Kind = "kv"
 	KindQueue    Kind = "queue"
+	KindWorkflow Kind = "workflow"
 )
 
 // BindingConfig says how one binding is reached. An entry of OPNGW_BINDINGS decodes into it

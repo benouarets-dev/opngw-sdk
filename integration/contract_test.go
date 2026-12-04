@@ -6,7 +6,8 @@ package integration
 // server's bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db
 // (PostgreSQL), payments (a service binding to an echo server), down (a service binding
 // without a target), config (a KV namespace), jobs and jobs-dlq (queues; nothing pushes to
-// consumers there).
+// consumers there), checkout (a workflow binding to a stand-in of the control plane, whose
+// status answers carry the params and events as the output).
 
 import (
 	"bytes"
@@ -65,7 +66,7 @@ func codeOf(err error) string {
 func TestContractDiscoveryAndCalls(t *testing.T) {
 	env := contractEnv(t, nil)
 	names := env.Names()
-	if !slices.Equal(names, []string{"cache", "config", "db", "down", "files", "gone", "jobs", "jobs-dlq", "payments"}) {
+	if !slices.Equal(names, []string{"cache", "checkout", "config", "db", "down", "files", "gone", "jobs", "jobs-dlq", "payments"}) {
 		t.Fatalf("names = %v", names)
 	}
 	u := rpcURL(t)
@@ -589,6 +590,110 @@ func TestContractQueue(t *testing.T) {
 		t.Fatalf("too large: %v", err)
 	}
 	if _, err := env.Queue("config"); !errors.Is(err, opngw.ErrWrongKind) {
+		t.Fatalf("kind: %v", err)
+	}
+}
+
+func TestContractWorkflow(t *testing.T) {
+	env := contractEnv(t, nil)
+	ctx := context.Background()
+	checkout, err := env.Workflow("checkout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := run + "-order"
+	instance, err := checkout.Create(ctx, &opngw.WorkflowCreateOptions{ID: id, Params: map[string]any{"order": 7, "run": run}})
+	if err != nil || instance.ID != id {
+		t.Fatalf("create = %+v, %v", instance, err)
+	}
+	var output struct {
+		Params map[string]any    `json:"params"`
+		Events []json.RawMessage `json:"events"`
+	}
+	status, err := instance.Status(ctx)
+	if err != nil || status.Status != opngw.InstanceQueued || status.Error != nil {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if err := json.Unmarshal(status.Output, &output); err != nil || output.Params["run"] != run || len(output.Events) != 0 {
+		t.Fatalf("output = %s, %v", status.Output, err)
+	}
+	if _, err := checkout.Create(ctx, &opngw.WorkflowCreateOptions{ID: id}); !errors.Is(err, opngw.ErrInstanceExists) || codeOf(err) != "instance_exists" {
+		t.Fatalf("taken: %v", err)
+	}
+	generated, err := checkout.Create(ctx, nil)
+	if err != nil || !opngw.ValidInstanceID(generated.ID) || generated.ID == id {
+		t.Fatalf("generated = %+v, %v", generated, err)
+	}
+	batch, err := checkout.CreateBatch(ctx, []opngw.WorkflowCreateOptions{{ID: id}, {ID: run + "-second"}})
+	if err != nil || len(batch) != 2 || batch[0].ID != id || batch[1].ID != run+"-second" {
+		t.Fatalf("batch = %+v, %v", batch, err)
+	}
+	got, err := checkout.Get(ctx, id)
+	if err != nil || got.ID != id {
+		t.Fatalf("get = %+v, %v", got, err)
+	}
+	if _, err := checkout.Get(ctx, run+"-nothing"); !errors.Is(err, opngw.ErrInstanceNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+
+	if err := instance.SendEvent(ctx, "approved", map[string]string{"by": "ops"}); err != nil {
+		t.Fatal(err)
+	}
+	status, _ = instance.Status(ctx)
+	if err := json.Unmarshal(status.Output, &output); err != nil || len(output.Events) != 1 || string(output.Events[0]) != `{"payload":{"by":"ops"},"type":"approved"}` {
+		t.Fatalf("events = %s, %v", status.Output, err)
+	}
+	for _, step := range []struct {
+		do   func(context.Context) error
+		want string
+	}{
+		{instance.Pause, opngw.InstancePaused},
+		{instance.Resume, opngw.InstanceQueued},
+		{instance.Pause, opngw.InstancePaused},
+		{instance.Restart, opngw.InstanceQueued},
+		{instance.Terminate, opngw.InstanceTerminated},
+	} {
+		if err := step.do(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := instance.Status(ctx); err != nil || s.Status != step.want {
+			t.Fatalf("status = %+v, %v; want %s", s, err, step.want)
+		}
+	}
+	if err := instance.Pause(ctx); !errors.Is(err, opngw.ErrInstanceFinished) {
+		t.Fatalf("pause after the end: %v", err)
+	}
+	if err := instance.Resume(ctx); !errors.Is(err, opngw.ErrInstanceFinished) {
+		t.Fatalf("resume after the end: %v", err)
+	}
+
+	// Ids the SDK refuses before sending, as the proxy and the control plane answer them.
+	if _, err := checkout.Create(ctx, &opngw.WorkflowCreateOptions{ID: "-" + run}); !errors.Is(err, opngw.ErrInvalid) {
+		t.Fatalf("bad id: %v", err)
+	}
+	u := rpcURL(t)
+	for _, c := range []struct {
+		method, path, body, code string
+		status                   int
+	}{
+		{"POST", "/v1/workflow/checkout/instances", `{"id":"-` + run + `"}`, "invalid", 400},
+		{"GET", "/v1/workflow/checkout/instances/-" + run, "", "instance_not_found", 404},
+		{"POST", "/v1/workflow/checkout/instances/" + id + "/stop", "{}", "unknown_call", 404},
+		{"GET", "/v1/workflow/checkout/instances", "", "method_not_allowed", 405},
+		{"POST", "/v1/workflow/config/instances", "{}", "wrong_kind", 409},
+		{"POST", "/v1/workflow/nope/instances", "{}", "binding_not_found", 404},
+	} {
+		req, _ := http.NewRequest(c.method, u+c.path, strings.NewReader(c.body))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != c.status || res.Header.Get("x-opngw-error") != c.code {
+			t.Errorf("%s %s = %d %q, want %d %q", c.method, c.path, res.StatusCode, res.Header.Get("x-opngw-error"), c.status, c.code)
+		}
+	}
+	if _, err := env.Workflow("config"); !errors.Is(err, opngw.ErrWrongKind) {
 		t.Fatalf("kind: %v", err)
 	}
 }
