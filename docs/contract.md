@@ -4,8 +4,10 @@ The authoritative contract is ADR-0083 ("SDK endpoint (bindings RPC, version 1)"
 Decision) in the opngw repository. This page records how the SDKs read it and where they still
 differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts` for TypeScript;
 `transport.go` (HTTP and errors) with `sqlite.go`, `bucket.go`, `postgres.go`, `service.go`,
-`kv.go`, `queue.go` and `workflow_binding.go` for Go. KV and queues are ADR-0090's additions
-within v1, workflow bindings ADR-0091's; Durable Objects (ADR-0091) are not part of it.
+`kv.go`, `queue.go` and `workflow_binding.go` for Go; `python/src/opngw/_http.py` (HTTP and
+errors) with one module per binding (`sqlite.py`, `bucket.py`, …) for Python. KV and queues
+are ADR-0090's additions within v1, workflow bindings ADR-0091's; Durable Objects (ADR-0091)
+are not part of it.
 
 ## Discovery
 
@@ -222,6 +224,12 @@ opngw-agent's isolate entry module.
 `{"error": {"code", "message"}}`; the code is also in the header `x-opngw-error`, which is all a
 `HEAD` answer carries.
 
+Python raises one class per category (`opngw.BindingNotFoundError`, `ObjectNotFoundError`,
+`KeyNotFoundError`, …, named as in TypeScript; `SQLiteError` for SQLite calls), with `code`,
+`status`, `binding`, `RangeNotSatisfiableError.size` and `MethodNotAllowedError.allow`. Like Go,
+bucket `get` raises for a missing object and failed conditions, and KV `get` raises
+`KeyNotFoundError`.
+
 | Status / code | TypeScript | Go (`errors.Is`) |
 | --- | --- | --- |
 | `400 invalid` | `InvalidRequestError` | `ErrInvalid` |
@@ -258,7 +266,8 @@ missing object) and where `fetch` decides: it decodes bodies stored with `conten
 
 ## Contract tests
 
-`integration/contract_test.go` (Go) and `js/sdk/test/contract.test.ts` (TypeScript) check the
+`integration/contract_test.go` (Go), `js/sdk/test/contract.test.ts` (TypeScript) and
+`python/tests/test_contract.py` (Python, sync and async API) check the
 points above against a real proxy: opngw-agent's test-only RPC server
 (`scripts/bindings-rpc-test-server.sh` there; the server exists only in the agent's test binary)
 in front of a real storage node and database node. Set `OPNGW_SDK_TEST_RPC_URL` (or run

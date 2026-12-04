@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Contract tests of both SDKs against a real bindings proxy: opngw-agent's test-only RPC server,
+# Contract tests of the SDKs (Go, TypeScript, Python) against a real bindings proxy: opngw-agent's test-only RPC server,
 # a real storage node and database node behind it. Start it in the opngw-agent repository:
 #
 #   scripts/bindings-rpc-test-server.sh 127.0.0.1:7787
@@ -23,3 +23,6 @@ printf '\n\033[1;34m==> Go: contract tests\033[0m\n'
 
 printf '\n\033[1;34m==> TypeScript: contract tests\033[0m\n'
 (cd "$ROOT/js/sdk" && pnpm exec vitest run test/contract.test.ts)
+
+printf '\n\033[1;34m==> Python: contract tests\033[0m\n'
+(cd "$ROOT/python" && uv run --locked pytest -q tests/test_contract.py)
