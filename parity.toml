@@ -132,6 +132,13 @@ rs = { file = "rust/src/bucket.rs", symbols = ["Bucket.list_all", "ListAll"] }
 
 # --- PostgreSQL ---------------------------------------------------------------------------------
 
+[features.bucket-versions]
+description = "Object versions (opngw ADR-0107): version ids on get/head/put, get and head by version, delete a version, list versions by key with a cursor"
+ts = { file = "js/sdk/src/bucket.ts", symbols = ["BucketObject.version", "BucketGetOptions.versionId", "BucketHeadOptions", "BucketBinding.deleteVersion", "BucketBinding.listVersions", "BucketObjectVersion", "BucketVersionListing"] }
+go = { file = "bucket.go", symbols = ["Object.VersionID", "GetOptions.VersionID", "Bucket.HeadVersion", "Bucket.DeleteVersion", "Bucket.ListVersions", "ListVersionsOptions", "ObjectVersion", "VersionListing"] }
+py = { file = "python/src/opngw/bucket.py", symbols = ["Object.version_id", "Bucket.delete_version", "Bucket.list_versions", "ObjectVersion", "VersionListing"] }
+rs = { file = "rust/src/bucket.rs", symbols = ["Object.version_id", "GetOptions.version_id", "Bucket.head_version", "Bucket.delete_version", "Bucket.list_versions", "ListVersionsOptions", "ObjectVersion", "VersionListing"] }
+
 [features.postgres]
 description = "Connection values per role for the driver (app from the environment without a call, owner from the proxy); no driver bundled"
 ts = { file = "js/sdk/src/postgres.ts", symbols = ["PostgresBinding.info", "connectionInfo", "PostgresConnectionInfo"] }
@@ -227,7 +234,7 @@ rs = { file = "rust/src/workflows.rs", symbols = ["NonRetryableError", "StepErro
 [features.workflow-runner]
 description = "Answering one engine call (POST /.opngw/v1/workflow): replay, new steps, suspension, the 256 KiB budget and 1 MiB answer"
 ts = { file = "js/sdk/src/workflows.ts", symbols = ["runWorkflow", "workflowHandler"] }
-go = { file = "workflow.go", symbols = ["RunWorkflow", "WorkflowAnswer", "WorkflowNext", "WorkflowStepResult"] }
+go = { file = "workflow.go", symbols = ["RunWorkflow", "RunWorkflowWithClock", "WorkflowAnswer", "WorkflowNext", "WorkflowStepResult"] }
 py = { file = "python/src/opngw/workflows.py", symbols = ["run_workflow", "run_workflow_async"] }
 rs = { file = "rust/src/workflows.rs", symbols = ["run_workflow", "run_workflow_with_clock"] }
 
@@ -328,6 +335,15 @@ go = { na = "isolates run JavaScript, TypeScript and Wasm; Go classes run in cla
 py = { na = "isolates run JavaScript, TypeScript and Wasm; Python classes run in class hosts (durable-object-class)" }
 rs = { na = "isolates run JavaScript, TypeScript and Wasm; Rust classes run in class hosts (durable-object-class)" }
 
+# --- identity -----------------------------------------------------------------------------------
+
+[features.identity]
+description = "Verifying the signed X-Opngw-Identity header (opngw ADR-0011): EdDSA, kid in the JWKS, issuer opngw, audience, exp/nbf/iat with a leeway; a JWKS cache that refetches for an unknown kid, rate-limited"
+ts = { file = "js/sdk/src/identity.ts", symbols = ["verifyIdentity", "identityOf", "remoteIdentityKeys", "IdentityError", "Identity", "IDENTITY_HEADER", "IDENTITY_LEEWAY"] }
+go = { file = "identity.go", symbols = ["VerifyIdentity", "IdentityOf", "RemoteIdentityKeys", "StaticIdentityKeys", "IdentityKeys", "IdentityError", "Identity", "JWK", "VerifyIdentityOptions"] }
+py = { file = "python/src/opngw/identity.py", symbols = ["verify_identity", "RemoteIdentityKeys", "IdentityKeys", "IdentityError", "Identity", "IDENTITY_HEADER", "IDENTITY_LEEWAY"] }
+rs = { file = "rust/src/identity.rs", symbols = ["verify_identity", "RemoteIdentityKeys", "IdentityKeys", "IdentityError", "Identity", "Jwk", "JwkSet", "VerifyIdentityOptions", "IDENTITY_HEADER", "IDENTITY_LEEWAY"] }
+
 # --- local development and tests ----------------------------------------------------------------
 
 [features.local-targets]
@@ -338,39 +354,53 @@ py = { file = "python/src/opngw/_env.py", symbols = ["BindingConfig.connection_s
 rs = { file = "rust/src/env.rs", symbols = ["BindingConfig.connection_string", "BindingConfig.target"] }
 
 [features.local-sqlite-file]
-description = "A SQLite binding on a local file (BindingConfig file)"
+description = "A SQLite binding on a local file (BindingConfig file), D1's semantics"
 ts = { file = "js/sdk/src/local-sqlite.ts", symbols = ["LocalSqliteExecutor"] }
-go = { gap = "no local SQLite file (the module has no dependencies; needs a driver choice)" }
-py = { gap = "refused with ConfigurationError(unsupported); sqlite3 from the standard library could serve it" }
-rs = { gap = "refused with ErrorKind::Configuration (unsupported); needs a SQLite crate behind a feature" }
+go = { files = ["env.go", "dev/local.go", "dev/sqlite.go"], symbols = ["RegisterLocalTargets", "BindingConfig.File", "serveLocal", "sqliteDB"] }
+py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.file", "_serve_local", "_SQLiteDB"] }
+rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/sqlite.rs"], symbols = ["BindingConfig.file", "serve_local", "SqliteDb.query"] }
 
 [features.memory-bucket]
 description = "An in-memory bucket (BindingConfig memory) with R2's conditions and ranges"
 ts = { file = "js/sdk/src/memory-bucket.ts", symbols = ["memoryBucketBackend"] }
-go = { gap = "no in-memory bucket" }
-py = { gap = "refused with ConfigurationError(unsupported)" }
-rs = { gap = "refused with ErrorKind::Configuration (unsupported)" }
+go = { files = ["env.go", "dev/local.go", "dev/bucket.go"], symbols = ["BindingConfig.Memory", "serveLocal", "conditions.evaluate", "parseRange"] }
+py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.memory", "_serve_local", "_evaluate", "_parse_range"] }
+rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/bucket.rs"], symbols = ["BindingConfig.memory", "serve_local", "Conditions.evaluate", "parse_range"] }
 
 [features.memory-kv-queue]
-description = "In-memory KV and queue backends for tests"
+description = "In-memory KV and queue backends for tests (BindingConfig memory)"
 ts = { files = ["js/sdk/src/kv.ts", "js/sdk/src/queue.ts"], symbols = ["memoryKvBackend", "memoryQueueBackend"] }
-go = { gap = "no in-memory KV or queue" }
-py = { gap = "no in-memory KV or queue" }
-rs = { gap = "no in-memory KV or queue" }
+go = { files = ["dev/state.go", "dev/kv.go", "dev/queue.go", "dev/local.go"], symbols = ["state.kvPut", "state.queueSend", "serveLocal"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["_State.kv_put", "_State.queue_send", "_serve_local"] }
+rs = { files = ["rust/src/dev/state.rs", "rust/src/dev/kv.rs", "rust/src/dev/queue.rs", "rust/src/dev/local.rs"], symbols = ["State.kv_put", "State.queue_send", "serve_local"] }
 
 [features.mock-bindings-server]
-description = "A mock bindings proxy for tests (every kind, the RPC's errors)"
-ts = { file = "js/sdk/src/testing/index.ts", symbols = ["startMockBindingsServer"] }
-go = { gap = "only a test-only fake proxy (fake_test.go), not public" }
-py = { gap = "only a test-only fake proxy (tests/conftest.py), not public" }
-rs = { gap = "only test-only servers (tests/transport.rs), not public" }
+description = "A bindings RPC v1 server for tests, local development and containers (every kind, the RPC's errors)"
+ts = { files = ["js/sdk/src/testing/index.ts", "js/sdk/src/dev/index.ts"], symbols = ["startMockBindingsServer", "startDevRuntime", "DevRuntime.environ", "DevRuntime.bindingsJson"] }
+go = { files = ["dev/server.go", "dev/runtime.go"], symbols = ["Runtime.ServeHTTP", "Runtime.URL", "Runtime.Environ", "Runtime.BindingsJSON"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["Runtime.environ", "Runtime.bindings_json", "Runtime._answer"] }
+rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/server.rs"], symbols = ["Runtime.url", "Runtime.environ", "Runtime.bindings_json"] }
 
 [features.workflow-test-engine]
-description = "A workflow test engine that mirrors opngw's engine (replay, retries, sleeps, events) on a virtual clock"
-ts = { file = "js/sdk/src/testing/workflow-engine.ts", symbols = ["WorkflowTestEngine", "WorkflowTestInstance"] }
-go = { gap = "only a test-only copy (workflow_test.go fakeEngine), not public" }
-py = { gap = "only a test-only copy (tests/test_workflows.py Engine), not public" }
-rs = { gap = "none; the unit tests drive run_workflow with hand-written calls" }
+description = "A workflow test engine that mirrors opngw's engine (replay, retries, sleeps, events, pause/resume/terminate/restart) on a virtual or shared clock"
+ts = { file = "js/sdk/src/testing/workflow-engine.ts", symbols = ["WorkflowTestEngine", "WorkflowTestInstance", "WorkflowTestInstance.run", "WorkflowTestInstance.restart"] }
+go = { file = "dev/workflows.go", symbols = ["WorkflowEngine", "NewWorkflowEngine", "NewWorkflowEngineCaller", "WorkflowInstance.Run", "WorkflowInstance.Restart", "Clock"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["WorkflowEngine", "WorkflowInstance.run", "WorkflowInstance.restart", "Clock"] }
+rs = { file = "rust/src/dev/workflows.rs", symbols = ["WorkflowEngine", "WorkflowInstance.run", "WorkflowInstance.restart", "Clock"] }
+
+[features.dev-runtime]
+description = "The dev runtime: bindings of every kind wired into an Env, queue consumers with retries and dead-letter queues, workflows and cron delivered to an in-process handler or a component's URL, on a real or virtual clock (tick, drain, run)"
+ts = { file = "js/sdk/src/dev/index.ts", symbols = ["DevRuntime", "DevRuntime.env", "DevRuntime.deliverQueue", "DevRuntime.scheduled", "DevRuntime.tick", "DevRuntime.drain", "DevRuntime.start", "DevClock", "DevBinding", "DevConsumer"] }
+go = { file = "dev/runtime.go", symbols = ["Start", "Options", "Binding", "Consumer", "Runtime.Env", "Runtime.DeliverQueue", "Runtime.Scheduled", "Runtime.Tick", "Runtime.Drain", "Runtime.Run"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["Runtime", "Binding", "Consumer", "Runtime.env", "Runtime.deliver_queue", "Runtime.scheduled", "Runtime.tick", "Runtime.drain", "Runtime.run"] }
+rs = { file = "rust/src/dev/runtime.rs", symbols = ["Runtime", "Options", "Binding", "Consumer", "Runtime.start", "Runtime.env", "Runtime.deliver_queue", "Runtime.scheduled", "Runtime.tick", "Runtime.drain", "Runtime.run", "Runtime.spawn"] }
+
+[features.dev-cron]
+description = "Cron expressions as opngw evaluates them (five fields, UTC, either day field), for local triggering"
+ts = { file = "js/sdk/src/dev/cron.ts", symbols = ["Cron", "Cron.matches", "Cron.next"] }
+go = { file = "dev/cron.go", symbols = ["ParseCron", "Cron.Matches", "Cron.Next"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["Cron", "Cron.matches", "Cron.next"] }
+rs = { file = "rust/src/dev/cron.rs", symbols = ["Cron", "Cron.parse", "Cron.matches", "Cron.next"] }
 
 # --- public names that are no feature of their own ---------------------------------------------
 

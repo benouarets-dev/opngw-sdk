@@ -51,6 +51,9 @@ type Object struct {
 	CustomMetadata map[string]string
 	// Range is the part of the object a ranged Get returned, nil for the whole object.
 	Range *ObjectRange
+	// VersionID is the object's version (opngw ADR-0107), from Get, Head and Put once the
+	// bucket has had versioning; "" otherwise.
+	VersionID string
 	// Body streams the object's content (Get only; nil otherwise). Close it when done.
 	Body io.ReadCloser
 }
@@ -72,6 +75,8 @@ type Range struct {
 // GetOptions are the options of Get.
 type GetOptions struct {
 	Range *Range
+	// VersionID reads that version of the object instead of the current one (opngw ADR-0107).
+	VersionID string
 	// IfMatch makes Get fail with ErrPreconditionFailed unless the object's entity tag is this
 	// one (with or without quotes, or "*").
 	IfMatch string
@@ -160,7 +165,11 @@ func (b *Bucket) Get(ctx context.Context, key string, opts *GetOptions) (*Object
 		}
 		setConditions(header, opts.IfMatch, opts.IfNoneMatch, opts.UploadedBefore, opts.UploadedAfter)
 	}
-	res, err := b.object(ctx, http.MethodGet, key, header, nil, 0)
+	version := ""
+	if opts != nil {
+		version = opts.VersionID
+	}
+	res, err := b.objectAt(ctx, http.MethodGet, key, version, header, nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +180,13 @@ func (b *Bucket) Get(ctx context.Context, key string, opts *GetOptions) (*Object
 
 // Head returns the object's metadata; a missing object is ErrObjectNotFound.
 func (b *Bucket) Head(ctx context.Context, key string) (*Object, error) {
-	res, err := b.object(ctx, http.MethodHead, key, nil, nil, 0)
+	return b.HeadVersion(ctx, key, "")
+}
+
+// HeadVersion returns the metadata of one version of the object (opngw ADR-0107); "" is the
+// current one. A missing version, or one that is a delete marker, is ErrObjectNotFound.
+func (b *Bucket) HeadVersion(ctx context.Context, key, versionID string) (*Object, error) {
+	res, err := b.objectAt(ctx, http.MethodHead, key, versionID, nil, nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -228,9 +243,10 @@ func (b *Bucket) Put(ctx context.Context, key string, body io.Reader, opts *PutO
 		return nil, err
 	}
 	var stored struct {
-		Key  string      `json:"key"`
-		Size json.Number `json:"size"`
-		ETag string      `json:"etag"`
+		Key       string      `json:"key"`
+		Size      json.Number `json:"size"`
+		ETag      string      `json:"etag"`
+		VersionID *string     `json:"version_id"`
 	}
 	if err := decodeJSON(res, b.name, &stored); err != nil {
 		return nil, err
@@ -247,7 +263,128 @@ func (b *Bucket) Put(ctx context.Context, key string, body io.Reader, opts *PutO
 		Uploaded:       time.Now().UTC(),
 		HTTPMetadata:   opts.HTTPMetadata,
 		CustomMetadata: custom,
+		VersionID:      versionOf(stored.VersionID, res.Header),
 	}, nil
+}
+
+func versionOf(id *string, h http.Header) string {
+	if id != nil {
+		return *id
+	}
+	return h.Get("X-Opngw-Version-Id")
+}
+
+// DeleteVersion removes one version of an object for good (opngw ADR-0107); the newest
+// remaining version becomes current. A missing version is not an error.
+func (b *Bucket) DeleteVersion(ctx context.Context, key, versionID string) error {
+	if versionID == "" {
+		return invalid(b.name, "a version id is needed; Delete removes the current object")
+	}
+	res, err := b.objectAt(ctx, http.MethodDelete, key, versionID, nil, nil, 0)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxErrorBody))
+	res.Body.Close()
+	return nil
+}
+
+// ListVersionsOptions configure [Bucket.ListVersions].
+type ListVersionsOptions struct {
+	Prefix string
+	Cursor string
+	// Limit counts keys (1–1000; 0 means 1000): a page ends after a key's last version.
+	Limit int
+}
+
+// ObjectVersion is one version of an object in a listing, or a delete marker.
+type ObjectVersion struct {
+	Key       string
+	VersionID string
+	// Latest marks the current version of its key.
+	Latest bool
+	// DeleteMarker marks a delete of a versioned bucket (no size, no entity tag).
+	DeleteMarker bool
+	Size         int64
+	ETag         string
+	Uploaded     time.Time
+}
+
+// VersionListing is one page of [Bucket.ListVersions].
+type VersionListing struct {
+	// Versions by key, newest first within a key.
+	Versions  []ObjectVersion
+	Truncated bool
+	// Cursor continues the listing while Truncated.
+	Cursor string
+}
+
+// ListVersions lists every version and delete marker of the bucket's objects (opngw
+// ADR-0107), one page; pass VersionListing.Cursor as ListVersionsOptions.Cursor to continue
+// while Truncated. A bucket without versioning lists its objects with the version "null".
+func (b *Bucket) ListVersions(ctx context.Context, opts *ListVersionsOptions) (*VersionListing, error) {
+	if opts == nil {
+		opts = &ListVersionsOptions{}
+	}
+	if opts.Limit < 0 || opts.Limit > 1000 {
+		return nil, invalid(b.name, "limit must be between 1 and 1000")
+	}
+	r, err := b.env.rpc(b.name, b.override)
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	if opts.Prefix != "" {
+		query.Set("prefix", opts.Prefix)
+	}
+	if opts.Cursor != "" {
+		query.Set("cursor", opts.Cursor)
+	}
+	if opts.Limit > 0 {
+		query.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	target := r.base + "/v1/buckets/" + url.PathEscape(b.name) + "/versions"
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	req := call{binding: b.name, method: http.MethodGet, url: target}
+	res, err := r.do(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, responseError(res, req)
+	}
+	var page struct {
+		Versions []struct {
+			Key          string      `json:"key"`
+			VersionID    string      `json:"version_id"`
+			Latest       bool        `json:"latest"`
+			DeleteMarker bool        `json:"delete_marker"`
+			Size         json.Number `json:"size"`
+			ETag         *string     `json:"etag"`
+			Uploaded     string      `json:"uploaded"`
+		} `json:"versions"`
+		Truncated bool    `json:"truncated"`
+		Cursor    *string `json:"cursor"`
+	}
+	if err := decodeJSON(res, b.name, &page); err != nil {
+		return nil, err
+	}
+	out := &VersionListing{Versions: make([]ObjectVersion, len(page.Versions)), Truncated: page.Truncated}
+	if page.Cursor != nil {
+		out.Cursor = *page.Cursor
+	}
+	for i, v := range page.Versions {
+		uploaded, _ := time.Parse(time.RFC3339Nano, v.Uploaded)
+		etag := ""
+		if v.ETag != nil {
+			etag = strings.Trim(*v.ETag, `"`)
+		}
+		out.Versions[i] = ObjectVersion{Key: v.Key, VersionID: v.VersionID, Latest: v.Latest, DeleteMarker: v.DeleteMarker,
+			Size: int64Of(v.Size), ETag: etag, Uploaded: uploaded}
+	}
+	return out, nil
 }
 
 // Delete deletes objects; missing objects are not an error.
@@ -374,6 +511,11 @@ func (b *Bucket) All(ctx context.Context, opts *ListOptions) iter.Seq2[Object, e
 
 // object sends a call on one object and returns a successful answer.
 func (b *Bucket) object(ctx context.Context, method, key string, header http.Header, body io.Reader, size int64) (*http.Response, error) {
+	return b.objectAt(ctx, method, key, "", header, body, size)
+}
+
+// objectAt is object on one version ("" is the current one).
+func (b *Bucket) objectAt(ctx context.Context, method, key, version string, header http.Header, body io.Reader, size int64) (*http.Response, error) {
 	if err := checkKey(b.name, key); err != nil {
 		return nil, err
 	}
@@ -384,7 +526,7 @@ func (b *Bucket) object(ctx context.Context, method, key string, header http.Hea
 	req := call{
 		binding: b.name,
 		method:  method,
-		url:     r.base + "/v1/buckets/" + url.PathEscape(b.name) + "/objects/" + encodeKey(key),
+		url:     r.base + "/v1/buckets/" + url.PathEscape(b.name) + "/objects/" + encodeKey(key) + versionQuery(version),
 		header:  header,
 		body:    body,
 		length:  size,
@@ -400,6 +542,13 @@ func (b *Bucket) object(ctx context.Context, method, key string, header http.Hea
 		return res, nil
 	}
 	return nil, responseError(res, req)
+}
+
+func versionQuery(version string) string {
+	if version == "" {
+		return ""
+	}
+	return "?version_id=" + url.QueryEscape(version)
 }
 
 func checkKey(binding, key string) error {
@@ -483,6 +632,7 @@ func objectFromHeaders(key string, h http.Header, length int64) *Object {
 			CacheControl:       h.Get("Cache-Control"),
 		},
 		CustomMetadata: map[string]string{},
+		VersionID:      h.Get("X-Opngw-Version-Id"),
 	}
 	if length < 0 {
 		if n, err := strconv.ParseInt(h.Get("Content-Length"), 10, 64); err == nil {

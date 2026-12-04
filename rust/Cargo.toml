@@ -27,6 +27,11 @@ rustls = ["dep:hyper-rustls"]
 # Durable Object classes in a class host (opngw ADR-0121): SQLite storage in workerd's layout,
 # with SQLite bundled (rusqlite).
 objects = ["dep:rusqlite"]
+# A local opngw for development and tests (`opngw::dev`): bindings, queues, workflows and cron
+# behind a bindings RPC server, on SQLite (bundled); also serves `file` and `memory` bindings.
+dev = ["dep:rusqlite", "hyper/server", "tokio/macros"]
+# Verifying the X-Opngw-Identity header (opngw ADR-0011, `opngw::identity`): Ed25519 in pure Rust.
+identity = ["dep:ed25519-dalek"]
 
 [dependencies]
 bytes = "1"
@@ -44,6 +49,7 @@ hyper-rustls = { version = "0.27", optional = true, default-features = false, fe
 tower-layer = { version = "0.3", optional = true }
 tower-service = { version = "0.3", optional = true }
 rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std"], optional = true }
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

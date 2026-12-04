@@ -5,7 +5,7 @@ import {
   PreconditionFailedError,
   RangeNotSatisfiableError,
 } from "./errors.js"
-import type { HttpMetadata, WireConditions, WireListing } from "./transport.js"
+import type { HttpMetadata, WireConditions, WireListing, WireVersionListing } from "./transport.js"
 
 interface Stored {
   bytes: Uint8Array
@@ -136,7 +136,11 @@ export function memoryBucketBackend(): BucketBackend {
   return {
     // eslint-disable-next-line @typescript-eslint/require-await -- async, so errors reject
     async get(key, options) {
-      const found = objects.get(key)
+      // Unversioned: the only version is "null" (as the storage node lists it).
+      const found =
+        options.versionId === undefined || options.versionId === "null"
+          ? objects.get(key)
+          : undefined
       if (!found) return null
       // As the storage node: the conditions (412 or 304), then the range.
       const verdict = evaluateConditions(options, found, false)
@@ -213,9 +217,28 @@ export function memoryBucketBackend(): BucketBackend {
       })
       return { key, size: bytes.length, etag }
     },
-    delete(key) {
-      objects.delete(key)
+    delete(key, versionId) {
+      if (versionId === undefined || versionId === "null") objects.delete(key)
       return Promise.resolve()
+    },
+    listVersions(options): Promise<WireVersionListing> {
+      const page = listKeys([...objects.keys()], { ...options })
+      return Promise.resolve({
+        versions: page.keys.map((key) => {
+          const o = objects.get(key)!
+          return {
+            key,
+            versionId: "null",
+            latest: true,
+            deleteMarker: false,
+            size: o.bytes.length,
+            etag: o.etag,
+            uploaded: o.uploaded,
+          }
+        }),
+        truncated: page.truncated,
+        cursor: page.cursor,
+      })
     },
     list(options): Promise<WireListing> {
       const page = listKeys([...objects.keys()], options)

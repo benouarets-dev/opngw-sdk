@@ -13,6 +13,8 @@ import {
   type WireGetOptions,
   type WireListing,
   type WireObject,
+  type WireStored,
+  type WireVersionListing,
 } from "./transport.js"
 
 export type { HttpMetadata } from "./transport.js"
@@ -29,6 +31,11 @@ export interface BucketObject {
   customMetadata: Record<string, string>
   /** The returned byte range of a ranged `get`. */
   range?: { offset: number; length: number }
+  /**
+   * The object's version id (R2's `version`; opngw ADR-0107), from `get`, `head` and `put` once
+   * the bucket has had versioning; absent otherwise.
+   */
+  version?: string
   /** Sets the stored HTTP headers (`content-type`, …) and `etag` on `headers`, like R2. */
   writeHttpMetadata(headers: Headers): void
 }
@@ -71,6 +78,40 @@ export interface BucketGetOptions {
    * without a body (as R2 does); test with `"body" in object`.
    */
   onlyIf?: BucketConditional | Headers
+  /** Reads that version of the object instead of the current one (opngw ADR-0107). */
+  versionId?: string
+}
+
+export interface BucketHeadOptions {
+  /** That version's metadata; a missing version or a delete marker gives `null`. */
+  versionId?: string
+}
+
+export interface BucketListVersionsOptions {
+  prefix?: string
+  cursor?: string
+  /** 1–1000 keys: a page ends after a key's last version. */
+  limit?: number
+}
+
+/** One version of an object, or a delete marker, in {@link BucketBinding.listVersions}. */
+export interface BucketObjectVersion {
+  key: string
+  versionId: string
+  /** The current version of its key. */
+  latest: boolean
+  /** A delete of a versioned bucket: no size, no entity tag. */
+  deleteMarker: boolean
+  size: number
+  etag?: string
+  uploaded: Date
+}
+
+export interface BucketVersionListing {
+  /** By key, newest first within a key. */
+  versions: BucketObjectVersion[]
+  truncated: boolean
+  cursor?: string
 }
 
 export type BucketPutValue =
@@ -127,9 +168,12 @@ export interface BucketBackend {
       customMetadata?: Record<string, string>
       conditions?: WireConditions
     },
-  ): Promise<{ key: string; size: number; etag: string }>
-  delete(key: string): Promise<void>
+  ): Promise<WireStored>
+  /** With `versionId` that version is removed for good (ADR-0107). */
+  delete(key: string, versionId?: string): Promise<void>
   list(options: BucketListOptions): Promise<WireListing>
+  /** Every version and delete marker (ADR-0107); `limit` counts keys. */
+  listVersions(options: BucketListVersionsOptions): Promise<WireVersionListing>
 }
 
 /** Longest object key, in UTF-8 bytes. */
@@ -206,6 +250,7 @@ function makeObject(o: {
   httpMetadata?: HttpMetadata
   customMetadata?: Record<string, string>
   range?: { offset: number; length: number } | undefined
+  version?: string | undefined
 }): BucketObject {
   const obj: BucketObject = {
     key: o.key,
@@ -218,6 +263,7 @@ function makeObject(o: {
     writeHttpMetadata,
   }
   if (o.range) obj.range = o.range
+  if (o.version) obj.version = o.version
   return obj
 }
 
@@ -236,6 +282,13 @@ function withBody(object: BucketObject, stream: ReadableStream<Uint8Array>): Buc
     json: <T>() => response.json() as Promise<T>,
     blob: () => response.blob(),
   })
+}
+
+function versionIdOf(versionId: string): string {
+  if (typeof versionId !== "string" || !versionId || versionId.length > 1024) {
+    throw new InvalidRequestError("invalid", "a version id has 1 to 1024 characters")
+  }
+  return versionId
 }
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
@@ -336,23 +389,33 @@ export class BucketBinding {
     validateKey(key)
     const request: WireGetOptions = conditions(options.onlyIf)
     if (options.range) request.range = rangeHeader(options.range)
+    if (options.versionId !== undefined) request.versionId = versionIdOf(options.versionId)
     let found
     try {
       found = await this.backend.get(key, request)
     } catch (err) {
       if (!(err instanceof PreconditionFailedError || err instanceof NotModifiedError)) throw err
       // Neither answer carries the whole metadata (a 304 has etag and last-modified only).
-      const meta = await this.backend.get(key, { head: true })
+      const meta = await this.backend.get(key, {
+        head: true,
+        ...(request.versionId !== undefined ? { versionId: request.versionId } : {}),
+      })
       return meta ? makeObject(meta.object) : null
     }
     if (!found) return null
     return withBody(makeObject(found.object), found.body ?? new ReadableStream())
   }
 
-  /** Metadata only, or `null` when the object does not exist. */
-  async head(key: string): Promise<BucketObject | null> {
+  /**
+   * Metadata only, or `null` when the object does not exist; with `versionId` that version's
+   * (`null` also for a delete marker).
+   */
+  async head(key: string, options: BucketHeadOptions = {}): Promise<BucketObject | null> {
     validateKey(key)
-    const found = await this.backend.get(key, { head: true })
+    const found = await this.backend.get(key, {
+      head: true,
+      ...(options.versionId !== undefined ? { versionId: versionIdOf(options.versionId) } : {}),
+    })
     return found ? makeObject(found.object) : null
   }
 
@@ -412,6 +475,43 @@ export class BucketBinding {
     await Promise.all(list.map((k) => this.backend.delete(k)))
   }
 
+  /**
+   * Removes one version of an object for good (opngw ADR-0107); the newest remaining version
+   * becomes current. A missing version is not an error.
+   */
+  async deleteVersion(key: string, versionId: string): Promise<void> {
+    validateKey(key)
+    await this.backend.delete(key, versionIdOf(versionId))
+  }
+
+  /**
+   * One page of every version and delete marker (opngw ADR-0107); pass `cursor` to continue
+   * while `truncated`. A bucket without versioning lists its objects with the version `"null"`.
+   */
+  async listVersions(options: BucketListVersionsOptions = {}): Promise<BucketVersionListing> {
+    if (options.limit !== undefined && (options.limit < 1 || options.limit > 1000)) {
+      throw new InvalidRequestError("invalid", "limit must be between 1 and 1000")
+    }
+    const page = await this.backend.listVersions(options)
+    const listing: BucketVersionListing = {
+      versions: page.versions.map((v) => {
+        const out: BucketObjectVersion = {
+          key: v.key,
+          versionId: v.versionId,
+          latest: v.latest,
+          deleteMarker: v.deleteMarker,
+          size: v.size,
+          uploaded: v.uploaded,
+        }
+        if (v.etag !== undefined) out.etag = v.etag
+        return out
+      }),
+      truncated: page.truncated,
+    }
+    if (page.cursor !== undefined) listing.cursor = page.cursor
+    return listing
+  }
+
   /** One page of objects; pass `cursor` to continue while `truncated` is true. */
   async list(options: BucketListOptions = {}): Promise<BucketListing> {
     if (options.limit !== undefined && (options.limit < 1 || options.limit > 1000)) {
@@ -447,7 +547,8 @@ export function rpcBucketBackend(rpc: BindingsRpc, name: string): BucketBackend 
   return {
     get: (key, options) => rpc.bucketGet(name, key, options),
     put: (key, body, options) => rpc.bucketPut(name, key, body, options),
-    delete: (key) => rpc.bucketDelete(name, key),
+    delete: (key, versionId) => rpc.bucketDelete(name, key, versionId),
     list: (options) => rpc.bucketList(name, options),
+    listVersions: (options) => rpc.bucketVersions(name, options),
   }
 }

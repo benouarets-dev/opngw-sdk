@@ -67,8 +67,10 @@ type BindingConfig struct {
 	Runtime   string `json:"runtime,omitempty"`
 	UniqueKey string `json:"unique_key,omitempty"`
 
-	// File and Memory are local targets of the TypeScript SDK (a SQLite file, an in-memory
-	// bucket); this SDK refuses them with ErrConfiguration.
+	// File (a SQLite binding on a local file, ":memory:" for an in-memory database) and Memory
+	// (an in-memory bucket, KV namespace or queue) are local targets for development and tests.
+	// The dev runtime serves them: import github.com/benouarets-dev/opngw-sdk/dev (it registers
+	// itself with RegisterLocalTargets); without it they fail with ErrConfiguration.
 	File   string `json:"file,omitempty"`
 	Memory bool   `json:"memory,omitempty"`
 }
@@ -223,6 +225,26 @@ func (e *Env) rpc(name, override string) (*rpc, error) {
 	return r, nil
 }
 
+var (
+	localMu      sync.Mutex
+	localTargets func(name string, c BindingConfig) (string, error)
+)
+
+// RegisterLocalTargets installs what serves bindings configured with File or Memory: serve
+// returns the URL of a bindings RPC endpoint that holds the binding (under the same name). The
+// dev runtime (github.com/benouarets-dev/opngw-sdk/dev) registers itself when imported.
+func RegisterLocalTargets(serve func(name string, c BindingConfig) (url string, err error)) {
+	localMu.Lock()
+	defer localMu.Unlock()
+	localTargets = serve
+}
+
+func registeredLocalTargets() func(string, BindingConfig) (string, error) {
+	localMu.Lock()
+	defer localMu.Unlock()
+	return localTargets
+}
+
 // binding returns the cached binding of that name or builds it with build.
 func (e *Env) binding(name string, kind Kind, build func(BindingConfig) (any, error)) (any, error) {
 	e.mu.Lock()
@@ -248,7 +270,15 @@ func (e *Env) binding(name string, kind Kind, build func(BindingConfig) (any, er
 		return cached, nil
 	}
 	if c.File != "" || c.Memory {
-		return nil, newError(name, "unsupported", "local files and in-memory buckets are not supported by the Go SDK", ErrConfiguration)
+		serve := registeredLocalTargets()
+		if serve == nil {
+			return nil, newError(name, "unsupported", "local files and in-memory bindings need the dev runtime: import _ \"github.com/benouarets-dev/opngw-sdk/dev\"", ErrConfiguration)
+		}
+		url, err := serve(name, c)
+		if err != nil {
+			return nil, newError(name, "unsupported", err.Error(), ErrConfiguration)
+		}
+		c.URL, c.File, c.Memory = url, "", false
 	}
 	b, err := build(c)
 	if err != nil {

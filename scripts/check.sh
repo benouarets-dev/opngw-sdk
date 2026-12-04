@@ -3,7 +3,7 @@
 # release workflow runs it too, there is no other CI.
 #
 # objects/ is an own module (modernc.org/sqlite): Durable Object classes in Go (opngw ADR-0121),
-# kept out of the SDK's main module and its zip.
+# kept out of the SDK's main module and its zip. dev/ likewise: the Go dev runtime.
 #
 # integration/ is an own module (pgx, modernc.org/sqlite): the Strata runtime's tests on a real
 # SQLite always run there. The Go SDK's PostgreSQL integration tests run when
@@ -21,8 +21,8 @@
 #
 # Parity (parity.toml, scripts/parity.py): every feature of one SDK exists in every language.
 # The check fails on a symbol the manifest names but the code lacks, on a feature without an
-# entry for a language, and on a public name in no feature; tracked gaps are listed, and fail
-# only with OPNGW_PARITY_STRICT=1, which the release workflow sets (no release with a gap).
+# entry for a language, and on a public name in no feature; tracked gaps fail too (the release
+# workflow's OPNGW_PARITY_STRICT=1 is the default now); a gap with a reason under [known] passes.
 #
 # Rust (rust/, the crate opngw-sdk): cargo fmt --check, clippy -D warnings and the tests with
 # every feature and without any, rustdoc without warnings, the MSRV (rust-version in Cargo.toml)
@@ -45,7 +45,9 @@ require uv "brew install uv"
 require cargo "brew install rustup && rustup default stable"
 
 step "Parity of the SDKs (parity.toml)"
-uv run --no-project --python '>=3.11' scripts/parity.py ${OPNGW_PARITY_STRICT:+--strict}
+# Strict: a tracked gap fails the gate (a gap with a reason under [known] in parity.toml passes).
+# OPNGW_PARITY_LENIENT=1 lists tracked gaps without failing, for work in progress only.
+uv run --no-project --python '>=3.11' scripts/parity.py ${OPNGW_PARITY_LENIENT:+--lenient} --strict
 
 step "Go: formatting"
 unformatted="$(git ls-files -co --exclude-standard -- '*.go' | xargs gofmt -l)"
@@ -66,6 +68,10 @@ fi
 step "Go: Durable Object classes (objects module)"
 (cd objects && go vet ./... && go test -count=1 -race ./...)
 if [ -x "$staticcheck_bin" ]; then (cd objects && "$staticcheck_bin" ./...); fi
+
+step "Go: dev runtime (dev module)"
+(cd dev && go vet ./... && go test -count=1 -race ./...)
+if [ -x "$staticcheck_bin" ]; then (cd dev && "$staticcheck_bin" ./...); fi
 
 step "Go: vet (tools module)"
 (cd scripts && go vet ./...)

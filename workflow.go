@@ -442,6 +442,12 @@ func RunWorkflow(ctx context.Context, wf Workflow, body []byte) (*WorkflowAnswer
 	return runWorkflow(ctx, wf, body, time.Now)
 }
 
+// RunWorkflowWithClock is RunWorkflow with the time the steps see (sleeps, waits): a test
+// engine's virtual clock.
+func RunWorkflowWithClock(ctx context.Context, wf Workflow, body []byte, now func() time.Time) (*WorkflowAnswer, error) {
+	return runWorkflow(ctx, wf, body, now)
+}
+
 func runWorkflow(ctx context.Context, wf Workflow, body []byte, now func() time.Time) (*WorkflowAnswer, error) {
 	var call workflowCall
 	if err := json.Unmarshal(body, &call); err != nil {

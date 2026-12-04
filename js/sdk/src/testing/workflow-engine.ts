@@ -7,7 +7,22 @@
 import { runWorkflow, type WorkflowAnswer, type WorkflowBackoff } from "../workflows.js"
 
 export type WorkflowInstanceStatus =
-  "queued" | "running" | "sleeping" | "waiting" | "retrying" | "complete" | "errored" | "terminated"
+  | "queued"
+  | "running"
+  | "sleeping"
+  | "waiting"
+  | "retrying"
+  | "paused"
+  | "complete"
+  | "errored"
+  | "terminated"
+
+/** A clock the engine shares with others (the dev runtime's): time in ms since the epoch. */
+export interface WorkflowClock {
+  now(): number
+  /** Moves the clock forward to `ms` (a real clock ignores it). */
+  set(ms: number): void
+}
 
 export interface TestWorkflowStep {
   name: string
@@ -31,6 +46,8 @@ export interface WorkflowTestEngineOptions {
   retries?: number
   /** The virtual clock's start; default now. */
   now?: Date
+  /** A clock shared with others instead of the engine's own virtual clock. */
+  clock?: WorkflowClock
 }
 
 const RETRY_DELAY = 10_000
@@ -76,14 +93,63 @@ export class WorkflowTestInstance {
   /** Every call's answer, in order. */
   readonly answers: WorkflowAnswer[] = []
   readonly events: { type: string; payload: unknown }[] = []
+  private pausedFrom: WorkflowInstanceStatus = "queued"
+  /** A call is running. */
+  busy = false
 
   constructor(
     readonly engine: WorkflowTestEngine,
     readonly params: unknown,
     readonly createdAt: Date,
+    id?: string,
   ) {
-    this.id = crypto.randomUUID()
+    this.id = id ?? crypto.randomUUID()
     this.nextAt = createdAt.getTime()
+  }
+
+  /** Holds the instance after its current call, as `pause()` of a workflow binding. */
+  pause(): void {
+    if (this.ended) throw new Error(`instance ${this.id} has ended`)
+    if (this.status !== "paused") {
+      this.pausedFrom = this.status
+      this.status = "paused"
+    }
+  }
+
+  /** Lets a paused instance go on. */
+  resume(): void {
+    if (this.ended) throw new Error(`instance ${this.id} has ended`)
+    if (this.status === "paused") this.status = this.pausedFrom
+  }
+
+  /** Ends the instance. */
+  terminate(): void {
+    if (this.ended) throw new Error(`instance ${this.id} has ended`)
+    this.status = "terminated"
+    this.nextAt = undefined
+  }
+
+  /** Drops steps and events and queues the instance again with its params. */
+  restart(): void {
+    this.status = "queued"
+    this.output = undefined
+    this.error = undefined
+    this.attempt = 0
+    this.calls = 0
+    this.nextAt = this.engine.now
+    this.waitStep = undefined
+    this.waitEvent = undefined
+    this.steps.clear()
+    this.events.length = 0
+    this.answers.length = 0
+  }
+
+  /** Whether the instance should be called at the engine's time. */
+  get due(): boolean {
+    if (this.busy || this.ended || this.status === "paused" || this.nextAt === undefined) {
+      return false
+    }
+    return this.nextAt <= this.engine.now
   }
 
   /** Sends an event, as `POST …/instances/{id}/events` does. */
@@ -124,6 +190,7 @@ export class WorkflowTestInstance {
 
   /** One call of the engine, and what follows from its answer. */
   async call(): Promise<void> {
+    if (this.busy || this.ended || this.status === "paused") return
     const now = this.engine.now
     if (this.calls >= MAX_INSTANCE_CALLS) {
       this.error = `invocation_limit: the instance was called ${this.calls} times, the most one instance may be called; retry or restart it to go on`
@@ -155,13 +222,30 @@ export class WorkflowTestInstance {
     }
     let answer: WorkflowAnswer | undefined
     let problem = ""
+    this.busy = true
     try {
       const reply = await this.engine.caller(JSON.parse(JSON.stringify(body)) as typeof body)
       if (reply.status === 200) answer = reply.body as WorkflowAnswer
       else problem = `status ${reply.status}: ${JSON.stringify(reply.body)}`
     } catch (error) {
       problem = error instanceof Error ? error.message : String(error)
+    } finally {
+      this.busy = false
     }
+    // Terminated meanwhile; a pause during the call holds what the answer leads to.
+    if ((this.status as WorkflowInstanceStatus) === "terminated") return
+    const paused = (this.status as WorkflowInstanceStatus) === "paused"
+    try {
+      this.settle(answer, problem, now)
+    } finally {
+      if (paused && !this.ended) {
+        this.pausedFrom = this.status
+        this.status = "paused"
+      }
+    }
+  }
+
+  private settle(answer: WorkflowAnswer | undefined, problem: string, now: number): void {
     if (!answer || typeof answer !== "object" || !answer.next) {
       this.attempt++
       this.error = problem || "invalid answer"
@@ -294,6 +378,7 @@ export class WorkflowTestInstance {
     const max = options.maxCalls ?? MAX_INSTANCE_CALLS + 1
     for (let calls = 0; calls < max; calls++) {
       if (this.ended) return this
+      if (this.status === "paused") return this
       if (this.status === "waiting") {
         const due =
           this.events.some((e) => e.type === this.waitEvent) ||
@@ -312,14 +397,15 @@ export class WorkflowTestInstance {
 
 /** A local workflow engine for tests. */
 export class WorkflowTestEngine {
-  /** The virtual clock (ms since the epoch). */
-  now: number
+  private ownNow: number
+  private readonly clock: WorkflowClock | undefined
   readonly name: string
   readonly retries: number
   readonly caller: WorkflowCaller
 
   constructor(options: WorkflowTestEngineOptions) {
-    this.now = (options.now ?? new Date()).getTime()
+    this.ownNow = (options.now ?? new Date()).getTime()
+    this.clock = options.clock
     this.name = options.name ?? "workflow"
     this.retries = options.retries ?? 3
     const workflow = options.workflow
@@ -334,12 +420,23 @@ export class WorkflowTestEngine {
           })
   }
 
-  /** Starts an instance with `params`. */
-  create(params: unknown = null): WorkflowTestInstance {
+  /** The virtual clock (ms since the epoch), or the shared clock's time. */
+  get now(): number {
+    return this.clock ? this.clock.now() : this.ownNow
+  }
+
+  set now(ms: number) {
+    if (this.clock) this.clock.set(ms)
+    else this.ownNow = ms
+  }
+
+  /** Starts an instance with `params`; `id` defaults to a random UUID. */
+  create(params: unknown = null, options: { id?: string } = {}): WorkflowTestInstance {
     return new WorkflowTestInstance(
       this,
       JSON.parse(JSON.stringify(params ?? null)),
       new Date(this.now),
+      options.id,
     )
   }
 }

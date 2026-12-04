@@ -2,7 +2,7 @@
 //! (scripts/bindings-rpc-test-server.sh there) in front of a real storage node and database node.
 //!
 //! Set OPNGW_SDK_TEST_RPC_URL (e.g. http://127.0.0.1:7787); skipped otherwise. The server's
-//! bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db (PostgreSQL),
+//! bindings: files (bucket), archive (a bucket with versioning, ADR-0107), cache (SQLite), gone (SQLite without a database), db (PostgreSQL),
 //! payments (a service binding to an echo server), down (a service binding without a target),
 //! config (a KV namespace), jobs and jobs-dlq (queues), checkout (a workflow binding to a
 //! stand-in of the control plane, whose status answers carry the params and events as output).
@@ -12,7 +12,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use opngw::bucket::{GetOptions, HttpMetadata, ListOptions, ObjectRange, PutOptions, Range};
+use opngw::bucket::{
+    GetOptions, HttpMetadata, ListOptions, ListVersionsOptions, ObjectRange, PutOptions, Range,
+};
 use opngw::kv::{GetOptions as KvGet, ListOptions as KvList, PutOptions as KvPut};
 use opngw::postgres::{ConnInfo, Role, parse_connection_string};
 use opngw::queue::{MessageBody, PullOptions, QueueMessage, Retry};
@@ -119,8 +121,8 @@ async fn discovery_and_calls() {
     assert_eq!(
         env.names(),
         [
-            "cache", "checkout", "config", "db", "down", "files", "gone", "jobs", "jobs-dlq",
-            "payments"
+            "archive", "cache", "checkout", "config", "db", "down", "files", "gone", "jobs",
+            "jobs-dlq", "payments"
         ]
     );
     let missing = format!("/v1/buckets/files/objects/{}-missing", run_id());
@@ -694,6 +696,130 @@ async fn bucket() {
             .kind(),
         ErrorKind::BindingNotFound
     );
+}
+
+/// Versions of a bucket with versioning (opngw ADR-0107): ids on put and head, reads, deletes
+/// and markers by version id, and the listing by key with a cursor.
+#[tokio::test]
+async fn bucket_versions() {
+    let url = contract!();
+    let env = contract_env(&url, &[]).await;
+    let archive = env.bucket("archive").unwrap();
+    let key = format!("{}/versions/doc", run_id());
+    let prefix = format!("{}/versions/", run_id());
+    let v1 = archive
+        .put(&key, "one", PutOptions::default())
+        .await
+        .unwrap();
+    let v2 = archive
+        .put(&key, "two", PutOptions::default())
+        .await
+        .unwrap();
+    let (id1, id2) = (v1.version_id.unwrap(), v2.version_id.unwrap());
+    assert_ne!(id1, id2);
+    let head = archive.head(&key).await.unwrap();
+    assert_eq!(head.version_id.as_deref(), Some(id2.as_str()));
+    let old = archive
+        .get(
+            &key,
+            GetOptions {
+                version_id: Some(id1.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(old.version_id.as_deref(), Some(id1.as_str()));
+    assert_eq!(&old.body.bytes().await.unwrap()[..], b"one");
+    assert_eq!(
+        archive
+            .head_version(&key, "no-such-version")
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::ObjectNotFound
+    );
+    archive
+        .put(&format!("{prefix}other"), "x", PutOptions::default())
+        .await
+        .unwrap();
+    archive.delete([&key]).await.unwrap();
+    assert_eq!(
+        archive.head(&key).await.unwrap_err().kind(),
+        ErrorKind::ObjectNotFound
+    );
+    let page = archive
+        .list_versions(&ListVersionsOptions {
+            prefix: Some(prefix.clone()),
+            limit: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(page.truncated && page.cursor.is_some(), "{page:?}");
+    assert_eq!(page.versions.len(), 3, "{page:?}");
+    assert!(page.versions[0].delete_marker && page.versions[0].latest);
+    assert_eq!(page.versions[1].version_id, id2);
+    assert_eq!(page.versions[2].version_id, id1);
+    let marker = page.versions[0].version_id.clone();
+    assert_eq!(
+        archive
+            .head_version(&key, &marker)
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::ObjectNotFound
+    );
+    let next = archive
+        .list_versions(&ListVersionsOptions {
+            prefix: Some(prefix.clone()),
+            cursor: page.cursor.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!next.truncated, "{next:?}");
+    assert_eq!(next.versions.len(), 1);
+    assert_eq!(next.versions[0].key, format!("{prefix}other"));
+    archive.delete_version(&key, &marker).await.unwrap();
+    let head = archive.head(&key).await.unwrap();
+    assert_eq!(head.version_id.as_deref(), Some(id2.as_str()));
+    archive.delete_version(&key, &id1).await.unwrap();
+    assert_eq!(
+        archive
+            .get(
+                &key,
+                GetOptions {
+                    version_id: Some(id1.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::ObjectNotFound
+    );
+    assert_eq!(
+        archive.delete_version(&key, "").await.unwrap_err().kind(),
+        ErrorKind::Invalid
+    );
+    // An unversioned bucket: no version ids, the listing has "null".
+    let files = env.bucket("files").unwrap();
+    let plain_key = format!("{}/plain", run_id());
+    let plain = files
+        .put(&plain_key, "p", PutOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(plain.version_id, None);
+    let listed = files
+        .list_versions(&ListVersionsOptions {
+            prefix: Some(plain_key),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed.versions.len(), 1, "{listed:?}");
+    assert_eq!(listed.versions[0].version_id, "null");
 }
 
 #[tokio::test]

@@ -23,6 +23,10 @@
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
     },
+    "./dev": {
+      "types": "./dist/dev/index.d.ts",
+      "default": "./dist/dev/index.js"
+    },
     "./objects": {
       "types": "./dist/objects.d.ts",
       "default": "./dist/objects.js"

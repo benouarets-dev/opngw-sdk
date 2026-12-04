@@ -70,9 +70,11 @@ pub struct BindingConfig {
     pub unique_key: Option<String>,
     /// The workflow component a workflow binding starts instances of.
     pub workflow: Option<String>,
-    /// A local SQLite file of the TypeScript SDK; refused here.
+    /// A SQLite binding on a local file (`:memory:` for an in-memory database), for development
+    /// and tests. Served by the dev runtime (feature `dev`); refused without it.
     pub file: Option<String>,
-    /// An in-memory bucket of the TypeScript SDK; refused here.
+    /// An in-memory bucket, KV namespace or queue, for development and tests. Served by the dev
+    /// runtime (feature `dev`); refused without it.
     pub memory: bool,
 }
 
@@ -412,13 +414,46 @@ impl Env {
             .with_binding(Some(name)));
         }
         if config.file.is_some() || config.memory {
-            return Err(Error::configuration(
-                Some(name),
-                "unsupported",
-                "local files and in-memory buckets are not supported by the Rust SDK",
-            ));
+            drop(configs);
+            return self.serve_local(name);
         }
         Ok(config.clone())
+    }
+
+    /// Serves a binding configured with `file` or `memory` on a dev runtime of its own (once per
+    /// environment) and points the binding at it.
+    #[cfg(feature = "dev")]
+    fn serve_local(&self, name: &str) -> Result<BindingConfig> {
+        let mut configs = self
+            .inner
+            .configs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(config) = configs.get_mut(name) else {
+            return Err(Error::new(
+                ErrorKind::BindingNotFound,
+                "binding_not_found",
+                "no binding of that name",
+            )
+            .with_binding(Some(name)));
+        };
+        if config.file.is_some() || config.memory {
+            let url = crate::dev::serve_local(name, config)
+                .map_err(|m| Error::configuration(Some(name), "unsupported", m))?;
+            config.url = Some(url);
+            config.file = None;
+            config.memory = false;
+        }
+        Ok(config.clone())
+    }
+
+    #[cfg(not(feature = "dev"))]
+    fn serve_local(&self, name: &str) -> Result<BindingConfig> {
+        Err(Error::configuration(
+            Some(name),
+            "unsupported",
+            "local files and in-memory bindings need the dev runtime: the crate feature `dev` of opngw-sdk",
+        ))
     }
 
     /// The SQLite binding of that name (like D1).
@@ -497,7 +532,7 @@ mod tests {
                 ("OPNGW_BINDINGS_URL", "http://opngw-bindings/"),
                 (
                     "OPNGW_BINDINGS",
-                    r#"{"cache":{"kind":"sqlite"},"db":{"kind":"postgres","host":"db","port":5432,"database":"shop","user":"shop_app"},"rooms":{"kind":"durable_object","class_name":"Room","component":"chat"},"local":{"kind":"sqlite","file":"x.db"}}"#,
+                    r#"{"cache":{"kind":"sqlite"},"db":{"kind":"postgres","host":"db","port":5432,"database":"shop","user":"shop_app"},"rooms":{"kind":"durable_object","class_name":"Room","component":"chat"},"local":{"kind":"sqlite","file":":memory:"}}"#,
                 ),
             ])
             .binding("extra", BindingConfig::new("kv"))
@@ -524,10 +559,16 @@ mod tests {
             env.durable_object("cache").unwrap_err().kind(),
             ErrorKind::WrongKind
         );
-        assert_eq!(
-            env.sqlite("local").unwrap_err().kind(),
-            ErrorKind::Configuration
-        );
+        // A local target: served by the dev runtime (feature `dev`), refused without it.
+        if cfg!(feature = "dev") {
+            assert!(env.sqlite("local").is_ok());
+            assert!(env.config("local").unwrap().url.is_some());
+        } else {
+            assert_eq!(
+                env.sqlite("local").unwrap_err().kind(),
+                ErrorKind::Configuration
+            );
+        }
         assert_eq!(env.base_url(None, None).unwrap(), "http://opngw-bindings");
         assert_eq!(
             password_variable("my-db.x"),

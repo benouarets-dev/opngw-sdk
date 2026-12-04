@@ -3,7 +3,7 @@ package integration
 // Contract tests against a real bindings proxy: opngw-agent's test-only RPC server
 // (scripts/bindings-rpc-test-server.sh there) in front of a real storage node and database
 // node. Set OPNGW_SDK_TEST_RPC_URL (e.g. http://127.0.0.1:7787); skipped otherwise. The
-// server's bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db
+// server's bindings: files (bucket), archive (a bucket with versioning, ADR-0107), cache (SQLite), gone (SQLite without a database), db
 // (PostgreSQL), payments (a service binding to an echo server), down (a service binding
 // without a target), config (a KV namespace), jobs and jobs-dlq (queues; nothing pushes to
 // consumers there), checkout (a workflow binding to a stand-in of the control plane, whose
@@ -66,7 +66,7 @@ func codeOf(err error) string {
 func TestContractDiscoveryAndCalls(t *testing.T) {
 	env := contractEnv(t, nil)
 	names := env.Names()
-	if !slices.Equal(names, []string{"cache", "checkout", "config", "db", "down", "files", "gone", "jobs", "jobs-dlq", "payments"}) {
+	if !slices.Equal(names, []string{"archive", "cache", "checkout", "config", "db", "down", "files", "gone", "jobs", "jobs-dlq", "payments"}) {
 		t.Fatalf("names = %v", names)
 	}
 	u := rpcURL(t)
@@ -354,6 +354,92 @@ func TestContractBucket(t *testing.T) {
 	}
 	if _, err := missing.List(ctx, nil); !errors.Is(err, opngw.ErrBindingNotFound) {
 		t.Fatalf("list = %v", err)
+	}
+}
+
+// Versions of a bucket with versioning (opngw ADR-0107): ids on put and head, reads, deletes
+// and markers by version id, and the listing by key with a cursor.
+func TestContractBucketVersions(t *testing.T) {
+	ctx := context.Background()
+	env := contractEnv(t, nil)
+	archive, err := env.Bucket("archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := run + "/versions/doc"
+	v1, err := archive.Put(ctx, key, strings.NewReader("one"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := archive.Put(ctx, key, strings.NewReader("two"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v1.VersionID == "" || v2.VersionID == "" || v1.VersionID == v2.VersionID {
+		t.Fatalf("version ids %q %q", v1.VersionID, v2.VersionID)
+	}
+	head, err := archive.Head(ctx, key)
+	if err != nil || head.VersionID != v2.VersionID {
+		t.Fatalf("head %+v %v", head, err)
+	}
+	old, err := archive.Get(ctx, key, &opngw.GetOptions{VersionID: v1.VersionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(old.Body)
+	old.Body.Close()
+	if string(body) != "one" || old.VersionID != v1.VersionID {
+		t.Fatalf("old version %q %q", body, old.VersionID)
+	}
+	if _, err := archive.HeadVersion(ctx, key, "no-such-version"); !errors.Is(err, opngw.ErrObjectNotFound) {
+		t.Fatalf("unknown version: %v", err)
+	}
+	if _, err := archive.Put(ctx, run+"/versions/other", strings.NewReader("x"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Head(ctx, key); !errors.Is(err, opngw.ErrObjectNotFound) {
+		t.Fatalf("after delete: %v", err)
+	}
+	page, err := archive.ListVersions(ctx, &opngw.ListVersionsOptions{Prefix: run + "/versions/", Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.Truncated || page.Cursor == "" || len(page.Versions) != 3 || !page.Versions[0].DeleteMarker ||
+		!page.Versions[0].Latest || page.Versions[1].VersionID != v2.VersionID || page.Versions[2].VersionID != v1.VersionID {
+		t.Fatalf("first page %+v", page)
+	}
+	marker := page.Versions[0].VersionID
+	if _, err := archive.HeadVersion(ctx, key, marker); !errors.Is(err, opngw.ErrObjectNotFound) {
+		t.Fatalf("head of a delete marker: %v", err)
+	}
+	next, err := archive.ListVersions(ctx, &opngw.ListVersionsOptions{Prefix: run + "/versions/", Cursor: page.Cursor})
+	if err != nil || next.Truncated || len(next.Versions) != 1 || next.Versions[0].Key != run+"/versions/other" {
+		t.Fatalf("second page %+v %v", next, err)
+	}
+	if err := archive.DeleteVersion(ctx, key, marker); err != nil {
+		t.Fatal(err)
+	}
+	if head, err := archive.Head(ctx, key); err != nil || head.VersionID != v2.VersionID {
+		t.Fatalf("after removing the marker %+v %v", head, err)
+	}
+	if err := archive.DeleteVersion(ctx, key, v1.VersionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Get(ctx, key, &opngw.GetOptions{VersionID: v1.VersionID}); !errors.Is(err, opngw.ErrObjectNotFound) {
+		t.Fatalf("removed version: %v", err)
+	}
+	// An unversioned bucket: no version ids, the listing has "null".
+	files, _ := env.Bucket("files")
+	plain, err := files.Put(ctx, run+"/plain", strings.NewReader("p"), nil)
+	if err != nil || plain.VersionID != "" {
+		t.Fatalf("unversioned put %+v %v", plain, err)
+	}
+	listed, err := files.ListVersions(ctx, &opngw.ListVersionsOptions{Prefix: run + "/plain"})
+	if err != nil || len(listed.Versions) != 1 || listed.Versions[0].VersionID != "null" {
+		t.Fatalf("unversioned listing %+v %v", listed, err)
 	}
 }
 

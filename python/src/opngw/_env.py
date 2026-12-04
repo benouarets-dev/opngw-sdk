@@ -86,7 +86,8 @@ class BindingConfig:
     unique_key: str | None = None
     #: The workflow component a workflow binding starts instances of.
     workflow: str | None = None
-    # Local targets of the TypeScript SDK (a SQLite file, an in-memory bucket); refused here.
+    # Local targets for development and tests: a SQLite file (":memory:" for an in-memory
+    # database), an in-memory bucket, KV namespace or queue; served by opngw.dev.
     file: str | None = None
     memory: bool = False
 
@@ -264,11 +265,12 @@ class Env:
         if cached is not None:
             return cast(_B, cached)
         if config.file or config.memory:
-            raise ConfigurationError(
-                "local files and in-memory buckets are not supported by the Python SDK",
-                code="unsupported",
-                binding=name,
-            )
+            from .dev import _serve_local  # noqa: PLC0415 (the dev runtime, loaded on demand)
+
+            try:
+                config = _serve_local(name, config)
+            except ValueError as error:
+                raise ConfigurationError(str(error), code="unsupported", binding=name) from None
         built = build(config)
         with self._lock:
             return cast(_B, self._bindings.setdefault(name, built))

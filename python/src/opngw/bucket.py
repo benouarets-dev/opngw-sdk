@@ -116,6 +116,34 @@ class Object:
     custom_metadata: dict[str, str] = field(default_factory=dict)
     #: The part a ranged get returned, ``None`` for the whole object.
     range: ObjectRange | None = None
+    #: The object's version (opngw ADR-0107) from get, head and put once the bucket has had
+    #: versioning; ``None`` otherwise.
+    version_id: str | None = None
+
+
+@dataclass
+class ObjectVersion:
+    """One version of an object in :meth:`Bucket.list_versions`, or a delete marker."""
+
+    key: str
+    version_id: str
+    #: The current version of its key.
+    latest: bool
+    #: A delete of a versioned bucket: no size, no entity tag.
+    delete_marker: bool
+    size: int
+    etag: str | None
+    uploaded: dt.datetime | None
+
+
+@dataclass
+class VersionListing:
+    """One page of :meth:`Bucket.list_versions`: by key, newest first within a key."""
+
+    versions: list[ObjectVersion]
+    truncated: bool
+    #: Continues the listing while ``truncated``.
+    cursor: str | None = None
 
 
 @dataclass
@@ -241,6 +269,7 @@ def object_from_headers(key: str, headers: Headers) -> Object:
         http_metadata=meta,
         custom_metadata=custom,
         range=part,
+        version_id=headers.get("x-opngw-version-id") or None,
     )
 
 
@@ -267,10 +296,15 @@ class Bucket:
         headers: dict[str, str] | None = None,
         body: PutBody = None,
         length: int | None = None,
+        version_id: str | None = None,
     ) -> Response:
         self._check_key(key)
         base = self._env.base_url(self.name, self._config.url)
         url = f"{base}/v1/buckets/{quote(self.name, safe='')}/objects/{encode_key(key)}"
+        if version_id is not None:
+            if not version_id:
+                raise invalid(self.name, "a version id is not empty")
+            url += "?" + urlencode({"version_id": version_id})
         call = Call(
             method,
             url,
@@ -295,8 +329,11 @@ class Bucket:
         if_none_match: str | None = None,
         uploaded_before: dt.datetime | None = None,
         uploaded_after: dt.datetime | None = None,
+        version_id: str | None = None,
     ) -> ObjectBody:
         """The object with a streamed body; close it when done (or use ``with``).
+
+        ``version_id`` reads that version instead of the current one (opngw ADR-0107).
 
         Raises :class:`ObjectNotFoundError` for a missing object,
         :class:`RangeNotSatisfiableError` (with the object's ``size``) for a range outside it,
@@ -311,13 +348,17 @@ class Bucket:
             except ValueError as error:
                 raise invalid(self.name, str(error)) from None
         _conditions(headers, if_match, if_none_match, uploaded_before, uploaded_after)
-        response = self._object("GET", key, headers)
+        response = self._object("GET", key, headers, version_id=version_id)
         obj = object_from_headers(key, response.headers)
         return ObjectBody(**vars(obj), body=response.body)
 
-    def head(self, key: str) -> Object:
-        """The object's metadata; :class:`ObjectNotFoundError` for a missing object."""
-        response = self._object("HEAD", key)
+    def head(self, key: str, *, version_id: str | None = None) -> Object:
+        """The object's metadata; :class:`ObjectNotFoundError` for a missing object.
+
+        ``version_id`` names a version (opngw ADR-0107); a missing one, or a delete marker, is
+        :class:`ObjectNotFoundError` too.
+        """
+        response = self._object("HEAD", key, version_id=version_id)
         response.body.close()
         return object_from_headers(key, response.headers)
 
@@ -382,6 +423,7 @@ class Bucket:
             uploaded=dt.datetime.now(dt.timezone.utc),
             http_metadata=meta,
             custom_metadata=custom,
+            version_id=stored.get("version_id") or response.headers.get("x-opngw-version-id"),
         )
 
     def delete(self, *keys: str) -> None:
@@ -390,6 +432,59 @@ class Bucket:
             self._check_key(key)
         for key in keys:
             self._object("DELETE", key).body.read()
+
+    def delete_version(self, key: str, version_id: str) -> None:
+        """Removes one version of an object for good (opngw ADR-0107); the newest remaining
+        version becomes current. A missing version is not an error."""
+        self._object("DELETE", key, version_id=version_id).body.read()
+
+    def list_versions(
+        self,
+        *,
+        prefix: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> VersionListing:
+        """One page of every version and delete marker (opngw ADR-0107). ``limit`` (1–1000,
+        default 1000) counts keys: a page ends after a key's last version. A bucket without
+        versioning lists its objects with the version ``"null"``."""
+        if limit is not None and not 1 <= limit <= 1000:
+            raise invalid(self.name, "limit must be between 1 and 1000")
+        query = {
+            k: v
+            for k, v in (
+                ("prefix", prefix),
+                ("cursor", cursor),
+                ("limit", str(limit) if limit is not None else None),
+            )
+            if v
+        }
+        base = self._env.base_url(self.name, self._config.url)
+        url = f"{base}/v1/buckets/{quote(self.name, safe='')}/versions"
+        if query:
+            url += "?" + urlencode(query)
+        call = Call("GET", url, self.name)
+        response = self._env.http.send(call)
+        if response.status != 200:
+            raise response_error(response, call)
+        page = decode_json(response, self.name)
+        versions = [
+            ObjectVersion(
+                key=str(v.get("key", "")),
+                version_id=str(v.get("version_id", "")),
+                latest=bool(v.get("latest")),
+                delete_marker=bool(v.get("delete_marker")),
+                size=int(v.get("size") or 0),
+                etag=str(v["etag"]).strip('"') if v.get("etag") is not None else None,
+                uploaded=_parse_iso(v.get("uploaded")),
+            )
+            for v in page.get("versions") or []
+        ]
+        return VersionListing(
+            versions=versions,
+            truncated=bool(page.get("truncated")),
+            cursor=page.get("cursor") or None,
+        )
 
     def list(
         self,

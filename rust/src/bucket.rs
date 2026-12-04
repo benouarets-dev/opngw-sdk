@@ -139,6 +139,9 @@ pub struct Object {
     pub custom_metadata: BTreeMap<String, String>,
     /// The part a ranged get returned; `None` for the whole object.
     pub range: Option<ObjectRange>,
+    /// The object's version (opngw ADR-0107), from get, head and put once the bucket has had
+    /// versioning; `None` otherwise (and in lists).
+    pub version_id: Option<String>,
 }
 
 /// An object with its streamed body (R2's `R2ObjectBody`).
@@ -162,6 +165,8 @@ impl std::ops::Deref for ObjectBody {
 pub struct GetOptions {
     /// Part of the object.
     pub range: Option<Range>,
+    /// Reads that version of the object instead of the current one (opngw ADR-0107).
+    pub version_id: Option<String>,
     /// Only if the entity tag matches (`*`: any) — else [`ErrorKind::PreconditionFailed`](crate::ErrorKind::PreconditionFailed).
     pub if_match: Option<String>,
     /// Only if the entity tag differs — else [`ErrorKind::NotModified`](crate::ErrorKind::NotModified).
@@ -215,6 +220,49 @@ pub struct Listing {
     /// Continues the listing while `truncated`.
     pub cursor: Option<String>,
 }
+
+/// Filters of [`Bucket::list_versions`].
+#[derive(Debug, Clone, Default)]
+pub struct ListVersionsOptions {
+    /// Only keys with this prefix.
+    pub prefix: Option<String>,
+    /// Continues a listing.
+    pub cursor: Option<String>,
+    /// 1–1000 keys per page (default 1000): a page ends after a key's last version.
+    pub limit: Option<u32>,
+}
+
+/// One version of an object in a listing, or a delete marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectVersion {
+    /// The key.
+    pub key: String,
+    /// The version; `"null"` in a bucket that never had versioning.
+    pub version_id: String,
+    /// Marks the current version of its key.
+    pub latest: bool,
+    /// Marks a delete of a versioned bucket (no size, no entity tag).
+    pub delete_marker: bool,
+    /// The size (0 for a delete marker).
+    pub size: u64,
+    /// The entity tag without quotes (empty for a delete marker).
+    pub etag: String,
+    /// When it was stored.
+    pub uploaded: Option<SystemTime>,
+}
+
+/// One page of [`Bucket::list_versions`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionListing {
+    /// The versions by key, newest first within a key.
+    pub versions: Vec<ObjectVersion>,
+    /// Whether more pages follow.
+    pub truncated: bool,
+    /// Continues the listing while `truncated`.
+    pub cursor: Option<String>,
+}
+
+const VERSION_HEADER: &str = "x-opngw-version-id";
 
 /// A bucket binding, like R2. Cheap to clone.
 #[derive(Clone)]
@@ -291,6 +339,7 @@ pub(crate) fn object_from_headers(key: &str, headers: &HeaderMap) -> Object {
         },
         custom_metadata,
         range,
+        version_id: text(VERSION_HEADER).filter(|v| !v.is_empty()),
     }
 }
 
@@ -320,6 +369,11 @@ impl Bucket {
     }
 
     fn object_url(&self, key: &str) -> Result<String> {
+        self.version_url(key, None)
+    }
+
+    /// The URL of one version of an object (`None`: the current one).
+    fn version_url(&self, key: &str, version: Option<&str>) -> Result<String> {
         if key.is_empty() || key.len() > MAX_KEY {
             return Err(Error::invalid(
                 self.b(),
@@ -327,10 +381,11 @@ impl Bucket {
             ));
         }
         Ok(format!(
-            "{}/v1/buckets/{}/objects/{}",
+            "{}/v1/buckets/{}/objects/{}{}",
             self.env.base_url(self.b(), Some(&self.config))?,
             util::percent_encode(&self.name, &[]),
-            util::percent_encode(key, b"/")
+            util::percent_encode(key, b"/"),
+            util::query(&[("version_id", version.map(str::to_string))])
         ))
     }
 
@@ -365,8 +420,12 @@ impl Bucket {
     /// when `if_none_match` or `uploaded_after` does not (an entity tag condition wins over the
     /// date of its side, RFC 9110) — like Go and Python; R2 and TypeScript return the metadata
     /// without a body instead.
+    ///
+    /// With `version_id`, it reads that version (opngw ADR-0107); a missing version, or one that
+    /// is a delete marker, is `ObjectNotFound`.
     pub async fn get(&self, key: &str, options: GetOptions) -> Result<ObjectBody> {
-        let mut call = Call::new(Method::GET, self.object_url(key)?, self.b());
+        let version = options.version_id.as_deref().filter(|v| !v.is_empty());
+        let mut call = Call::new(Method::GET, self.version_url(key, version)?, self.b());
         call.object = true;
         if let Some(r) = &options.range {
             call = call.header(
@@ -392,7 +451,18 @@ impl Bucket {
     /// The object's metadata; [`ErrorKind::ObjectNotFound`](crate::ErrorKind::ObjectNotFound)
     /// for a missing object.
     pub async fn head(&self, key: &str) -> Result<Object> {
-        let mut call = Call::new(Method::HEAD, self.object_url(key)?, self.b());
+        self.head_at(key, None).await
+    }
+
+    /// The metadata of one version of the object (opngw ADR-0107). A missing version, or one
+    /// that is a delete marker, is [`ErrorKind::ObjectNotFound`](crate::ErrorKind::ObjectNotFound).
+    pub async fn head_version(&self, key: &str, version_id: &str) -> Result<Object> {
+        self.head_at(key, Some(version_id).filter(|v| !v.is_empty()))
+            .await
+    }
+
+    async fn head_at(&self, key: &str, version: Option<&str>) -> Result<Object> {
+        let mut call = Call::new(Method::HEAD, self.version_url(key, version)?, self.b());
         call.object = true;
         let response = send_ok(self.env.transport(), call).await?;
         Ok(object_from_headers(key, response.headers()))
@@ -469,7 +539,14 @@ impl Bucket {
             || options.uploaded_after.is_some();
         call.body = body.into();
         let response = send_ok(self.env.transport(), call).await?;
+        let header_version = header_str(response.headers(), VERSION_HEADER)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
         let stored: Json = decode_json(response, self.b()).await?;
+        let version_id = match stored.get("version_id") {
+            Some(Json::String(v)) => Some(v.clone()).filter(|v| !v.is_empty()),
+            _ => header_version,
+        };
         let etag = stored
             .get("etag")
             .and_then(Json::as_str)
@@ -494,6 +571,7 @@ impl Bucket {
             http_metadata: options.http_metadata,
             custom_metadata: custom,
             range: None,
+            version_id,
         })
     }
 
@@ -516,6 +594,95 @@ impl Bucket {
             read_body(response, self.b()).await?;
         }
         Ok(())
+    }
+
+    /// Removes one version of an object for good (opngw ADR-0107); the newest remaining version
+    /// becomes current. A missing version is not an error; removing a delete marker brings the
+    /// object back.
+    pub async fn delete_version(&self, key: &str, version_id: &str) -> Result<()> {
+        if version_id.is_empty() {
+            return Err(Error::invalid(
+                self.b(),
+                "a version id is needed; delete removes the current object",
+            ));
+        }
+        let url = self.version_url(key, Some(version_id))?;
+        let response = send_ok(
+            self.env.transport(),
+            Call::new(Method::DELETE, url, self.b()),
+        )
+        .await?;
+        read_body(response, self.b()).await?;
+        Ok(())
+    }
+
+    /// One page of every version and delete marker of the bucket's objects (opngw ADR-0107);
+    /// continue with `cursor` while `truncated`. A bucket without versioning lists its objects
+    /// with the version `"null"`.
+    pub async fn list_versions(&self, options: &ListVersionsOptions) -> Result<VersionListing> {
+        if let Some(l) = options.limit {
+            if !(1..=1000).contains(&l) {
+                return Err(Error::invalid(self.b(), "limit must be between 1 and 1000"));
+            }
+        }
+        let url = format!(
+            "{}/v1/buckets/{}/versions{}",
+            self.env.base_url(self.b(), Some(&self.config))?,
+            util::percent_encode(&self.name, &[]),
+            util::query(&[
+                ("prefix", options.prefix.clone()),
+                ("cursor", options.cursor.clone()),
+                ("limit", options.limit.map(|l| l.to_string())),
+            ])
+        );
+        let response = send_ok(self.env.transport(), Call::new(Method::GET, url, self.b())).await?;
+        let page: Json = decode_json(response, self.b()).await?;
+        let text = |v: &Json, name: &str| {
+            v.get(name)
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let versions = page
+            .get("versions")
+            .and_then(Json::as_array)
+            .map(|versions| {
+                versions
+                    .iter()
+                    .map(|v| ObjectVersion {
+                        key: text(v, "key"),
+                        version_id: text(v, "version_id"),
+                        latest: v.get("latest").and_then(Json::as_bool).unwrap_or(false),
+                        delete_marker: v
+                            .get("delete_marker")
+                            .and_then(Json::as_bool)
+                            .unwrap_or(false),
+                        size: match v.get("size") {
+                            Some(Json::Number(n)) => n.as_u64().unwrap_or(0),
+                            Some(Json::String(s)) => s.parse().unwrap_or(0),
+                            _ => 0,
+                        },
+                        etag: text(v, "etag").trim_matches('"').to_string(),
+                        uploaded: v
+                            .get("uploaded")
+                            .and_then(Json::as_str)
+                            .and_then(util::parse_iso),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(VersionListing {
+            versions,
+            truncated: page
+                .get("truncated")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
+            cursor: page
+                .get("cursor")
+                .and_then(Json::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string),
+        })
     }
 
     /// One page of objects; continue with `cursor`.
@@ -566,6 +733,7 @@ impl Bucket {
                             http_metadata: HttpMetadata::default(),
                             custom_metadata: BTreeMap::new(),
                             range: None,
+                            version_id: None,
                         }
                     })
                     .collect()

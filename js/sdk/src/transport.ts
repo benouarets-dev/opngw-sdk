@@ -82,6 +82,8 @@ export interface WireObject {
   httpMetadata: HttpMetadata
   customMetadata: Record<string, string>
   range: { offset: number; length: number } | undefined
+  /** The version id (`x-opngw-version-id`) once the bucket has had versioning (ADR-0107). */
+  version?: string
 }
 
 /**
@@ -108,6 +110,8 @@ export interface WireGetOptions extends WireConditions {
   head?: boolean
   /** A `Range` header value (`bytes=…`). */
   range?: string
+  /** That version of the object (`?version_id=`, ADR-0107). */
+  versionId?: string
 }
 
 export interface WireListing {
@@ -115,6 +119,32 @@ export interface WireListing {
   prefixes: string[]
   truncated: boolean
   cursor: string | undefined
+}
+
+/** One entry of `GET /v1/buckets/{name}/versions` (ADR-0107). */
+export interface WireVersion {
+  key: string
+  versionId: string
+  latest: boolean
+  deleteMarker: boolean
+  size: number
+  etag: string | undefined
+  uploaded: Date
+}
+
+export interface WireVersionListing {
+  versions: WireVersion[]
+  truncated: boolean
+  cursor: string | undefined
+}
+
+/** What a stored object's `PUT` answers. */
+export interface WireStored {
+  key: string
+  size: number
+  etag: string
+  /** `null`/absent when the bucket never had versioning. */
+  version?: string
 }
 
 export type PostgresRole = "app" | "owner"
@@ -130,6 +160,8 @@ export interface WirePostgres {
 
 /** Custom object metadata travels as `x-opngw-meta-<name>` headers (RPC v1). */
 export const META_PREFIX = "x-opngw-meta-"
+/** The version id of an object's answer (ADR-0107). */
+export const VERSION_HEADER = "x-opngw-version-id"
 
 /** KV metadata (percent-encoded JSON) and expiration (seconds) travel in headers (ADR-0090). */
 export const KV_METADATA_HEADER = "x-opngw-kv-metadata"
@@ -328,8 +360,9 @@ export class BindingsRpc {
 
   // --- Buckets ------------------------------------------------------------------------------
 
-  private objectUrl(name: string, key: string): string {
-    return `${this.baseUrl}/v1/buckets/${encodeURIComponent(name)}/objects/${encodeKey(key)}`
+  private objectUrl(name: string, key: string, versionId?: string): string {
+    const version = versionId === undefined ? "" : `?version_id=${encodeURIComponent(versionId)}`
+    return `${this.baseUrl}/v1/buckets/${encodeURIComponent(name)}/objects/${encodeKey(key)}${version}`
   }
 
   /**
@@ -350,7 +383,7 @@ export class BindingsRpc {
       if (value) headers[header] = value
     }
     const res = await this.call(
-      this.objectUrl(name, key),
+      this.objectUrl(name, key, options.versionId),
       { method: options.head ? "HEAD" : "GET", headers },
       ctx,
     )
@@ -372,7 +405,7 @@ export class BindingsRpc {
       customMetadata?: Record<string, string>
       conditions?: WireConditions
     },
-  ): Promise<{ key: string; size: number; etag: string }> {
+  ): Promise<WireStored> {
     const ctx = `bucket ${name}`
     const headers: Record<string, string> = {}
     for (const [field, header] of CONDITION_HEADERS) {
@@ -390,16 +423,72 @@ export class BindingsRpc {
     if (body instanceof ReadableStream) init.duplex = "half"
     // A 404 here is the binding: only GET and HEAD look for an existing object.
     const res = await this.expectOk(await this.call(this.objectUrl(name, key), init, ctx), ctx)
-    const stored = (await res.json()) as { key?: string; size: number; etag: string }
-    return { key: stored.key || key, size: stored.size, etag: stored.etag.replace(/"/g, "") }
+    const stored = (await res.json()) as {
+      key?: string
+      size: number
+      etag: string
+      version_id?: string | null
+    }
+    const out: WireStored = {
+      key: stored.key || key,
+      size: stored.size,
+      etag: stored.etag.replace(/"/g, ""),
+    }
+    const version = stored.version_id ?? res.headers.get(VERSION_HEADER)
+    if (version) out.version = version
+    return out
   }
 
-  /** `DELETE` of an object (`204`, also for a missing object). */
-  async bucketDelete(name: string, key: string): Promise<void> {
+  /**
+   * `DELETE` of an object (`204`, also for a missing object); with `versionId` that version is
+   * removed for good (ADR-0107).
+   */
+  async bucketDelete(name: string, key: string, versionId?: string): Promise<void> {
     const ctx = `bucket ${name}`
-    const res = await this.call(this.objectUrl(name, key), { method: "DELETE" }, ctx)
+    const res = await this.call(this.objectUrl(name, key, versionId), { method: "DELETE" }, ctx)
     await this.expectOk(res, ctx)
     await res.body?.cancel()
+  }
+
+  /** `GET /v1/buckets/{name}/versions?prefix=&cursor=&limit=` (ADR-0107; limit counts keys). */
+  async bucketVersions(
+    name: string,
+    options: { prefix?: string; cursor?: string; limit?: number },
+  ): Promise<WireVersionListing> {
+    const ctx = `bucket ${name}`
+    const query = new URLSearchParams()
+    if (options.prefix !== undefined) query.set("prefix", options.prefix)
+    if (options.cursor !== undefined) query.set("cursor", options.cursor)
+    if (options.limit !== undefined) query.set("limit", String(options.limit))
+    const qs = query.size ? `?${query.toString()}` : ""
+    const url = `${this.baseUrl}/v1/buckets/${encodeURIComponent(name)}/versions${qs}`
+    const res = await this.expectOk(await this.call(url, {}, ctx), ctx)
+    const body = (await res.json()) as {
+      versions: {
+        key: string
+        version_id: string
+        latest: boolean
+        delete_marker: boolean
+        size: number
+        etag: string | null
+        uploaded: string
+      }[]
+      truncated: boolean
+      cursor?: string | null
+    }
+    return {
+      versions: body.versions.map((v) => ({
+        key: v.key,
+        versionId: v.version_id,
+        latest: v.latest,
+        deleteMarker: v.delete_marker,
+        size: v.size,
+        etag: v.etag === null ? undefined : v.etag.replace(/"/g, ""),
+        uploaded: new Date(v.uploaded),
+      })),
+      truncated: body.truncated,
+      cursor: body.cursor ?? undefined,
+    }
   }
 
   /** `GET /v1/buckets/{name}/objects?prefix=&delimiter=&cursor=&limit=`. */
@@ -817,7 +906,7 @@ function objectFromHeaders(key: string, headers: Headers): WireObject {
     range = { offset: Number(m[1]), length: Number(m[2]) - Number(m[1]) + 1 }
     if (m[3] !== "*") size = Number(m[3])
   }
-  return {
+  const object: WireObject = {
     key,
     size,
     etag: (headers.get("etag") ?? "").replace(/^W\//, "").replace(/"/g, ""),
@@ -826,4 +915,7 @@ function objectFromHeaders(key: string, headers: Headers): WireObject {
     customMetadata,
     range,
   }
+  const version = headers.get(VERSION_HEADER)
+  if (version) object.version = version
+  return object
 }

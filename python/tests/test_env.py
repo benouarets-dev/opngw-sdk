@@ -36,7 +36,7 @@ def test_accessors_check_name_and_kind() -> None:
                 {
                     "cache": {"kind": "sqlite"},
                     "rooms": {"kind": "durable_object", "component": "chat"},
-                    "local": {"kind": "sqlite", "file": "x.db"},
+                    "local": {"kind": "sqlite", "file": ":memory:"},
                 }
             ),
         },
@@ -51,8 +51,11 @@ def test_accessors_check_name_and_kind() -> None:
     assert "cache, files, local, rooms" in str(missing.value)
     with pytest.raises(opngw.WrongKindError):
         env.bucket("cache")
+    # A local file (here an in-memory database) is served by the dev runtime.
+    assert env.sqlite("local").prepare("SELECT 1 AS one").first("one") == 1
+    no_local = opngw.Env(environ={}, bindings={"x": {"kind": "postgres", "memory": True}})
     with pytest.raises(opngw.ConfigurationError):
-        env.sqlite("local")
+        no_local.postgres("x")
     with pytest.raises(opngw.ConfigurationError) as no_key:
         env.durable_object("rooms")  # no unique_key: a runner before agent 0.1.6
     assert no_key.value.code == "not_configured"

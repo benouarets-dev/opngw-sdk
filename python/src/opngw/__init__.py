@@ -52,9 +52,28 @@ from ._errors import (
 from ._http import Body, Headers
 from ._rpcvalue import UNDEFINED, Undefined, decode_value, encode_value
 from ._websocket import forward_websocket
-from .bucket import Bucket, HTTPMetadata, Listing, Object, ObjectBody, ObjectRange, Range
+from .bucket import (
+    Bucket,
+    HTTPMetadata,
+    Listing,
+    Object,
+    ObjectBody,
+    ObjectRange,
+    ObjectVersion,
+    Range,
+    VersionListing,
+)
 from .durable_object import DurableObjectId, DurableObjectNamespace, DurableObjectStub
 from .email import EmailAttachment, EmailAuth, EmailMessage
+from .identity import (
+    IDENTITY_HEADER,
+    IDENTITY_LEEWAY,
+    Identity,
+    IdentityError,
+    IdentityKeys,
+    RemoteIdentityKeys,
+    verify_identity,
+)
 from .invocations import (
     EMAIL_PATH,
     OBJECTS_PATH,
@@ -98,6 +117,8 @@ from . import objects  # needs __version__
 
 __all__ = [
     "EMAIL_PATH",
+    "IDENTITY_HEADER",
+    "IDENTITY_LEEWAY",
     "KINDS",
     "KV",
     "OBJECTS_PATH",
@@ -125,6 +146,9 @@ __all__ = [
     "FullError",
     "HTTPMetadata",
     "Headers",
+    "Identity",
+    "IdentityError",
+    "IdentityKeys",
     "InstanceError",
     "InstanceExistsError",
     "InstanceFinishedError",
@@ -151,6 +175,7 @@ __all__ = [
     "ObjectError",
     "ObjectNotFoundError",
     "ObjectRange",
+    "ObjectVersion",
     "OpngwError",
     "Postgres",
     "PreconditionFailedError",
@@ -158,6 +183,7 @@ __all__ = [
     "QueueMessage",
     "Range",
     "RangeNotSatisfiableError",
+    "RemoteIdentityKeys",
     "Result",
     "Retry",
     "Role",
@@ -178,6 +204,7 @@ __all__ = [
     "Undefined",
     "UnknownCallError",
     "UnsupportedError",
+    "VersionListing",
     "WorkflowBinding",
     "WorkflowEntrypoint",
     "WorkflowEvent",
@@ -200,5 +227,6 @@ __all__ = [
     "run_workflow_async",
     "to_int",
     "valid_instance_id",
+    "verify_identity",
     "workflows",
 ]

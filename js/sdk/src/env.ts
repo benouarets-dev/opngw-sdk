@@ -307,8 +307,9 @@ class EnvState {
         return new BucketBinding(name, {
           get: (k, o) => rpcFor().get(k, o),
           put: (k, b, o) => rpcFor().put(k, b, o),
-          delete: (k) => rpcFor().delete(k),
+          delete: (k, v) => rpcFor().delete(k, v),
           list: (o) => rpcFor().list(o),
+          listVersions: (o) => rpcFor().listVersions(o),
         })
       }
       case "kv": {

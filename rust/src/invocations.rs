@@ -471,6 +471,22 @@ impl Invocations {
     }
 }
 
+#[cfg(feature = "dev")]
+impl Invocations {
+    /// The workflow that answers calls of the workflow of that name (the dev runtime runs it on
+    /// its own clock).
+    pub(crate) fn workflow_for(&self, name: &str) -> Option<Workflow> {
+        self.workflow
+            .clone()
+            .or_else(|| self.workflows.get(name).cloned())
+    }
+
+    /// The token set with [`token`](Invocations::token).
+    pub(crate) fn token_value(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+}
+
 /// Runs a handler in a task of its own, so a panic is an error and not the server's.
 async fn run_isolated(fut: BoxFuture<Result<(), BoxError>>) -> Result<(), String> {
     match tokio::spawn(fut).await {

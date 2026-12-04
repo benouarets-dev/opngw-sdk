@@ -26,7 +26,16 @@ from typing import Any, ParamSpec, TypeVar
 from . import _env
 from ._errors import KeyNotFoundError, invalid
 from ._http import Body, Headers
-from .bucket import Bucket, HTTPMetadata, Listing, Object, ObjectBody, PutBody, Range
+from .bucket import (
+    Bucket,
+    HTTPMetadata,
+    Listing,
+    Object,
+    ObjectBody,
+    PutBody,
+    Range,
+    VersionListing,
+)
 from .durable_object import DurableObjectId, DurableObjectNamespace, DurableObjectStub
 from .kv import KV, KVList, KVValue, Seconds
 from .postgres import ConnInfo, Postgres, Role
@@ -216,6 +225,7 @@ class AsyncBucket:
         if_none_match: str | None = None,
         uploaded_before: dt.datetime | None = None,
         uploaded_after: dt.datetime | None = None,
+        version_id: str | None = None,
     ) -> AsyncObjectBody:
         obj = await _thread(
             functools.partial(
@@ -226,12 +236,13 @@ class AsyncBucket:
                 if_none_match=if_none_match,
                 uploaded_before=uploaded_before,
                 uploaded_after=uploaded_after,
+                version_id=version_id,
             )
         )
         return AsyncObjectBody(obj)
 
-    async def head(self, key: str) -> Object:
-        return await _thread(self.sync.head, key)
+    async def head(self, key: str, *, version_id: str | None = None) -> Object:
+        return await _thread(functools.partial(self.sync.head, key, version_id=version_id))
 
     async def put(
         self,
@@ -263,6 +274,20 @@ class AsyncBucket:
 
     async def delete(self, *keys: str) -> None:
         await _thread(self.sync.delete, *keys)
+
+    async def delete_version(self, key: str, version_id: str) -> None:
+        await _thread(self.sync.delete_version, key, version_id)
+
+    async def list_versions(
+        self,
+        *,
+        prefix: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> VersionListing:
+        return await _thread(
+            functools.partial(self.sync.list_versions, prefix=prefix, cursor=cursor, limit=limit)
+        )
 
     async def list(
         self,

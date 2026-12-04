@@ -16,8 +16,21 @@ services of their environment. **Strata**, the opngw ORM, has its own repository
 The runner injects `OPNGW_BINDINGS_URL` and `OPNGW_BINDINGS` into every component; the SDKs speak
 the bindings RPC (version 1) of opngw's ADR-0083 ([as the SDKs read it](docs/contract.md)) to
 the shared bindings proxy of the host. Outside opngw the same binding names point at local
-resources (a PostgreSQL URL, a database node's query API; in TypeScript also a SQLite file and an
-in-memory bucket).
+resources (a PostgreSQL URL, a database node's query API, a SQLite file, an in-memory bucket, KV
+namespace or queue).
+
+Every SDK also has:
+
+- **A dev runtime** for development and tests: SQLite bindings on files or in memory (D1's
+  semantics), buckets with conditions, ranges, metadata and versions, KV with expiration, queues
+  with consumers, retries and a dead-letter queue, a workflow engine, cron, service and
+  PostgreSQL bindings, behind a bindings RPC server that other SDKs and containers use too
+  (`@opngw/sdk/dev`, the Go module `github.com/benouarets-dev/opngw-sdk/dev`, `opngw.dev`,
+  Rust feature `dev`).
+- **Bucket versions** (opngw ADR-0107): get, head and delete by version id, the version listing.
+- **The identity verifier** for `X-Opngw-Identity` (opngw ADR-0011): `verifyIdentity`,
+  `opngw.VerifyIdentity`, `opngw.verify_identity`, `opngw::identity::verify_identity` (feature
+  `identity`), tested with `testdata/identity.json` (vectors in the gateway's format).
 
 ## TypeScript
 
@@ -283,13 +296,15 @@ js/            pnpm workspace: sdk (@opngw/sdk)
 python/        the Python package opngw-sdk (uv project: src/opngw, tests, examples)
 rust/          the Rust crate opngw-sdk (library opngw: src, tests, examples)
 objects/       Go Durable Object classes (own module, modernc SQLite; opngw ADR-0121)
+dev/           Go dev runtime (own module, modernc SQLite)
+testdata/      vectors shared by every SDK's tests (identity headers)
 integration/   Go integration tests against real services (own module, pgx, modernc SQLite)
 scripts/       check.sh (the gate before every commit), publish.sh (release fallback),
                modzip (own Go module: builds the Go module zip like the Go proxy)
 ```
 
 The Go module is the repository root. Its zip (what `go get` downloads) holds only Go sources,
-`go.mod`, `README.md` and `LICENSE`: `js/`, `python/`, `rust/`, `docs/`, `integration/` and `scripts/`
+`go.mod`, `README.md`, `LICENSE` and `testdata/`: `js/`, `python/`, `rust/`, `docs/`, `objects/`, `dev/`, `integration/` and `scripts/`
 carry a `go.mod` of their own, which leaves them out of the module; dotfiles are `export-ignore`
 in `.gitattributes`. `scripts/check.sh` builds the zip like the Go proxy, fails on anything else
 and checks that those directories keep their stub `go.mod`.
@@ -299,10 +314,9 @@ and checks that those directories keep their stub `go.mod`.
 Every feature of one SDK exists in every language, in the same piece of work. `parity.toml`
 lists each feature with the symbols that implement it per language (TypeScript, Go, Python,
 Rust); `scripts/parity.py` (part of the gate) checks that they exist and that every public name
-of each SDK belongs to a feature. Known gaps are marked there: the local-development and test helpers
-only TypeScript has so far (in-memory bucket, KV and queue, a local SQLite file, the mock
-bindings proxy, the workflow test engine). The gate lists them; the release runs the check
-strictly and refuses to publish while a tracked gap is open.
+of each SDK belongs to a feature. The gate is strict: a tracked gap fails it (only a gap with a
+reason under `[known]` passes; `OPNGW_PARITY_LENIENT=1` lists gaps without failing, for work in
+progress).
 
 ## Development
 

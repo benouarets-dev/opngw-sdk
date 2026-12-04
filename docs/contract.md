@@ -37,8 +37,12 @@ are not part of it.
   JSON numbers. Go sends floats with a fraction (`3.0`), so SQLite stores a REAL.
 - Results: integers outside ±(2^53 − 1), in rows and `last_row_id`, are **decimal strings**. Go
   keeps them as strings in `Row.Values` and reads them exactly in `Row.Scan` into integers;
-  TypeScript returns the strings (`meta.last_row_id` is `number | string`). The local
-  `node:sqlite` executor and the mock proxy (`@opngw/sdk/testing`) answer the same way.
+  TypeScript returns the strings. The local `node:sqlite` executor, the mock proxy
+  (`@opngw/sdk/testing`) and every dev runtime answer the same way.
+- `last_row_id`, exact in every SDK: TypeScript `number | string` (a number within ±(2^53 − 1),
+  the decimal string beyond: the wire's form, JSON-safe, the same as row values; Strata's
+  `RowId` and `lastInsertId` use it too, so `SqliteBinding` fits Strata's `SqliteBindingLike`
+  without a cast), Go `int64`, Python `int`, Rust `i64`.
 - `exec()` / `Exec` split SQL text at top-level semicolons and send one batch.
 
 ## Buckets
@@ -70,6 +74,20 @@ are not part of it.
   with `content-length` in one request, without it (chunked) the proxy stores a long body in
   parts of 8 MiB.
 - `DELETE` → `204`, also for a missing object.
+- Versions (opngw ADR-0107, a bucket with versioning): `GET|HEAD|DELETE …/objects/{key}?version_id=`
+  read or remove that version (removing one for good; the newest remaining one becomes current);
+  answers carry `x-opngw-version-id` once the bucket has had versioning, a plain `DELETE` of a
+  versioned bucket adds a delete marker (`x-opngw-delete-marker: true` and its id), and a delete
+  marker read by its id is `404 object_not_found` with `x-opngw-delete-marker: true`; `PUT`
+  answers `"version_id"` (`null` without versioning). `GET /v1/buckets/{name}/versions?prefix=&
+  cursor=&limit=` (limit 1–1000 counts keys; a page ends at a key) → `{"versions": [{"key",
+  "version_id", "latest", "delete_marker", "size", "etag" | null, "uploaded"}], "truncated",
+  "cursor"}`, keys ascending and newest first within a key; an unversioned bucket lists
+  `"null"`. SDKs: TypeScript `get/head(key, { versionId })`, `object.version`,
+  `deleteVersion`, `listVersions`; Go `GetOptions.VersionID`, `HeadVersion`, `DeleteVersion`,
+  `ListVersions`, `Object.VersionID`; Python `get/head(key, version_id=)`, `delete_version`,
+  `list_versions`, `Object.version_id`; Rust `GetOptions::version_id`, `head_version`,
+  `delete_version`, `list_versions`, `Object::version_id`.
 - Custom metadata: `x-opngw-meta-<name>` request headers on `PUT`, returned on `GET` and `HEAD`.
   Names come back in lower case. The storage node takes ASCII values (`400 invalid` otherwise)
   and at most 2 KiB of names and values together (`413 too_large`). TypeScript checks both

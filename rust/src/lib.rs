@@ -27,10 +27,14 @@
 
 pub mod body;
 pub mod bucket;
+#[cfg(feature = "dev")]
+pub mod dev;
 pub mod durable_object;
 pub mod email;
 mod env;
 mod error;
+#[cfg(feature = "identity")]
+pub mod identity;
 pub mod invocations;
 pub mod kv;
 #[cfg(feature = "objects")]

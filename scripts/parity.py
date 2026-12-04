@@ -121,7 +121,12 @@ HAS = {"ts": ts_has, "go": go_has, "py": py_has, "rs": rs_has}
 
 def ts_public() -> set[str]:
     names: set[str] = set()
-    for path in ("js/sdk/src/index.ts", "js/sdk/src/testing/index.ts", "js/sdk/src/workers.ts"):
+    for path in (
+        "js/sdk/src/index.ts",
+        "js/sdk/src/testing/index.ts",
+        "js/sdk/src/workers.ts",
+        "js/sdk/src/dev/index.ts",
+    ):
         text = read(path)
         for block in re.findall(r"export\s*\{([^}]*)\}", text):
             for item in block.split(","):
@@ -170,7 +175,7 @@ PUBLIC = {"ts": ts_public, "go": go_public, "py": py_public, "rs": rs_public}
 
 
 def main() -> int:
-    strict = "--strict" in sys.argv
+    strict = "--strict" in sys.argv and "--lenient" not in sys.argv
     listing = "--list" in sys.argv
     manifest = tomllib.loads(read("parity.toml"))
     known = manifest.get("known", {})

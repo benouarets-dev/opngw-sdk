@@ -53,8 +53,8 @@ def repeat(byte: int, size: int, chunk: int = 1 << 20) -> Iterator[bytes]:
 
 def test_discovery_and_calls() -> None:
     assert contract_env().names() == [
-        "cache", "checkout", "config", "db", "down", "files", "gone", "jobs", "jobs-dlq",
-        "payments",
+        "archive", "cache", "checkout", "config", "db", "down", "files", "gone", "jobs",
+        "jobs-dlq", "payments",
     ]  # fmt: skip
     for method, path, code, status in [
         ("GET", "/v1/nope", "unknown_call", 404),
@@ -65,6 +65,72 @@ def test_discovery_and_calls() -> None:
         ("HEAD", f"/v1/buckets/files/objects/{RUN}-missing", "object_not_found", 404),
     ]:
         assert raw(method, path) == (status, code), (method, path)
+
+
+def test_bucket_versions() -> None:
+    """A bucket with versioning (opngw ADR-0107): ids, reads, deletes and markers by version,
+    the listing by key with a cursor; an unversioned bucket lists "null"."""
+    env = contract_env()
+    archive = env.bucket("archive")
+    key = f"{RUN}/versions/doc"
+    v1 = archive.put(key, "one")
+    v2 = archive.put(key, "two")
+    assert v1.version_id
+    assert v2.version_id
+    assert v1.version_id != v2.version_id
+    assert archive.head(key).version_id == v2.version_id
+    with archive.get(key, version_id=v1.version_id) as old:
+        assert old.read() == b"one"
+        assert old.version_id == v1.version_id
+    with pytest.raises(opngw.ObjectNotFoundError):
+        archive.head(key, version_id="no-such-version")
+    archive.put(f"{RUN}/versions/other", "x")
+    archive.delete(key)
+    with pytest.raises(opngw.ObjectNotFoundError):
+        archive.head(key)
+    page = archive.list_versions(prefix=f"{RUN}/versions/", limit=1)
+    assert page.truncated
+    assert page.cursor
+    assert [(v.delete_marker, v.latest) for v in page.versions] == [
+        (True, True),
+        (False, False),
+        (False, False),
+    ]
+    assert [v.version_id for v in page.versions[1:]] == [v2.version_id, v1.version_id]
+    marker = page.versions[0].version_id
+    with pytest.raises(opngw.ObjectNotFoundError):
+        archive.head(key, version_id=marker)
+    rest = archive.list_versions(prefix=f"{RUN}/versions/", cursor=page.cursor)
+    assert [v.key for v in rest.versions] == [f"{RUN}/versions/other"]
+    assert not rest.truncated
+    archive.delete_version(key, marker)
+    assert archive.head(key).version_id == v2.version_id
+    archive.delete_version(key, v1.version_id)
+    with pytest.raises(opngw.ObjectNotFoundError):
+        archive.get(key, version_id=v1.version_id)
+    files = env.bucket("files")
+    assert files.put(f"{RUN}/plain", "p").version_id is None
+    assert [v.version_id for v in files.list_versions(prefix=f"{RUN}/plain").versions] == ["null"]
+
+
+def test_bucket_versions_async() -> None:
+    async def main() -> None:
+        env = opngw.Env(url=URL, environ={}).aio
+        await env.discover()
+        archive = env.bucket("archive")
+        key = f"{RUN}/versions/async"
+        first = await archive.put(key, "one")
+        await archive.put(key, "two")
+        old = await archive.get(key, version_id=first.version_id)
+        assert await old.read() == b"one"
+        await old.close()
+        page = await archive.list_versions(prefix=key)
+        assert len(page.versions) == 2
+        await archive.delete_version(key, first.version_id or "")
+        with pytest.raises(opngw.ObjectNotFoundError):
+            await archive.head(key, version_id=first.version_id)
+
+    asyncio.run(main())
 
 
 def test_sqlite() -> None:

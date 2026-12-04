@@ -47,6 +47,7 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
     env = await loadEnv({ vars: { OPNGW_BINDINGS_URL: url } })
     files = bucket("files", env)
     expect(bindingNames(env).sort()).toEqual([
+      "archive",
       "cache",
       "checkout",
       "config",
@@ -69,6 +70,44 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
       user: "shop_app",
     })
     expect(listing.bindings.db).not.toHaveProperty("password")
+  })
+
+  test("bucket versions (ADR-0107)", async () => {
+    const archive = bucket("archive", env)
+    const key = `${run}/versions/doc`
+    const v1 = await archive.put(key, "one")
+    const v2 = await archive.put(key, "two")
+    expect(v1.version).toBeTruthy()
+    expect(v2.version).toBeTruthy()
+    expect(v1.version).not.toBe(v2.version)
+    expect((await archive.head(key))!.version).toBe(v2.version)
+    const old = await archive.get(key, { versionId: v1.version! })
+    expect(await old!.text()).toBe("one")
+    expect(old!.version).toBe(v1.version)
+    expect(await archive.head(key, { versionId: "no-such-version" })).toBeNull()
+    await archive.put(`${run}/versions/other`, "x")
+    await archive.delete(key)
+    expect(await archive.head(key)).toBeNull()
+    const page = await archive.listVersions({ prefix: `${run}/versions/`, limit: 1 })
+    expect(page.truncated).toBe(true)
+    expect(page.versions.map((v) => [v.deleteMarker, v.latest])).toEqual([
+      [true, true],
+      [false, false],
+      [false, false],
+    ])
+    expect(page.versions.slice(1).map((v) => v.versionId)).toEqual([v2.version, v1.version])
+    const marker = page.versions[0]!.versionId
+    expect(await archive.head(key, { versionId: marker })).toBeNull()
+    const rest = await archive.listVersions({ prefix: `${run}/versions/`, cursor: page.cursor! })
+    expect(rest.versions.map((v) => v.key)).toEqual([`${run}/versions/other`])
+    await archive.deleteVersion(key, marker)
+    expect((await archive.head(key))!.version).toBe(v2.version)
+    await archive.deleteVersion(key, v1.version!)
+    expect(await archive.get(key, { versionId: v1.version! })).toBeNull()
+    const plain = await files.put(`${run}/plain`, "p")
+    expect(plain.version).toBeUndefined()
+    const listed = await files.listVersions({ prefix: `${run}/plain` })
+    expect(listed.versions.map((v) => v.versionId)).toEqual(["null"])
   })
 
   test("unknown calls and methods", async () => {

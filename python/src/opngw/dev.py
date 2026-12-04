@@ -1,0 +1,2122 @@
+# ruff: noqa: S608 (SQL text built only from constants of this module)
+"""The local runtime for development and tests: a local opngw in this process.
+
+SQLite bindings on files or in memory (D1's semantics), buckets with conditions, ranges,
+metadata and versions, KV with expiration, queues with consumers, retries and dead-letter
+queues, a workflow engine, cron, service and PostgreSQL bindings, all behind a bindings RPC
+server (version 1). The SDK in this process (:meth:`Runtime.env`), any other SDK, or a container
+(``OPNGW_BINDINGS_URL`` from :meth:`Runtime.environ`) uses it unchanged::
+
+    from opngw import Invocations
+    from opngw.dev import Binding, Consumer, Runtime
+
+    with Runtime(
+        bindings={
+            "db": Binding("sqlite"),
+            "jobs": Binding("queue", consumer=Consumer(retries=2, dead_letter="jobs-dlq")),
+            "jobs-dlq": Binding("queue"),
+        },
+        invocations=Invocations(queue=handle_jobs),
+    ) as dev:
+        env = dev.env()
+        env.queue("jobs").send({"id": 1})
+        dev.drain()
+
+State lives in memory, or under ``dir`` (``state.sqlite`` for buckets, KV and queues,
+``<name>.sqlite`` per SQLite binding: the same tables in every SDK's dev runtime). Workflow
+instances always live in memory. A :class:`Clock` (virtual) lets tests move time with
+:meth:`Runtime.drain` and :meth:`Clock.advance`.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import dataclasses
+import datetime as dt
+import email.utils
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+import urllib.parse
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from ._env import BindingConfig, Env
+from ._errors import (
+    BusyError,
+    InstanceExistsError,
+    InstanceFinishedError,
+    InvalidRequestError,
+    OpngwError,
+)
+from .invocations import QUEUE_PATH, SCHEDULED_PATH, TOKEN_VARIABLE, WORKFLOW_PATH, Invocations
+from .workflows import run_workflow
+
+__all__ = [
+    "Binding",
+    "Clock",
+    "Consumer",
+    "Cron",
+    "Delivery",
+    "Runtime",
+    "WorkflowEngine",
+    "WorkflowInstance",
+    "WorkflowStep",
+]
+
+_UTC = dt.timezone.utc
+_MAX_SAFE = 2**53 - 1
+
+
+# --- clock -------------------------------------------------------------------------------------
+
+
+class Clock:
+    """The runtime's time: the real clock (``Clock()``), or a virtual one (``Clock(start)``)
+    that moves only with :meth:`set` and :meth:`advance`."""
+
+    def __init__(self, start: dt.datetime | None = None) -> None:
+        self._lock = threading.Lock()
+        self._t = start
+        self.virtual = start is not None
+
+    def now(self) -> dt.datetime:
+        if self._t is None:
+            return dt.datetime.now(_UTC)
+        with self._lock:
+            return self._t
+
+    def ms(self) -> int:
+        return int(self.now().timestamp() * 1000)
+
+    def set(self, t: dt.datetime) -> None:
+        """Moves a virtual clock to ``t`` (never backwards)."""
+        if self._t is None:
+            return
+        with self._lock:
+            self._t = max(self._t, t)
+
+    def advance(self, seconds: float) -> None:
+        self.set(self.now() + dt.timedelta(seconds=seconds))
+
+
+# --- configuration -----------------------------------------------------------------------------
+
+
+@dataclass
+class Consumer:
+    """A queue's consumer (the manifest's ``triggers.queues`` entry). ``retries``, ``retry_delay``
+    and ``dead_letter`` apply to pulled messages too."""
+
+    batch_size: int = 10
+    retries: int = 3
+    #: Seconds a retried message waits that names no delay of its own.
+    retry_delay: float = 0
+    dead_letter: str | None = None
+
+
+@dataclass
+class Binding:
+    """One binding of the dev runtime."""
+
+    kind: str
+    #: SQLite: the database file; default ``<dir>/<name>.sqlite``, or memory without ``dir``.
+    file: str | None = None
+    #: Bucket: keep every version of the objects (opngw ADR-0107).
+    versioning: bool = False
+    #: Queue: delivers batches to the runtime's invocations target.
+    consumer: Consumer | None = None
+    #: Queue: seconds every message is delayed that names no delay of its own.
+    delivery_delay: float = 0
+    #: Workflow: the name in each call; default the binding's name.
+    workflow: str | None = None
+    #: Workflow: the component's ``workflow.retries``.
+    retries: int = 3
+    #: Service: the URL a service binding reaches.
+    target: str | None = None
+    #: PostgreSQL: what ``GET /v1/postgres/{name}`` answers (and ``owner`` for role=owner).
+    connection_string: str | None = None
+    owner_connection_string: str | None = None
+
+
+# --- errors and helpers ------------------------------------------------------------------------
+
+
+class _Fail(Exception):
+    def __init__(
+        self, status: int, code: str, message: str = "", headers: dict[str, str] | None = None
+    ) -> None:
+        super().__init__(message)
+        self.status, self.code, self.message, self.headers = status, code, message, headers or {}
+
+
+def _invalid(message: str) -> _Fail:
+    return _Fail(400, "invalid", message)
+
+
+def _finished(instance_id: str) -> InstanceFinishedError:
+    return InstanceFinishedError(
+        f"instance {instance_id} has ended", code="instance_finished", status=409
+    )
+
+
+def _random_id() -> str:
+    return secrets.token_hex(16)
+
+
+def _etag(body: bytes) -> str:
+    return hashlib.sha256(body).digest()[:16].hex()
+
+
+def _exact(value: int) -> int | str:
+    return value if -_MAX_SAFE <= value <= _MAX_SAFE else str(value)
+
+
+def _http_date(ms: int) -> str:
+    return email.utils.formatdate(ms / 1000, usegmt=True)
+
+
+def _iso(ms: int) -> str:
+    t = dt.datetime.fromtimestamp(ms / 1000, _UTC)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
+
+
+def _open_db(file: str | None) -> sqlite3.Connection:
+    path = ":memory:"
+    if file and file != ":memory:":
+        os.makedirs(os.path.dirname(os.path.abspath(file)), exist_ok=True)
+        path = file
+    db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=5)
+    db.execute("PRAGMA foreign_keys = ON")
+    if path != ":memory:":
+        db.execute("PRAGMA journal_mode = WAL")
+    return db
+
+
+_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS objects (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  bucket TEXT NOT NULL, key TEXT NOT NULL, version_id TEXT,
+  latest INTEGER NOT NULL, delete_marker INTEGER NOT NULL,
+  body BLOB, size INTEGER NOT NULL, etag TEXT NOT NULL, uploaded INTEGER NOT NULL,
+  http_metadata TEXT NOT NULL, custom_metadata TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS objects_key ON objects (bucket, key, seq);
+CREATE TABLE IF NOT EXISTS kv (
+  namespace TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, metadata TEXT,
+  expiration INTEGER, PRIMARY KEY (namespace, key));
+CREATE TABLE IF NOT EXISTS messages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, id TEXT NOT NULL UNIQUE,
+  body BLOB NOT NULL, content_type TEXT NOT NULL, attempts INTEGER NOT NULL,
+  enqueued_at INTEGER NOT NULL, visible_at INTEGER NOT NULL, lease TEXT, lease_until INTEGER);
+CREATE INDEX IF NOT EXISTS messages_queue ON messages (queue, visible_at, seq);
+"""
+
+
+# --- SQLite bindings ---------------------------------------------------------------------------
+
+
+class _SQLiteDB:
+    """A SQLite binding's database with the query API's semantics (D1-like)."""
+
+    def __init__(self, file: str | None) -> None:
+        self.db = _open_db(file)
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _param(value: Any) -> Any:
+        if isinstance(value, bool):
+            return int(value)
+        if value is None or isinstance(value, (int, float, str)):
+            return value
+        if isinstance(value, dict) and isinstance(value.get("blob"), str):
+            return base64.b64decode(value["blob"])
+        raise _Fail(400, "sql", "a parameter is null, a number, a string or {'blob': base64}")
+
+    @staticmethod
+    def _wire(value: Any) -> Any:
+        if isinstance(value, int):
+            return _exact(value)
+        if isinstance(value, bytes):
+            return {"blob": base64.b64encode(value).decode()}
+        return value
+
+    def query(self, statements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        with self.lock:
+            db = self.db
+            db.execute("BEGIN")
+            try:
+                results = []
+                for s in statements:
+                    started = time.perf_counter()
+                    before = db.total_changes
+                    params = [self._param(p) for p in s.get("params") or []]
+                    try:
+                        cursor = db.execute(s["sql"], params)
+                        rows = [[self._wire(v) for v in row] for row in cursor.fetchall()]
+                    except sqlite3.Error as error:
+                        raise _Fail(400, "sql", str(error)) from None
+                    columns = [d[0] for d in cursor.description or []]
+                    last = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+                    results.append(
+                        {
+                            "columns": columns,
+                            "rows": rows,
+                            "meta": {
+                                "changes": db.total_changes - before,
+                                "last_row_id": _exact(int(last)),
+                                "duration_ms": (time.perf_counter() - started) * 1000,
+                            },
+                        }
+                    )
+                db.execute("COMMIT")
+                return results
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+
+
+# --- buckets, KV and queues --------------------------------------------------------------------
+
+_HTTP_METADATA = (
+    "content-type",
+    "content-language",
+    "content-disposition",
+    "content-encoding",
+    "cache-control",
+)
+_COLUMNS = (
+    "seq, key, version_id, latest, delete_marker, body, size, etag, uploaded, "
+    "http_metadata, custom_metadata"
+)
+
+
+@dataclass
+class _Object:
+    seq: int
+    key: str
+    version: str | None
+    latest: bool
+    marker: bool
+    body: bytes
+    size: int
+    etag: str
+    uploaded: int
+    http: dict[str, str]
+    custom: dict[str, str]
+
+    @classmethod
+    def of(cls, row: tuple[Any, ...]) -> _Object:
+        return cls(
+            row[0],
+            row[1],
+            row[2],
+            row[3] == 1,
+            row[4] == 1,
+            row[5] or b"",
+            row[6],
+            row[7],
+            row[8],
+            json.loads(row[9]),
+            json.loads(row[10]),
+        )
+
+    @property
+    def version_id(self) -> str:
+        return self.version if self.version is not None else "null"
+
+
+def _etag_listed(text: str, etag: str) -> bool:
+    for item in text.split(","):
+        tag = item.strip()
+        if tag == "*" or tag.removeprefix("W/").strip('"') == etag:
+            return True
+    return False
+
+
+def _seconds(value: str, name: str) -> int:
+    parsed = None
+    with contextlib.suppress(TypeError, ValueError):
+        parsed = email.utils.parsedate_to_datetime(value)
+    if parsed is None or not value.strip().endswith("GMT"):
+        raise _invalid(f"{name} is an HTTP date (Sun, 06 Nov 1994 08:49:37 GMT)")
+    return int(parsed.timestamp())
+
+
+def _evaluate(headers: Mapping[str, str], current: _Object | None, write: bool) -> int:
+    """Conditions like the bindings proxy: 0 when they hold, else 412, or 304 on a read."""
+    if_match = headers.get("if-match", "")
+    if_none = headers.get("if-none-match", "")
+    unmodified = modified = None
+    if headers.get("if-unmodified-since"):
+        unmodified = _seconds(headers["if-unmodified-since"], "if-unmodified-since")
+    if headers.get("if-modified-since"):
+        modified = _seconds(headers["if-modified-since"], "if-modified-since")
+    uploaded = current.uploaded // 1000 if current else 0
+    if if_match:
+        if current is None or not _etag_listed(if_match, current.etag):
+            return 412
+    elif unmodified is not None and (current is None or uploaded > unmodified):
+        return 412
+    not_modified = 412 if write else 304
+    if if_none:
+        if current is not None and _etag_listed(if_none, current.etag):
+            return not_modified
+    elif modified is not None and (current is None or uploaded <= modified):
+        return not_modified
+    return 0
+
+
+_RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _parse_range(header: str, size: int) -> tuple[int, int] | None:
+    m = _RANGE.match(header.strip())
+    if not m or (not m.group(1) and not m.group(2)):
+        return None
+    if not m.group(1):
+        start, end = max(0, size - int(m.group(2))), size - 1
+    else:
+        start = int(m.group(1))
+        end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+    if start >= size or end < start:
+        return None
+    return start, end
+
+
+@dataclass
+class _QueueSettings:
+    retries: int = 3
+    retry_delay: float = 0
+    dead_letter: str | None = None
+    delivery_delay: float = 0
+
+
+class _State:
+    """Buckets, KV and queues in one SQLite database; calls are serialized."""
+
+    def __init__(self, directory: str | None, clock: Clock) -> None:
+        self.db = _open_db(os.path.join(directory, "state.sqlite") if directory else None)
+        self.db.executescript(_STATE_SCHEMA)
+        self.lock = threading.RLock()
+        self.clock = clock
+
+    @contextlib.contextmanager
+    def tx(self) -> Any:
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                yield self.db
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+
+    def _current(self, bucket: str, key: str) -> _Object | None:
+        row = self.db.execute(
+            f"SELECT {_COLUMNS} FROM objects WHERE bucket = ? AND key = ? AND latest = 1",
+            (bucket, key),
+        ).fetchone()
+        obj = _Object.of(row) if row else None
+        return None if obj is None or obj.marker else obj
+
+    def _version(self, bucket: str, key: str, version: str) -> _Object | None:
+        if version == "null":
+            row = self.db.execute(
+                f"SELECT {_COLUMNS} FROM objects WHERE bucket = ? AND key = ? "
+                "AND version_id IS NULL",
+                (bucket, key),
+            ).fetchone()
+        else:
+            row = self.db.execute(
+                f"SELECT {_COLUMNS} FROM objects WHERE bucket = ? AND key = ? AND version_id = ?",
+                (bucket, key, version),
+            ).fetchone()
+        return _Object.of(row) if row else None
+
+    def bucket_get(
+        self, bucket: str, key: str, version: str | None, headers: Mapping[str, str]
+    ) -> tuple[_Object, bytes, tuple[int, int] | None]:
+        with self.lock:
+            if version is not None:
+                obj = self._version(bucket, key, version)
+                if obj is not None and obj.marker:
+                    raise _Fail(
+                        404,
+                        "object_not_found",
+                        f"version {version} of {key} is a delete marker",
+                        {"x-opngw-delete-marker": "true", "x-opngw-version-id": version},
+                    )
+            else:
+                obj = self._current(bucket, key)
+        if obj is None:
+            raise _Fail(404, "object_not_found", f"no object {key}")
+        verdict = _evaluate(headers, obj, False)
+        if verdict == 412:
+            raise _Fail(412, "precondition_failed", f"{key}: a condition does not hold")
+        if verdict == 304:
+            raise _Fail(
+                304,
+                "not_modified",
+                "",
+                {"etag": f'"{obj.etag}"', "last-modified": _http_date(obj.uploaded)},
+            )
+        part = None
+        body = obj.body
+        if headers.get("range"):
+            part = _parse_range(headers["range"], obj.size)
+            if part is None:
+                raise _Fail(
+                    416,
+                    "range_not_satisfiable",
+                    f"{key}: range {headers['range']} is not satisfiable",
+                    {"content-range": f"bytes */{obj.size}"},
+                )
+            body = obj.body[part[0] : part[1] + 1]
+        return obj, body, part
+
+    def bucket_put(
+        self,
+        bucket: str,
+        key: str,
+        body: bytes,
+        meta: dict[str, str],
+        custom: dict[str, str],
+        headers: Mapping[str, str],
+        versioned: bool,
+    ) -> dict[str, Any]:
+        with self.tx() as db:
+            current = self._current(bucket, key)
+            conditional = any(
+                headers.get(h)
+                for h in ("if-match", "if-none-match", "if-unmodified-since", "if-modified-since")
+            )
+            if conditional and _evaluate(headers, current, True) != 0:
+                raise _Fail(
+                    412, "precondition_failed", f"{key}: a condition of the upload does not hold"
+                )
+            version = _random_id() if versioned else None
+            if not versioned:
+                db.execute(
+                    "DELETE FROM objects WHERE bucket = ? AND key = ? AND version_id IS NULL",
+                    (bucket, key),
+                )
+            db.execute("UPDATE objects SET latest = 0 WHERE bucket = ? AND key = ?", (bucket, key))
+            etag = _etag(body)
+            db.execute(
+                "INSERT INTO objects (bucket, key, version_id, latest, delete_marker, body, size, "
+                "etag, uploaded, http_metadata, custom_metadata) "
+                "VALUES (?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?)",
+                (
+                    bucket,
+                    key,
+                    version,
+                    body,
+                    len(body),
+                    etag,
+                    self.clock.ms(),
+                    json.dumps(meta),
+                    json.dumps(custom),
+                ),
+            )
+        return {"key": key, "size": len(body), "etag": etag, "version_id": version}
+
+    def bucket_delete(
+        self, bucket: str, key: str, version: str | None, versioned: bool
+    ) -> tuple[str | None, bool]:
+        relink = (
+            "UPDATE objects SET latest = (seq = (SELECT max(seq) FROM objects "
+            "WHERE bucket = ?1 AND key = ?2)) WHERE bucket = ?1 AND key = ?2"
+        )
+        with self.tx() as db:
+            if version is not None:
+                marker = False
+                if version == "null":
+                    db.execute(
+                        "DELETE FROM objects WHERE bucket = ? AND key = ? AND version_id IS NULL",
+                        (bucket, key),
+                    )
+                else:
+                    row = db.execute(
+                        "SELECT delete_marker FROM objects WHERE bucket = ? AND key = ? "
+                        "AND version_id = ?",
+                        (bucket, key, version),
+                    ).fetchone()
+                    marker = bool(row and row[0] == 1)
+                    db.execute(
+                        "DELETE FROM objects WHERE bucket = ? AND key = ? AND version_id = ?",
+                        (bucket, key, version),
+                    )
+                db.execute(relink, (bucket, key))
+                return version, marker
+            if versioned:
+                marker_id = _random_id()
+                db.execute(
+                    "UPDATE objects SET latest = 0 WHERE bucket = ? AND key = ?", (bucket, key)
+                )
+                db.execute(
+                    "INSERT INTO objects (bucket, key, version_id, latest, delete_marker, body, "
+                    "size, etag, uploaded, http_metadata, custom_metadata) "
+                    "VALUES (?, ?, ?, 1, 1, NULL, 0, '', ?, '{}', '{}')",
+                    (bucket, key, marker_id, self.clock.ms()),
+                )
+                return marker_id, True
+            db.execute(
+                "DELETE FROM objects WHERE bucket = ? AND key = ? AND version_id IS NULL",
+                (bucket, key),
+            )
+            db.execute(relink, (bucket, key))
+            return None, False
+
+    def bucket_list(
+        self, bucket: str, prefix: str, delimiter: str, cursor: str, limit: int
+    ) -> dict[str, Any]:
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT {_COLUMNS} FROM objects WHERE bucket = ? AND latest = 1 "
+                "AND delete_marker = 0 AND substr(key, 1, length(?)) = ? AND key > ? ORDER BY key",
+                (bucket, prefix, prefix, cursor),
+            ).fetchall()
+        objects: list[dict[str, Any]] = []
+        prefixes: list[str] = []
+        last = ""
+        truncated = False
+        for row in rows:
+            obj = _Object.of(row)
+            entry, is_prefix = obj.key, False
+            if delimiter:
+                at = obj.key.find(delimiter, len(prefix))
+                if at >= 0:
+                    entry, is_prefix = obj.key[: at + len(delimiter)], True
+            if is_prefix and entry in prefixes:
+                last = obj.key
+                continue
+            if len(objects) + len(prefixes) >= limit:
+                truncated = True
+                break
+            if is_prefix:
+                prefixes.append(entry)
+            else:
+                objects.append(
+                    {
+                        "key": obj.key,
+                        "size": obj.size,
+                        "etag": obj.etag,
+                        "uploaded": _iso(obj.uploaded),
+                    }
+                )
+            last = obj.key
+        return {
+            "objects": objects,
+            "prefixes": prefixes,
+            "truncated": truncated,
+            "cursor": last if truncated else None,
+        }
+
+    def bucket_versions(self, bucket: str, prefix: str, cursor: str, limit: int) -> dict[str, Any]:
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT {_COLUMNS} FROM objects WHERE bucket = ? AND "
+                "substr(key, 1, length(?)) = ? AND key > ? ORDER BY key, seq DESC",
+                (bucket, prefix, prefix, cursor),
+            ).fetchall()
+        versions: list[dict[str, Any]] = []
+        keys: set[str] = set()
+        truncated, last = False, ""
+        for row in rows:
+            obj = _Object.of(row)
+            if obj.key not in keys:
+                if len(keys) >= limit:
+                    truncated = True
+                    break
+                keys.add(obj.key)
+            versions.append(
+                {
+                    "key": obj.key,
+                    "version_id": obj.version_id,
+                    "latest": obj.latest,
+                    "delete_marker": obj.marker,
+                    "size": obj.size,
+                    "etag": None if obj.marker else obj.etag,
+                    "uploaded": _iso(obj.uploaded),
+                }
+            )
+            last = obj.key
+        return {"versions": versions, "truncated": truncated, "cursor": last if truncated else None}
+
+    # KV
+
+    def _now_s(self) -> int:
+        return int(self.clock.now().timestamp())
+
+    def kv_get(self, ns: str, key: str) -> tuple[bytes, str | None, int | None]:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT value, metadata, expiration FROM kv WHERE namespace = ? AND key = ? "
+                "AND (expiration IS NULL OR expiration > ?)",
+                (ns, key, self._now_s()),
+            ).fetchone()
+        if row is None:
+            raise _Fail(404, "key_not_found", f"no key {key}")
+        return bytes(row[0]), row[1], row[2]
+
+    def kv_put(
+        self, ns: str, key: str, value: bytes, metadata: str | None, expiration: int, ttl: int
+    ) -> None:
+        if len(value) > 2 << 20:
+            raise _Fail(413, "too_large", "a value has at most 2 MiB")
+        if metadata is not None:
+            if len(metadata.encode()) > 1024:
+                raise _Fail(413, "too_large", "metadata has at most 1024 bytes")
+            try:
+                json.loads(metadata)
+            except ValueError:
+                raise _invalid("metadata is not JSON") from None
+        now = self._now_s()
+        if ttl:
+            if ttl < 60:
+                raise _invalid("expiration_ttl is at least 60 seconds")
+            expiration = now + ttl
+        elif expiration and expiration < now + 60:
+            raise _invalid("expiration is at least 60 seconds ahead")
+        with self.lock:
+            self.db.execute(
+                "INSERT OR REPLACE INTO kv (namespace, key, value, metadata, expiration) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (ns, key, value, metadata, expiration or None),
+            )
+
+    def kv_delete(self, ns: str, key: str) -> None:
+        with self.lock:
+            self.db.execute("DELETE FROM kv WHERE namespace = ? AND key = ?", (ns, key))
+
+    def kv_list(self, ns: str, prefix: str, cursor: str, limit: int) -> dict[str, Any]:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT key, metadata, expiration FROM kv WHERE namespace = ? AND "
+                "substr(key, 1, length(?)) = ? AND key > ? AND "
+                "(expiration IS NULL OR expiration > ?) ORDER BY key LIMIT ?",
+                (ns, prefix, prefix, cursor, self._now_s(), limit + 1),
+            ).fetchall()
+        keys: list[dict[str, Any]] = []
+        for name, metadata, expiration in rows[:limit]:
+            k: dict[str, Any] = {"name": name}
+            if expiration is not None:
+                k["expiration"] = expiration
+            if metadata is not None:
+                k["metadata"] = json.loads(metadata)
+            keys.append(k)
+        complete = len(rows) <= limit
+        return {
+            "keys": keys,
+            "list_complete": complete,
+            "cursor": None if complete else keys[-1]["name"],
+        }
+
+    # queues
+
+    def queue_send(
+        self, queue: str, messages: list[dict[str, Any]], settings: _QueueSettings
+    ) -> list[str]:
+        if not 1 <= len(messages) <= 100:
+            raise _invalid("1 to 100 messages")
+        bodies = []
+        for m in messages:
+            kind = m.get("content_type") or "json"
+            raw = m.get("body")
+            if kind == "json":
+                data = json.dumps(raw, separators=(",", ":")).encode()
+            elif kind == "text" and isinstance(raw, str):
+                data = raw.encode()
+            elif kind == "bytes" and isinstance(raw, str):
+                data = base64.b64decode(raw)
+            else:
+                raise _invalid("content_type is json, text or bytes with a matching body")
+            if len(data) > 128 << 10:
+                raise _Fail(413, "too_large", "a message has at most 128 KiB")
+            delay = m.get("delay_seconds")
+            if delay is not None and not 0 <= delay <= 43200:
+                raise _invalid("delay_seconds is 0 to 43200")
+            bodies.append((data, kind, delay))
+        if sum(len(b[0]) for b in bodies) > 256 << 10:
+            raise _Fail(413, "too_large", "a batch has at most 256 KiB")
+        ids = []
+        now = self.clock.ms()
+        with self.tx() as db:
+            for data, kind, delay in bodies:
+                wait = delay * 1000 if delay is not None else settings.delivery_delay * 1000
+                message_id = str(uuid.uuid4())
+                ids.append(message_id)
+                db.execute(
+                    "INSERT INTO messages (queue, id, body, content_type, attempts, enqueued_at, "
+                    "visible_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                    (queue, message_id, data, kind, now, now + int(wait)),
+                )
+        return ids
+
+    def _bury(self, db: sqlite3.Connection, message_id: str, s: _QueueSettings, now: int) -> None:
+        if s.dead_letter:
+            db.execute(
+                "UPDATE messages SET queue = ?, attempts = 0, visible_at = ?, lease = NULL, "
+                "lease_until = NULL WHERE id = ?",
+                (s.dead_letter, now, message_id),
+            )
+        else:
+            db.execute("DELETE FROM messages WHERE id = ?", (message_id,))
+
+    def queue_pull(
+        self, queue: str, size: int, visibility_ms: int, s: _QueueSettings
+    ) -> list[dict[str, Any]]:
+        now = self.clock.ms()
+        with self.tx() as db:
+            for message_id, attempts in db.execute(
+                "SELECT id, attempts FROM messages WHERE queue = ? AND lease IS NOT NULL "
+                "AND lease_until <= ?",
+                (queue, now),
+            ).fetchall():
+                if attempts >= s.retries + 1:
+                    self._bury(db, message_id, s, now)
+                else:
+                    db.execute(
+                        "UPDATE messages SET lease = NULL, lease_until = NULL WHERE id = ?",
+                        (message_id,),
+                    )
+            rows = db.execute(
+                "SELECT id, body, content_type, attempts, enqueued_at FROM messages "
+                "WHERE queue = ? AND lease IS NULL AND visible_at <= ? ORDER BY seq LIMIT ?",
+                (queue, now, size),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            total = 0
+            for message_id, data, kind, attempts, enqueued in rows:
+                if out and total + len(data) > 640 << 10:
+                    break
+                total += len(data)
+                if kind == "text":
+                    body: Any = bytes(data).decode()
+                elif kind == "bytes":
+                    body = base64.b64encode(bytes(data)).decode()
+                else:
+                    body = json.loads(bytes(data))
+                lease = _random_id()
+                db.execute(
+                    "UPDATE messages SET attempts = ?, lease = ?, lease_until = ? WHERE id = ?",
+                    (attempts + 1, lease, now + visibility_ms, message_id),
+                )
+                out.append(
+                    {
+                        "id": message_id,
+                        "lease_id": lease,
+                        "timestamp": enqueued,
+                        "attempts": attempts + 1,
+                        "content_type": kind,
+                        "body": body,
+                    }
+                )
+        return out
+
+    def queue_ack(
+        self,
+        queue: str,
+        acks: list[str],
+        retries: list[dict[str, Any]],
+        s: _QueueSettings,
+    ) -> tuple[int, int]:
+        now = self.clock.ms()
+        acked = retried = 0
+        with self.tx() as db:
+            for lease in acks:
+                acked += db.execute(
+                    "DELETE FROM messages WHERE queue = ? AND lease = ? AND lease_until > ?",
+                    (queue, lease, now),
+                ).rowcount
+            for r in retries:
+                row = db.execute(
+                    "SELECT id, attempts FROM messages WHERE queue = ? AND lease = ? "
+                    "AND lease_until > ?",
+                    (queue, r.get("lease_id"), now),
+                ).fetchone()
+                if row is None:
+                    continue
+                retried += 1
+                if row[1] >= s.retries + 1:
+                    self._bury(db, row[0], s, now)
+                    continue
+                delay = r.get("delay_seconds")
+                wait = delay * 1000 if delay is not None else s.retry_delay * 1000
+                db.execute(
+                    "UPDATE messages SET lease = NULL, lease_until = NULL, visible_at = ? "
+                    "WHERE id = ?",
+                    (now + int(wait), row[0]),
+                )
+        return acked, retried
+
+    def queue_next(self, queue: str) -> int | None:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT min(CASE WHEN lease IS NULL THEN visible_at ELSE lease_until END) "
+                "FROM messages WHERE queue = ?",
+                (queue,),
+            ).fetchone()
+        return row[0] if row else None
+
+
+# --- cron --------------------------------------------------------------------------------------
+
+
+class Cron:
+    """A cron expression as opngw evaluates it (opngw ADR-0087): five fields with ``*``, numbers,
+    lists, ranges and steps; day of week 0 and 7 are Sunday; when both day fields are
+    restricted, either matches; in UTC."""
+
+    _BOUNDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+
+    def __init__(self, expression: str) -> None:
+        fields = expression.split()
+        if len(fields) != 5:
+            raise ValueError(f"cron {expression!r}: five fields")
+        self.expression = expression
+        sets = [
+            self._field(f, lo, hi, expression)
+            for f, (lo, hi) in zip(fields, self._BOUNDS, strict=False)
+        ]
+        self.minute, self.hour, self.dom, self.month, self.dow = sets
+        if 7 in self.dow:
+            self.dow.add(0)
+        self.dom_restricted = fields[2] != "*"
+        self.dow_restricted = fields[4] != "*"
+
+    @staticmethod
+    def _field(text: str, lo: int, hi: int, expression: str) -> set[int]:
+        out: set[int] = set()
+        for part in text.split(","):
+            rng, _, step_text = part.partition("/")
+            try:
+                step = int(step_text) if step_text else 1
+                if rng == "*":
+                    start, end = lo, hi
+                elif "-" in rng:
+                    a, b = rng.split("-", 1)
+                    start, end = int(a), int(b)
+                else:
+                    start = int(rng)
+                    end = hi if step_text else start
+            except ValueError:
+                raise ValueError(f"cron {expression!r}: bad field {part!r}") from None
+            if step < 1 or start > end or start < lo or end > hi:
+                raise ValueError(f"cron {expression!r}: {part!r} is outside {lo}-{hi}")
+            out.update(range(start, end + 1, step))
+        return out
+
+    def _day(self, t: dt.datetime) -> bool:
+        dom = t.day in self.dom
+        dow = (t.isoweekday() % 7) in self.dow
+        if self.dom_restricted and self.dow_restricted:
+            return dom or dow
+        return dom and dow
+
+    def matches(self, t: dt.datetime) -> bool:
+        """Whether the minute of ``t`` (UTC) is a fire."""
+        t = t.astimezone(_UTC)
+        return (
+            t.minute in self.minute
+            and t.hour in self.hour
+            and t.month in self.month
+            and self._day(t)
+        )
+
+    def next(self, after: dt.datetime) -> dt.datetime | None:
+        """The first fire after ``after``, within five years."""
+        m = after.astimezone(_UTC).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+        end = m + dt.timedelta(days=5 * 366)
+        while m < end:
+            if m.month not in self.month:
+                m = (m.replace(day=1, hour=0, minute=0) + dt.timedelta(days=32)).replace(day=1)
+                continue
+            if not self._day(m):
+                m = m.replace(hour=0, minute=0) + dt.timedelta(days=1)
+                continue
+            if m.hour not in self.hour:
+                m = m.replace(minute=0) + dt.timedelta(hours=1)
+                continue
+            if m.minute in self.minute:
+                return m
+            m += dt.timedelta(minutes=1)
+        return None
+
+
+# --- workflows ---------------------------------------------------------------------------------
+
+_RETRY_DELAY = 10.0
+_MIN_RETRY = 1.0
+_MAX_RETRY = 3600.0
+_MAX_STEP_RETRIES = 100
+_MAX_CALLS = 10_000
+_WAIT_TIMEOUT = 86400.0
+_MAX_SLEEP = 365 * 86400.0
+_ENDED = ("complete", "errored", "terminated")
+
+
+def _clamp(seconds: float) -> float:
+    return min(max(seconds, _MIN_RETRY), _MAX_RETRY)
+
+
+def _backoff(base: float, backoff: str, attempt: int) -> float:
+    n = max(attempt, 1)
+    start = _clamp(base)
+    if backoff == "constant":
+        return start
+    if backoff == "linear":
+        return _clamp(start * n)
+    return _clamp(start * 2 ** min(n - 1, 30))
+
+
+@dataclass
+class WorkflowStep:
+    """A step as the engine recorded it."""
+
+    name: str
+    #: ``complete``, ``failed``, ``sleeping`` or ``waiting``.
+    status: str
+    output: Any = None
+    error: str | None = None
+    attempts: int = 1
+
+
+#: One engine call: the body of ``POST /.opngw/v1/workflow`` → (status, answer).
+WorkflowCaller = Callable[[dict[str, Any]], "tuple[int, Any]"]
+
+
+class WorkflowInstance:
+    """One instance of a workflow in a :class:`WorkflowEngine`."""
+
+    def __init__(self, engine: WorkflowEngine, instance_id: str, params: Any) -> None:
+        self.engine = engine
+        self.id = instance_id
+        self.params = params
+        self.created_at = engine.clock.now()
+        #: ``queued``, ``running``, ``sleeping``, ``waiting``, ``retrying``, ``paused``,
+        #: ``complete``, ``errored`` or ``terminated``.
+        self.status = "queued"
+        self.output: Any = None
+        self.error: str | None = None
+        self.attempt = 0
+        self.calls = 0
+        self.next_at: dt.datetime | None = self.created_at
+        self.wait_step: str | None = None
+        self.wait_event: str | None = None
+        self.steps: dict[str, WorkflowStep] = {}
+        self.events: list[tuple[str, Any]] = []
+        self.answers: list[dict[str, Any]] = []
+        self._paused_from = "queued"
+        self._busy = False
+        self._lock = threading.RLock()
+
+    @property
+    def ended(self) -> bool:
+        return self.status in _ENDED
+
+    def due(self) -> bool:
+        with self._lock:
+            if self._busy or self.ended or self.status == "paused" or self.next_at is None:
+                return False
+            return self.next_at <= self.engine.clock.now()
+
+    def send_event(self, event_type: str, payload: Any = None) -> None:
+        """Delivers an event, as ``POST …/instances/{id}/events`` does."""
+        with self._lock:
+            if self.ended:
+                raise _finished(self.id)
+            self.events.append((event_type, json.loads(json.dumps(payload))))
+            if self.status == "waiting" and self.wait_event == event_type:
+                self.next_at = self.engine.clock.now()
+
+    def pause(self) -> None:
+        with self._lock:
+            if self.ended:
+                raise _finished(self.id)
+            if self.status != "paused":
+                self._paused_from, self.status = self.status, "paused"
+
+    def resume(self) -> None:
+        with self._lock:
+            if self.ended:
+                raise _finished(self.id)
+            if self.status == "paused":
+                self.status = self._paused_from
+
+    def terminate(self) -> None:
+        with self._lock:
+            if self.ended:
+                raise _finished(self.id)
+            self.status, self.next_at = "terminated", None
+
+    def restart(self) -> None:
+        with self._lock:
+            if self._busy:
+                raise BusyError(f"instance {self.id} is busy", code="busy", status=409)
+            self.status, self.output, self.error, self.attempt, self.calls = (
+                "queued",
+                None,
+                None,
+                0,
+                0,
+            )
+            self.next_at, self.wait_step, self.wait_event = self.engine.clock.now(), None, None
+            self.steps, self.events, self.answers = {}, [], []
+
+    def _record(self, step: WorkflowStep) -> None:
+        self.steps[step.name] = step
+        if len(self.steps) > 1024:
+            raise RuntimeError("more than 1024 steps")
+
+    def _take(self, event_type: str | None) -> tuple[bool, Any]:
+        for i, (kind, payload) in enumerate(self.events):
+            if kind == event_type:
+                del self.events[i]
+                return True, payload
+        return False, None
+
+    def _finish(self, status: str) -> None:
+        self.status, self.next_at = status, None
+
+    def call(self) -> None:
+        """One call of the engine, and what follows from its answer."""
+        with self._lock:
+            if self._busy or self.ended or self.status == "paused":
+                return
+            now = self.engine.clock.now()
+            if self.calls >= _MAX_CALLS:
+                self.error = (
+                    f"invocation_limit: the instance was called {self.calls} times, the most "
+                    "one instance may be called; retry or restart it to go on"
+                )
+                self._finish("errored")
+                return
+            if self.wait_step is not None:
+                name = self.wait_step
+                if self.status == "sleeping":
+                    self._record(WorkflowStep(name, "complete", None))
+                elif self.status == "waiting":
+                    found, payload = self._take(self.wait_event)
+                    if found:
+                        self._record(WorkflowStep(name, "complete", payload))
+                    elif self.next_at is not None and self.next_at <= now:
+                        self._record(WorkflowStep(name, "failed", error="timeout"))
+                    else:
+                        return
+                self.wait_step = self.wait_event = None
+            self.calls += 1
+            self._busy = True
+            self.status = "running"
+            steps: dict[str, Any] = {}
+            for s in self.steps.values():
+                if s.status == "complete":
+                    steps[s.name] = {"output": s.output}
+                elif s.status == "failed":
+                    steps[s.name] = (
+                        {"attempts": s.attempts}
+                        if s.error is None
+                        else {"error": s.error, "attempts": s.attempts}
+                    )
+            created = self.created_at.astimezone(_UTC)
+            body = {
+                "version": 1,
+                "workflow": self.engine.name,
+                "instance": {
+                    "id": self.id,
+                    "params": self.params,
+                    "created_at": _iso(int(created.timestamp() * 1000)),
+                },
+                "steps": steps,
+            }
+        answer: Any = None
+        problem = ""
+        try:
+            status, answer = self.engine.caller(json.loads(json.dumps(body)))
+            if status != 200:
+                problem, answer = f"status {status}: {json.dumps(answer)}", None
+        except Exception as error:  # the engine retries whatever went wrong
+            problem = str(error) or type(error).__name__
+        with self._lock:
+            self._busy = False
+            if self.status == "terminated":
+                return
+            paused = self.status == "paused"
+            if not isinstance(answer, dict) or not isinstance(answer.get("next"), dict):
+                self.attempt += 1
+                self.error = problem or "invalid answer"
+                if self.attempt > self.engine.retries:
+                    self._finish("errored")
+                else:
+                    self.status = "retrying"
+                    self.next_at = now + dt.timedelta(
+                        seconds=_backoff(_RETRY_DELAY, "exponential", self.attempt)
+                    )
+            else:
+                self.answers.append(answer)
+                self.attempt, self.error = 0, None
+                try:
+                    self._apply(answer, now)
+                except Exception as error:
+                    self.error = str(error)
+                    self._finish("errored")
+            if paused and not self.ended:
+                self._paused_from, self.status = self.status, "paused"
+
+    def _apply(self, answer: dict[str, Any], now: dt.datetime) -> None:
+        def attempts(name: str) -> int:
+            return self.steps[name].attempts + 1 if name in self.steps else 1
+
+        finished = 0
+        for done in answer.get("steps") or []:
+            name = done["name"]
+            if name in self.steps and self.steps[name].status == "complete":
+                continue
+            self._record(WorkflowStep(name, "complete", done.get("output"), None, attempts(name)))
+            finished += 1
+        n = answer["next"]
+        kind = n.get("kind")
+        if kind == "continue":
+            self.status = "queued"
+            self.next_at = now if finished else now + dt.timedelta(seconds=_MIN_RETRY)
+        elif kind == "sleep":
+            until = dt.datetime.fromisoformat(str(n["until"]).replace("Z", "+00:00"))
+            until = min(max(until, now), now + dt.timedelta(seconds=_MAX_SLEEP))
+            self._record(WorkflowStep(n["name"], "sleeping", attempts=attempts(n["name"])))
+            self.status, self.next_at, self.wait_step = "sleeping", until, n["name"]
+        elif kind == "wait":
+            found, payload = self._take(n["event"])
+            if found:
+                self._record(
+                    WorkflowStep(n["name"], "complete", payload, None, attempts(n["name"]))
+                )
+                self.status, self.next_at = "queued", now
+                return
+            self._record(WorkflowStep(n["name"], "waiting", attempts=attempts(n["name"])))
+            timeout = n["timeout_ms"] / 1000 if n.get("timeout_ms") is not None else _WAIT_TIMEOUT
+            self.status = "waiting"
+            self.next_at = now + dt.timedelta(seconds=min(timeout, _MAX_SLEEP))
+            self.wait_step, self.wait_event = n["name"], n["event"]
+        elif kind == "retry":
+            name = n["name"]
+            previous = self.steps.get(name)
+            if previous and previous.status == "failed" and previous.error is not None:
+                raise RuntimeError(
+                    f"retries_exhausted: step {name!r} failed for good after {previous.attempts} "
+                    f"attempts and was answered with retry again: {n.get('error')}"
+                )
+            if previous and previous.status == "complete":
+                raise RuntimeError(f"step {name!r} finished already and cannot be retried")
+            failed = attempts(name)
+            retries = n.get("retries") or {}
+            limit = min(retries.get("limit", self.engine.retries), _MAX_STEP_RETRIES)
+            exhausted = failed > limit
+            self._record(
+                WorkflowStep(name, "failed", None, n.get("error") if exhausted else None, failed)
+            )
+            if exhausted:
+                self.status, self.next_at = "queued", now
+            else:
+                self.status, self.error = "retrying", n.get("error")
+                delay = retries.get("delay_ms", _RETRY_DELAY * 1000) / 1000
+                self.next_at = now + dt.timedelta(
+                    seconds=_backoff(delay, retries.get("backoff", "exponential"), failed)
+                )
+        elif kind == "complete":
+            self.output = n.get("output")
+            self._finish("complete")
+        elif kind == "fail":
+            self.error = n.get("error")
+            self._finish("errored")
+        else:
+            raise RuntimeError(f"unknown next kind {kind!r}")
+
+    def run(self, *, timeouts: bool = False, max_calls: int = _MAX_CALLS + 1) -> WorkflowInstance:
+        """Calls the instance until it ends or waits for an event that has not come. On a virtual
+        clock it moves the clock to each sleep's or retry's end; on the real clock it waits.
+        ``timeouts`` lets a wait run into its timeout as well."""
+        clock = self.engine.clock
+        for _ in range(max_calls):
+            if self.ended or self.status == "paused":
+                return self
+            pending = any(kind == self.wait_event for kind, _ in self.events)
+            later = self.next_at is not None and self.next_at > clock.now()
+            if self.status == "waiting" and not pending and not timeouts and later:
+                return self
+            if later and not (self.status == "waiting" and pending) and self.next_at:
+                if clock.virtual:
+                    clock.set(self.next_at)
+                else:
+                    time.sleep((self.next_at - clock.now()).total_seconds())
+            self.call()
+        if self.ended:
+            return self
+        raise RuntimeError(f"the workflow made more than {max_calls} calls")
+
+
+class WorkflowEngine:
+    """A local stand-in for opngw's workflow engine: it keeps each instance's steps, calls the
+    workflow the way the engine does (replay plus new work) and applies the answer's ``next``
+    (sleeps, waits, retries with backoff), on a :class:`Clock` (virtual by default).
+
+    ``workflow`` is a workflow (a function ``run(event, step)`` or an object with ``run``), run in
+    this process on the engine's clock, or a caller that sends each call itself.
+    """
+
+    def __init__(
+        self,
+        workflow: Any = None,
+        *,
+        caller: WorkflowCaller | None = None,
+        name: str = "workflow",
+        retries: int = 3,
+        clock: Clock | None = None,
+    ) -> None:
+        self.name = name
+        self.retries = retries
+        self.clock = clock or Clock(dt.datetime.now(_UTC))
+        self.instances: dict[str, WorkflowInstance] = {}
+        self._lock = threading.Lock()
+        if caller is not None:
+            self.caller = caller
+        elif workflow is not None:
+
+            def call(body: dict[str, Any]) -> tuple[int, Any]:
+                return 200, run_workflow(workflow, body, now=self.clock.now)
+
+            self.caller = call
+        else:
+            raise ValueError("a workflow or a caller")
+
+    def create(self, params: Any = None, *, id: str | None = None) -> WorkflowInstance:  # noqa: A002
+        """Starts an instance with ``params``; ``id`` defaults to a random UUID."""
+        instance_id = id or str(uuid.uuid4())
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,99}", instance_id):
+            raise InvalidRequestError(
+                f"{instance_id!r} is not an instance id", code="invalid", status=400
+            )
+        with self._lock:
+            if instance_id in self.instances:
+                raise InstanceExistsError(
+                    f"instance {instance_id} exists", code="instance_exists", status=409
+                )
+            instance = WorkflowInstance(self, instance_id, json.loads(json.dumps(params)))
+            self.instances[instance_id] = instance
+        return instance
+
+    def run_due(self) -> int:
+        """Calls every instance due at the engine's time once; returns how many."""
+        with self._lock:
+            due = [i for i in self.instances.values() if i.due()]
+        for instance in due:
+            instance.call()
+        return len(due)
+
+
+_WIRE_STATUS = {"retrying": "running", "sleeping": "waiting"}
+
+
+# --- the runtime -------------------------------------------------------------------------------
+
+
+@dataclass
+class Delivery:
+    """What one queue batch came to."""
+
+    messages: int = 0
+    acked: int = 0
+    retried: int = 0
+    error: str | None = None
+
+
+@dataclass
+class _Bound:
+    name: str
+    config: Binding
+    sqlite: _SQLiteDB | None = None
+    engine: WorkflowEngine | None = None
+    settings: _QueueSettings = field(default_factory=_QueueSettings)
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    runtime: Runtime
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        pass
+
+    def _serve(self) -> None:
+        length = int(self.headers.get("content-length") or 0)
+        if self.headers.get("transfer-encoding", "").lower() == "chunked":
+            chunks = []
+            while True:
+                size = int(self.rfile.readline().strip() or b"0", 16)
+                if size == 0:
+                    self.rfile.readline()
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()
+            body = b"".join(chunks)
+        else:
+            if self.headers.get("expect", "").lower() == "100-continue":
+                self.send_response_only(100)
+                self.end_headers()
+            body = self.rfile.read(length) if length else b""
+        headers = {k.lower(): v for k, v in self.headers.items()}
+        status, out_headers, out = self.runtime._answer(self.command, self.path, headers, body)
+        self.send_response(status)
+        for k, v in out_headers.items():
+            self.send_header(k, v)
+        if "content-length" not in {k.lower() for k in out_headers}:
+            self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        if self.command != "HEAD" and status not in (204, 304):
+            self.wfile.write(out)
+
+    do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = do_PATCH = _serve
+
+
+class Runtime:
+    """A local opngw: bindings, queues, workflows and cron, behind a bindings RPC server.
+
+    ``invocations`` is the component in this process that cron fires, queue batches and workflow
+    calls reach; ``target`` a component's URL (a container) that answers
+    ``POST /.opngw/v1/{scheduled,queue,workflow}`` instead. ``token`` is the invocation token
+    (default ``OPNGW_INVOCATION_TOKEN``, else ``invocations.token``, else a random one, which
+    is also set as ``invocations.token`` when that is empty). ``host`` and ``port`` are where the
+    RPC listens (default a free loopback port; ``0.0.0.0`` serves containers).
+    """
+
+    def __init__(
+        self,
+        *,
+        bindings: Mapping[str, Binding] | None = None,
+        dir: str | None = None,  # noqa: A002
+        crons: list[str] | None = None,
+        invocations: Invocations | None = None,
+        target: str | None = None,
+        token: str | None = None,
+        clock: Clock | None = None,
+        host: str = "127.0.0.1",
+        port: int = 0,
+    ) -> None:
+        self.dir = dir
+        self.clock = clock or Clock()
+        self.invocations = invocations
+        self.target = target
+        self.crons = [Cron(c) for c in crons or []]
+        self.token = (
+            token
+            or os.environ.get(TOKEN_VARIABLE)
+            or (invocations.token if invocations else None)
+            or secrets.token_hex(24)
+        )
+        if (
+            invocations is not None
+            and not invocations.token
+            and os.environ.get(TOKEN_VARIABLE) != self.token
+        ):
+            invocations.token = self.token
+        self._state = _State(dir, self.clock)
+        self._bindings: dict[str, _Bound] = {}
+        self._fired: dict[str, dt.datetime] = {}
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        for name in sorted(bindings or {}):
+            self._add(name, (bindings or {})[name])
+        handler = type("Handler", (_Handler,), {"runtime": self})
+        self._server = http.server.ThreadingHTTPServer((host, port), handler)
+        self._server.daemon_threads = True
+        bound = self._server.server_address
+        shown = "127.0.0.1" if host in ("0.0.0.0", "") else host  # noqa: S104
+        self.url = f"http://{shown}:{bound[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        self._closed = False
+
+    def _add(self, name: str, b: Binding) -> None:
+        bound = _Bound(name, b)
+        if b.kind == "sqlite":
+            file = b.file or (os.path.join(self.dir, f"{name}.sqlite") if self.dir else None)
+            bound.sqlite = _SQLiteDB(file)
+        elif b.kind == "workflow":
+            bound.engine = self._engine(name, b)
+        elif b.kind not in ("bucket", "kv", "queue", "service", "postgres"):
+            raise ValueError(f"binding {name}: kind {b.kind!r} is not served by the dev runtime")
+        if b.consumer is not None and b.kind != "queue":
+            raise ValueError(f"binding {name}: only a queue has a consumer")
+        c = b.consumer
+        bound.settings = _QueueSettings(
+            retries=c.retries if c else 3,
+            retry_delay=c.retry_delay if c else 0,
+            dead_letter=c.dead_letter if c else None,
+            delivery_delay=b.delivery_delay,
+        )
+        self._bindings[name] = bound
+
+    def _engine(self, name: str, b: Binding) -> WorkflowEngine:
+        workflow = b.workflow or name
+        inv = self.invocations
+        if inv is not None:
+            found = inv.workflow or inv.workflows.get(workflow)
+            if found is not None:
+                return WorkflowEngine(found, name=workflow, retries=b.retries, clock=self.clock)
+
+        def caller(body: dict[str, Any]) -> tuple[int, Any]:
+            status, data = self._invoke(WORKFLOW_PATH, json.dumps(body).encode())
+            return status, json.loads(data) if data else None
+
+        return WorkflowEngine(caller=caller, name=workflow, retries=b.retries, clock=self.clock)
+
+    # --- what other processes need ---------------------------------------------------------
+
+    def bindings_json(self) -> str:
+        """The value for ``OPNGW_BINDINGS``."""
+        return json.dumps(self._discovery(), separators=(",", ":"), sort_keys=True)
+
+    def _discovery(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for name, b in self._bindings.items():
+            entry: dict[str, Any] = {"kind": b.config.kind}
+            if b.engine is not None:
+                entry["workflow"] = b.engine.name
+            out[name] = entry
+        return out
+
+    def environ(self) -> dict[str, str]:
+        """``OPNGW_BINDINGS_URL``, ``OPNGW_BINDINGS`` and ``OPNGW_INVOCATION_TOKEN`` for a
+        component in another process or a container (on another network, start the runtime
+        with ``host="0.0.0.0"`` and use host.docker.internal as the URL's host)."""
+        return {
+            "OPNGW_BINDINGS_URL": self.url,
+            "OPNGW_BINDINGS": self.bindings_json(),
+            TOKEN_VARIABLE: self.token,
+        }
+
+    def env(self) -> Env:
+        """An SDK environment whose bindings are the runtime's."""
+        configs: dict[str, BindingConfig] = {}
+        for name, b in self._bindings.items():
+            configs[name] = BindingConfig(
+                kind=b.config.kind,
+                connection_string=b.config.connection_string
+                if b.config.kind == "postgres"
+                else None,
+            )
+        return Env(url=self.url, bindings=configs, environ={})
+
+    def workflow(self, name: str) -> WorkflowEngine:
+        """The engine of a workflow binding."""
+        engine = self._bindings[name].engine
+        if engine is None:
+            raise KeyError(f"{name} is not a workflow binding")
+        return engine
+
+    # --- invocations -----------------------------------------------------------------------
+
+    def _invoke(self, path: str, body: bytes) -> tuple[int, bytes]:
+        headers = {"content-type": "application/json", "authorization": f"Bearer {self.token}"}
+        if self.invocations is not None:
+            answer = self.invocations.handle("POST", path, headers, body)
+            if answer is None:
+                return 404, b""
+            return answer.status, answer.body
+        if not self.target:
+            raise RuntimeError("no invocations target (invocations= or target=)")
+        parts = urllib.parse.urlsplit(self.target)
+        connection = http.client.HTTPConnection(parts.hostname or "", parts.port or 80, timeout=900)
+        try:
+            connection.request("POST", parts.path.rstrip("/") + path, body, headers)
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def scheduled(self, cron: str) -> None:
+        """Fires a cron trigger now (``POST /.opngw/v1/scheduled``)."""
+        self._fire(cron, self.clock.now().replace(second=0, microsecond=0))
+
+    def _fire(self, cron: str, at: dt.datetime) -> None:
+        body = {"cron": cron, "scheduled_time": int(at.timestamp() * 1000)}
+        status, data = self._invoke(SCHEDULED_PATH, json.dumps(body).encode())
+        if status != 200:
+            raise RuntimeError(f"cron {cron!r}: status {status}: {data.decode(errors='replace')}")
+
+    def deliver_queue(self, name: str) -> Delivery:
+        """Hands one batch of a queue with a consumer to the invocations target, with opngw's
+        semantics: ids neither acknowledged nor retried are acknowledged, any answer but 200
+        retries the whole batch, a message retried after its last attempt is dead."""
+        b = self._bindings[name]
+        consumer = b.config.consumer
+        if consumer is None:
+            raise ValueError(f"queue {name} has no consumer")
+        messages = self._state.queue_pull(
+            name, min(max(consumer.batch_size, 1), 100), 15 * 60_000, b.settings
+        )
+        if not messages:
+            return Delivery()
+        leases = {m["id"]: m["lease_id"] for m in messages}
+        wire = [{k: v for k, v in m.items() if k != "lease_id"} for m in messages]
+        body = json.dumps({"version": 1, "queue": name, "messages": wire}).encode()
+        delivery = Delivery(messages=len(messages))
+        answer: Any = None
+        try:
+            status, data = self._invoke(QUEUE_PATH, body)
+            if status == 200:
+                answer = json.loads(data)
+            else:
+                delivery.error = f"status {status}: {data.decode(errors='replace')}"
+        except Exception as error:
+            delivery.error = str(error)
+        acks: list[str] = []
+        retries: list[dict[str, Any]] = []
+        if not isinstance(answer, dict):
+            retries = [{"lease_id": lease} for lease in leases.values()]
+        else:
+            delivery.error = answer.get("error")
+            retried = set()
+            for r in answer.get("retry") or []:
+                if r.get("id") in leases and r["id"] not in retried:
+                    retried.add(r["id"])
+                    retries.append(
+                        {"lease_id": leases[r["id"]], "delay_seconds": r.get("delay_seconds")}
+                    )
+            acks = [lease for i, lease in leases.items() if i not in retried]
+        delivery.acked, delivery.retried = self._state.queue_ack(name, acks, retries, b.settings)
+        return delivery
+
+    def tick(self) -> bool:
+        """Does what is due at the runtime's time once: cron fires of the current minute, one
+        batch per queue with a consumer, a call of every due workflow instance. Returns whether
+        it did anything; errors of fires and batches are printed, not raised."""
+        did = False
+        minute = self.clock.now().replace(second=0, microsecond=0)
+        for c in self.crons:
+            last = self._fired.get(c.expression)
+            self._fired[c.expression] = minute
+            if last is None:
+                continue
+            t = last + dt.timedelta(minutes=1)
+            while t <= minute:
+                if minute - t <= dt.timedelta(minutes=5) and c.matches(t):
+                    did = True
+                    try:
+                        self._fire(c.expression, t)
+                    except Exception as error:
+                        print(f"opngw dev: {error}", file=sys.stderr)
+                t += dt.timedelta(minutes=1)
+        for name in sorted(self._bindings):
+            b = self._bindings[name]
+            if b.config.consumer is not None:
+                did = self.deliver_queue(name).messages > 0 or did
+            if b.engine is not None:
+                did = b.engine.run_due() > 0 or did
+        return did
+
+    def _next_due(self) -> dt.datetime | None:
+        found: list[dt.datetime] = []
+        for name, b in self._bindings.items():
+            if b.config.consumer is not None:
+                at = self._state.queue_next(name)
+                if at is not None:
+                    found.append(dt.datetime.fromtimestamp(at / 1000, _UTC))
+            if b.engine is not None:
+                for i in list(b.engine.instances.values()):
+                    if i.ended or i.status in ("paused", "waiting") or i.next_at is None:
+                        continue
+                    found.append(i.next_at)
+        return min(found) if found else None
+
+    def drain(self, max_ticks: int = 10_000) -> None:
+        """Does all work until nothing is left but waits for events and future cron fires; on a
+        virtual clock it moves the clock to the next delayed message, retry or sleep."""
+        for _ in range(max_ticks):
+            if self.tick():
+                continue
+            nxt = self._next_due()
+            if nxt is None or not self.clock.virtual or nxt <= self.clock.now():
+                return
+            self.clock.set(nxt)
+        raise RuntimeError(f"drain did not settle within {max_ticks} ticks")
+
+    def run(self, stop: threading.Event | None = None) -> None:
+        """Ticks every 250 ms (at once after a send, a new instance or an event) until ``stop``
+        is set: what opngw's control plane and runners do, in this process."""
+        stop = stop or threading.Event()
+        while not stop.is_set() and not self._closed:
+            try:
+                self.tick()
+            except Exception as error:
+                print(f"opngw dev: {error}", file=sys.stderr)
+            self._wake.wait(0.25)
+            self._wake.clear()
+
+    def start(self) -> threading.Event:
+        """Runs :meth:`run` in a daemon thread; set the returned event to stop it."""
+        stop = threading.Event()
+        threading.Thread(target=self.run, args=(stop,), daemon=True).start()
+        return stop
+
+    def close(self) -> None:
+        """Stops the server and closes the databases."""
+        if self._closed:
+            return
+        self._closed = True
+        self._server.shutdown()
+        self._server.server_close()
+        for b in self._bindings.values():
+            if b.sqlite is not None:
+                b.sqlite.db.close()
+        self._state.db.close()
+
+    def __enter__(self) -> Runtime:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    # --- the bindings RPC ------------------------------------------------------------------
+
+    def _answer(
+        self, method: str, target: str, headers: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, str], bytes]:
+        try:
+            return self._route(method, target, headers, body)
+        except OpngwError as e:
+            data = json.dumps({"error": {"code": e.code, "message": e.message}}).encode()
+            out = {"x-opngw-error": e.code, "content-type": "application/json"}
+            return e.status or 400, out, b"" if method == "HEAD" else data
+        except _Fail as f:
+            out = dict(f.headers)
+            if f.status == 304:
+                return 304, out, b""
+            out["x-opngw-error"] = f.code
+            out["content-type"] = "application/json"
+            data = json.dumps({"error": {"code": f.code, "message": f.message}}).encode()
+            return f.status, out, b"" if method == "HEAD" else data
+        except Exception as error:  # an unexpected failure is the proxy's 502
+            data = json.dumps({"error": {"code": "unavailable", "message": str(error)}}).encode()
+            return 502, {"x-opngw-error": "unavailable", "content-type": "application/json"}, data
+
+    @staticmethod
+    def _json(status: int, value: Any, extra: dict[str, str] | None = None) -> Any:
+        data = json.dumps(value, separators=(",", ":")).encode()
+        return status, {"content-type": "application/json", **(extra or {})}, data
+
+    @staticmethod
+    def _body(body: bytes) -> Any:
+        try:
+            return json.loads(body or b"{}")
+        except ValueError:
+            raise _invalid("the body is not valid JSON") from None
+
+    def _lookup(self, name: str, kind: str) -> _Bound:
+        b = self._bindings.get(name)
+        if b is None:
+            raise _Fail(404, "binding_not_found", f"no binding {name}")
+        if b.config.kind != kind:
+            raise _Fail(409, "wrong_kind", f"{name} is a {b.config.kind} binding")
+        return b
+
+    def _route(
+        self, method: str, target: str, headers: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, str], bytes]:
+        split = urllib.parse.urlsplit(target)
+        query = dict(urllib.parse.parse_qsl(split.query, keep_blank_values=True))
+        path = split.path
+        if not path.startswith("/v1/"):
+            raise _Fail(404, "unknown_call", "no such call")
+        rest = path[4:]
+        if rest == "bindings":
+            if method != "GET":
+                raise _Fail(405, "method_not_allowed", "use GET", {"allow": "GET"})
+            return self._json(200, {"version": 1, "bindings": self._discovery()})  # type: ignore[no-any-return]
+        area, _, rest = rest.partition("/")
+        raw_name, slash, tail = rest.partition("/")
+        name = urllib.parse.unquote(raw_name)
+        kinds = {
+            "sqlite": "sqlite",
+            "buckets": "bucket",
+            "postgres": "postgres",
+            "service": "service",
+            "kv": "kv",
+            "queue": "queue",
+            "workflow": "workflow",
+        }
+        if area not in kinds:
+            raise _Fail(404, "unknown_call", "no such call")
+        b = self._lookup(name, kinds[area])
+        handler = getattr(self, f"_rpc_{kinds[area]}")
+        return handler(method, b, tail if slash else None, query, headers, body, split.query)  # type: ignore[no-any-return]
+
+    def _allow(self, method: str, allowed: str) -> None:
+        if method not in allowed.split(", "):
+            raise _Fail(405, "method_not_allowed", f"use {allowed}", {"allow": allowed})
+
+    @staticmethod
+    def _limit(query: dict[str, str], name: str = "limit") -> int:
+        text = query.get(name)
+        if not text:
+            return 1000
+        try:
+            n = int(text)
+        except ValueError:
+            n = 0
+        if not 1 <= n <= 1000:
+            raise _invalid(f"{name} must be 1-1000")
+        return n
+
+    def _rpc_sqlite(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: Any,
+        headers: Any,
+        body: bytes,
+        _: str,
+    ) -> Any:
+        if tail != "query":
+            raise _Fail(404, "unknown_call", "no such call")
+        self._allow(method, "POST")
+        data = self._body(body)
+        statements = data["batch"] if isinstance(data.get("batch"), list) else [data]
+        if not 1 <= len(statements) <= 100:
+            raise _invalid("1 to 100 statements")
+        for s in statements:
+            if not isinstance(s.get("sql"), str) or not s["sql"].strip():
+                raise _invalid("sql is missing")
+        assert b.sqlite is not None
+        return self._json(200, {"results": b.sqlite.query(statements)})
+
+    def _rpc_bucket(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: dict[str, str],
+        headers: dict[str, str],
+        body: bytes,
+        _: str,
+    ) -> Any:
+        state = self._state
+        if tail in ("objects", "versions"):
+            self._allow(method, "GET")
+            limit = self._limit(query)
+            if tail == "objects":
+                return self._json(
+                    200,
+                    state.bucket_list(
+                        b.name,
+                        query.get("prefix", ""),
+                        query.get("delimiter", ""),
+                        query.get("cursor", ""),
+                        limit,
+                    ),
+                )
+            return self._json(
+                200,
+                state.bucket_versions(
+                    b.name, query.get("prefix", ""), query.get("cursor", ""), limit
+                ),
+            )
+        if tail is None or not tail.startswith("objects/"):
+            raise _Fail(404, "unknown_call", "no such call")
+        key = urllib.parse.unquote(tail[len("objects/") :], errors="strict")
+        if not 0 < len(key.encode()) <= 1024:
+            raise _invalid("a key has 1 to 1024 bytes")
+        version = query.get("version_id")
+        if version is not None and not 0 < len(version) <= 1024:
+            raise _invalid("version_id is 1 to 1024 bytes")
+        versioned = b.config.versioning
+        if method in ("GET", "HEAD"):
+            obj, data, part = state.bucket_get(b.name, key, version, headers)
+            out = {
+                "etag": f'"{obj.etag}"',
+                "last-modified": _http_date(obj.uploaded),
+                "content-length": str(len(data)),
+                "accept-ranges": "bytes",
+            }
+            out.update({h: v for h, v in obj.http.items() if v})
+            out.update({f"x-opngw-meta-{k}": v for k, v in obj.custom.items()})
+            if versioned or obj.version is not None:
+                out["x-opngw-version-id"] = obj.version_id
+            if part is not None:
+                out["content-range"] = f"bytes {part[0]}-{part[1]}/{obj.size}"
+            return 206 if part else 200, out, data
+        if method == "PUT":
+            meta = {h: headers[h] for h in _HTTP_METADATA if headers.get(h)}
+            custom: dict[str, str] = {}
+            for h, v in headers.items():
+                if h.startswith("x-opngw-meta-"):
+                    if not all(c == "\t" or 0x20 <= ord(c) <= 0x7E for c in v):
+                        raise _invalid("metadata values are ASCII")
+                    custom[h[len("x-opngw-meta-") :]] = v
+            if sum(len(k) + len(v) for k, v in custom.items()) > 2048:
+                raise _Fail(413, "too_large", "custom metadata has at most 2 KiB")
+            stored = state.bucket_put(b.name, key, body, meta, custom, headers, versioned)
+            extra = {"x-opngw-version-id": stored["version_id"]} if stored["version_id"] else {}
+            return self._json(200, stored, extra)
+        if method == "DELETE":
+            removed, marker = state.bucket_delete(b.name, key, version, versioned)
+            out = {}
+            if removed:
+                out["x-opngw-version-id"] = removed
+            if marker:
+                out["x-opngw-delete-marker"] = "true"
+            return 204, out, b""
+        raise _Fail(
+            405,
+            "method_not_allowed",
+            "use GET, HEAD, PUT, DELETE",
+            {"allow": "GET, HEAD, PUT, DELETE"},
+        )
+
+    def _rpc_postgres(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: Any,
+        headers: Any,
+        body: bytes,
+        _: str,
+    ) -> Any:
+        if tail is not None:
+            raise _Fail(404, "unknown_call", "no such call")
+        self._allow(method, "GET")
+        role = query.get("role") or "app"
+        if role not in ("app", "owner"):
+            raise _invalid("role is app or owner")
+        text = b.config.connection_string
+        if role == "owner" and b.config.owner_connection_string:
+            text = b.config.owner_connection_string
+        if not text:
+            raise _Fail(502, "unavailable", "the binding has no connection string")
+        u = urllib.parse.urlsplit(text)
+        return self._json(
+            200,
+            {
+                "connection_string": text,
+                "host": u.hostname,
+                "port": u.port or 5432,
+                "database": u.path.lstrip("/"),
+                "user": urllib.parse.unquote(u.username or ""),
+                "password": urllib.parse.unquote(u.password or ""),
+            },
+        )
+
+    def _rpc_service(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: Any,
+        headers: dict[str, str],
+        body: bytes,
+        raw_query: str,
+    ) -> Any:
+        if not b.config.target:
+            raise _Fail(503, "unavailable", "the service binding has no target")
+        u = urllib.parse.urlsplit(b.config.target)
+        path = u.path.rstrip("/") + "/" + (tail or "") + (f"?{raw_query}" if raw_query else "")
+        out_headers = {
+            k: v
+            for k, v in headers.items()
+            if k not in ("host", "connection", "transfer-encoding", "content-length", "expect")
+        }
+        out_headers["x-opngw-caller"] = "dev/local"
+        connection = http.client.HTTPConnection(u.hostname or "", u.port or 80, timeout=300)
+        try:
+            connection.request(method, path, body or None, out_headers)
+            response = connection.getresponse()
+            data = response.read()
+            back = {
+                k: v
+                for k, v in response.getheaders()
+                if k.lower() not in ("connection", "transfer-encoding", "content-length")
+            }
+            return response.status, back, data
+        except OSError as error:
+            raise _Fail(503, "unavailable", str(error)) from None
+        finally:
+            connection.close()
+
+    def _rpc_kv(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: dict[str, str],
+        headers: dict[str, str],
+        body: bytes,
+        _: str,
+    ) -> Any:
+        state = self._state
+        if tail == "keys":
+            self._allow(method, "GET")
+            return self._json(
+                200,
+                state.kv_list(
+                    b.name, query.get("prefix", ""), query.get("cursor", ""), self._limit(query)
+                ),
+            )
+        if tail is None or not tail.startswith("values/"):
+            raise _Fail(404, "unknown_call", "no such call")
+        key = urllib.parse.unquote(tail[len("values/") :])
+        if not 0 < len(key.encode()) <= 512 or "\0" in key:
+            raise _invalid("a key has 1 to 512 bytes of UTF-8 and no NUL")
+        if method == "GET":
+            value, metadata, expiration = state.kv_get(b.name, key)
+            out = {"content-type": "application/octet-stream"}
+            if metadata is not None:
+                out["x-opngw-kv-metadata"] = urllib.parse.quote(metadata, safe="")
+            if expiration is not None:
+                out["x-opngw-kv-expiration"] = str(expiration)
+            return 200, out, value
+        if method == "PUT":
+            try:
+                expiration = int(query.get("expiration") or 0)
+                ttl = int(query.get("expiration_ttl") or 0)
+            except ValueError:
+                raise _invalid("expiration and expiration_ttl are seconds") from None
+            meta = headers.get("x-opngw-kv-metadata")
+            state.kv_put(
+                b.name, key, body, urllib.parse.unquote(meta) if meta else None, expiration, ttl
+            )
+            return 204, {}, b""
+        if method == "DELETE":
+            state.kv_delete(b.name, key)
+            return 204, {}, b""
+        raise _Fail(
+            405, "method_not_allowed", "use GET, PUT, DELETE", {"allow": "GET, PUT, DELETE"}
+        )
+
+    def _rpc_queue(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: Any,
+        headers: Any,
+        body: bytes,
+        _: str,
+    ) -> Any:
+        self._allow(method, "POST")
+        data = self._body(body)
+        if tail == "messages":
+            ids = self._state.queue_send(b.name, list(data.get("messages") or []), b.settings)
+            self._wake.set()
+            return self._json(200, {"ids": ids})
+        if tail == "pull":
+            size = data.get("batch_size", 10)
+            visibility = data.get("visibility_timeout_ms", 30_000)
+            if not isinstance(size, int) or not 1 <= size <= 100:
+                raise _invalid("batch_size is 1 to 100")
+            if not isinstance(visibility, int) or not 1 <= visibility <= 12 * 3600_000:
+                raise _invalid("visibility_timeout_ms is at most 12 hours")
+            messages = self._state.queue_pull(b.name, size, visibility, b.settings)
+            return self._json(200, {"messages": messages})
+        if tail == "ack":
+            acked, retried = self._state.queue_ack(
+                b.name, list(data.get("acks") or []), list(data.get("retries") or []), b.settings
+            )
+            return self._json(200, {"acked": acked, "retried": retried})
+        raise _Fail(404, "unknown_call", "no such call")
+
+    def _rpc_workflow(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: Any,
+        headers: Any,
+        body: bytes,
+        _: str,
+    ) -> Any:
+        engine = b.engine
+        assert engine is not None
+        parts = (tail or "").split("/")
+        if parts[0] != "instances":
+            raise _Fail(404, "unknown_call", "no such call")
+        if len(parts) == 1:
+            self._allow(method, "POST")
+            data = self._body(body)
+            if len(json.dumps(data.get("params"))) > 1 << 20:
+                raise _Fail(413, "too_large", "params have at most 1 MiB")
+            instance = engine.create(data.get("params"), id=data.get("id"))
+            self._wake.set()
+            return self._json(201, {"id": instance.id, "status": "queued"})
+        instance_id = urllib.parse.unquote(parts[1])
+        found = engine.instances.get(instance_id)
+        if found is None:
+            raise _Fail(404, "instance_not_found", f"no instance {instance_id}")
+        status = _WIRE_STATUS.get(found.status, found.status)
+        if len(parts) == 2:
+            self._allow(method, "GET")
+            out: dict[str, Any] = {"id": instance_id, "status": status}
+            if found.status == "complete":
+                out["output"] = found.output
+            if found.status == "errored":
+                out["error"] = {"name": "Error", "message": found.error or "failed"}
+            return self._json(200, out)
+        if len(parts) != 3:
+            raise _Fail(404, "unknown_call", "no such call")
+        self._allow(method, "POST")
+        action = parts[2]
+        if action == "events":
+            data = self._body(body)
+            kind = data.get("type")
+            if not isinstance(kind, str) or not 1 <= len(kind) <= 256:
+                raise _invalid("type has 1 to 256 characters")
+            found.send_event(kind, data.get("payload"))
+            self._wake.set()
+            return 204, {}, b""
+        actions = {
+            "pause": found.pause,
+            "resume": found.resume,
+            "terminate": found.terminate,
+            "restart": found.restart,
+        }
+        if action not in actions:
+            raise _Fail(404, "unknown_call", "no such call")
+        actions[action]()
+        self._wake.set()
+        return self._json(
+            200, {"id": instance_id, "status": _WIRE_STATUS.get(found.status, found.status)}
+        )
+
+
+# --- local targets of BindingConfig ------------------------------------------------------------
+
+_local_lock = threading.Lock()
+_local: list[Runtime] = []
+
+
+def _serve_local(name: str, config: BindingConfig) -> BindingConfig:
+    """Serves a binding configured with ``file`` (SQLite) or ``memory`` (bucket, KV, queue) on a
+    runtime of its own, for the life of the process, and points the binding at it."""
+    if config.kind == "sqlite" and config.file:
+        binding = Binding("sqlite", file=config.file)
+    elif config.kind in ("bucket", "kv", "queue") and config.memory:
+        binding = Binding(config.kind)
+    else:
+        raise ValueError(
+            f"a {config.kind} binding has no local target (file is for sqlite, memory for "
+            "bucket, kv and queue)"
+        )
+    runtime = Runtime(bindings={name: binding})
+    with _local_lock:
+        _local.append(runtime)
+    return dataclasses.replace(config, url=runtime.url, file=None, memory=False)

@@ -137,7 +137,9 @@ own (`impl WorkflowEntrypoint for Checkout`, served by `Workflow::from_entrypoin
   Python (R2 returns a body-less object). A conditional upload sends `Expect: 100-continue` and
   `Connection: close` and streams its body only after "100 Continue": the proxy answers a failed
   condition before reading the body and closes the connection. Bodies come back as stored (no
-  decompression).
+  decompression). Versions (ADR-0107): `Object::version_id`, `GetOptions::version_id`,
+  `head_version`, `delete_version` and `list_versions` (one page by key, `"null"` in a bucket
+  without versioning).
 - **PostgreSQL:** `ConnInfo::connection_string` works with tokio-postgres
   (`tokio_postgres::connect(&dsn, NoTls)`) and sqlx (`PgPool::connect(&dsn)`). The proxy pools
   by transaction: named prepared statements pin the server connection for the session.
@@ -152,10 +154,18 @@ own (`impl WorkflowEntrypoint for Checkout`, served by `Workflow::from_entrypoin
   hibernation (`ctx.accept_web_socket(&request, &["room"])`), and
   `durable_object::forward_upgrade` hands a hyper server's upgrade to an object.
 - **Locally:** `Env::builder().url(…).binding("db", BindingConfig { connection_string: …, ..BindingConfig::new("postgres") })`,
-  or `OPNGW_BINDINGS` entries with `connectionString`, `queryUrl`/`token` or `target`.
+  or `OPNGW_BINDINGS` entries with `connectionString`, `queryUrl`/`token` or `target`. With the
+  feature `dev`, entries with `file` (SQLite) or `memory` (bucket, KV, queue) are served too.
+- **Dev runtime** (feature `dev`): `opngw::dev::Runtime::start(Options { bindings, crons,
+  invocations, clock, .. })` is a local opngw — SQLite with D1 semantics, buckets with versions,
+  KV with expiration, queues with consumers and dead-letter queues, a workflow engine, cron,
+  service and PostgreSQL bindings — behind a bindings RPC server: `runtime.env()` for this
+  process, `runtime.environ()` for another SDK or a container. On a virtual `Clock`,
+  `runtime.drain(0)` runs sleeps, retries and delayed messages to their end in milliseconds; the
+  state (`state.sqlite`) has the same tables as the other SDKs' dev runtimes.
 - **Features:** `tower` (the invocations layer), `rustls` (https endpoints for local
   development; the bindings proxy is plain HTTP inside the environment's network), `objects`
-  (Durable Object classes).
+  (Durable Object classes), `dev` (the dev runtime).
 
 ## Dependencies
 
@@ -168,7 +178,8 @@ own (`impl WorkflowEntrypoint for Checkout`, served by `Workflow::from_entrypoin
 | `serde`, `serde_json` | the RPC's JSON, typed rows, workflow outputs |
 | `tower-layer`, `tower-service` (feature `tower`) | the invocations layer |
 | `hyper-rustls` (feature `rustls`) | https with rustls and ring, no OpenSSL |
-| `rusqlite` (`bundled`, feature `objects`) | Durable Object storage in SQLite files |
+| `rusqlite` (`bundled`, features `objects`, `dev`) | Durable Object storage; the dev runtime's state |
+| `hyper` `server`, `tokio` `macros` (feature `dev`) | the dev runtime's bindings RPC server |
 
 No URL, base64, date, hash or TLS crates by default: the few helpers live in the crate. MSRV: Rust
 1.85 (edition 2024).
