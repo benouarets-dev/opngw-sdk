@@ -2,10 +2,11 @@
 # All quality gates of the opngw SDKs. Run before every commit and before tagging a release; the
 # release workflow runs it too, there is no other CI.
 #
-# The Go SDK's PostgreSQL integration tests (integration/, own module with pgx) run when
+# integration/ is an own module (pgx, modernc.org/sqlite): the Strata runtime's tests on a real
+# SQLite always run there. The Go SDK's PostgreSQL integration tests run when
 # OPNGW_SDK_TEST_PG_URL is set, or when ~/.config/opngw-dev-pg-url holds a connection URL (the
-# shared dev server; never commit it). They only connect and query, nothing is created.
-# OPNGW_SKIP_PG=1 skips them.
+# shared dev server; never commit it). The Strata test creates a schema and a role of its own
+# per run and drops them; the others only connect and query. OPNGW_SKIP_PG=1 skips them.
 #
 # The contract tests of both SDKs against a real bindings proxy (integration/contract_test.go,
 # js/sdk/test/contract.test.ts) run when OPNGW_SDK_TEST_RPC_URL points at one: opngw-agent's

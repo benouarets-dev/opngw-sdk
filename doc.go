@@ -26,6 +26,9 @@
 // Every call takes a context. Errors are *[Error] values with the RPC code and HTTP status;
 // match their category with errors.Is and the Err… sentinels (ErrObjectNotFound, ErrSQLite, …).
 //
+// The package strata of this module (github.com/benouarets-dev/opngw-sdk/strata) runs the Go
+// code that Strata, the opngw ORM, generates from its TypeScript schema.
+//
 // The module has no dependencies. Outside opngw, configure bindings with [New] and
 // [Options.Bindings], or OPNGW_BINDINGS entries with a connectionString (PostgreSQL) or a
 // queryUrl and token (SQLite through a database node's query API).

@@ -132,17 +132,44 @@ http.ListenAndServe(":8080", &opngw.Invocations{
 - Go code runs in containers; isolates (opngw ADR-0086) run JavaScript, TypeScript and Wasm with
   the TypeScript SDK.
 
-**Strata codegen for Go** comes in [opngw-strata](https://github.com/benouarets-dev/opngw-strata):
-the TypeScript schema stays the source of truth; a generator emits typed Go models and query
-functions (pgx for PostgreSQL, this module's SQLite binding for SQLite) on the same migrations.
+### Strata in Go
+
+[Strata](https://github.com/benouarets-dev/opngw-strata), the opngw ORM, keeps its schema in
+TypeScript; `strata generate go --out ./db --package db` turns it into typed Go code for the
+package `github.com/benouarets-dev/opngw-sdk/strata` of this module (standard library only):
+
+```go
+import "github.com/benouarets-dev/opngw-sdk/strata"
+
+q := db.New(strata.NewSQLite(cache))                 // the SQLite binding
+q = db.New(strata.NewSQL(sqlDB, strata.Postgres))    // database/sql: pgx (pg.Open(ctx, "pgx", …)) or SQLite
+
+c, err := q.Customers.Insert(ctx, db.CustomerInsert{Name: "Ada"})
+c, err = q.Customers.Get(ctx, c.ID)                  // strata.ErrNotFound
+rows, err := q.Customers.List(ctx, strata.Where(db.Customers.Tier.Eq(db.CustomerTierPro)),
+	strata.OrderBy(db.Customers.CreatedAt.Desc()), strata.Limit(20))
+page, err := q.Customers.Page(ctx, page.Next, 20)   // keyset pagination with an opaque cursor
+c, err = q.Customers.Update(ctx, c.ID, db.CustomerUpdate{Name: strata.Some("Grace")})
+err = q.Customers.Delete(ctx, c.ID)
+err = q.WithTenant(ctx, orgID, func(q *db.Queries) error { … }) // RLS on PostgreSQL
+```
+
+Values are stored as Strata's TypeScript runtime stores them (booleans 0/1 and ISO 8601
+timestamps on SQLite), so both read the same tables; tenancy works like `db.withTenant`
+(filters, filled-in tenant column, `set_config('app.tenant_id', …, true)` for the row-level
+security of Strata's migrations). Type mapping and design:
+[docs/go.md in opngw-strata](https://github.com/benouarets-dev/opngw-strata/blob/main/docs/go.md).
+`integration/testschema` holds code Strata generated, run against SQLite (modernc.org/sqlite),
+the SQLite binding (contract tests) and PostgreSQL.
 
 ## Layout
 
 ```
 *.go, go.mod   Go SDK: the module github.com/benouarets-dev/opngw-sdk (package opngw)
+strata/        Go runtime of the code Strata generates (package strata, same module)
 docs/          the bindings RPC contract as the SDKs use it
 js/            pnpm workspace: sdk (@opngw/sdk)
-integration/   Go integration tests against real services (own module, pgx)
+integration/   Go integration tests against real services (own module, pgx, modernc SQLite)
 scripts/       check.sh (the gate before every commit), publish.sh (release fallback),
                modzip (own Go module: builds the Go module zip like the Go proxy)
 ```
