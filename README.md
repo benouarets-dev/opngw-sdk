@@ -68,6 +68,7 @@ dsn, err := db.ConnectionString(ctx)             // or the string, e.g. for pgxp
 config, err := env.KV("config") // like Workers KV (ADR-0090)
 err = config.Put(ctx, "flags", []byte(`{"beta":true}`), &opngw.KVPutOptions{ExpirationTTL: time.Hour})
 v, err := config.Get(ctx, "flags", nil) // errors.Is(err, opngw.ErrKeyNotFound) when missing
+many, err := config.GetMany(ctx, []string{"flags", "limits"}, nil) // up to 100 keys; nil when missing
 
 jobs, err := env.Queue("jobs") // like Cloudflare Queues
 id, err := jobs.Send(ctx, map[string]int{"order": 7}, nil)
@@ -232,6 +233,7 @@ the SQLite binding (contract tests) and PostgreSQL.
 *.go, go.mod   Go SDK: the module github.com/benouarets-dev/opngw-sdk (package opngw)
 strata/        Go runtime of the code Strata generates (package strata, same module)
 docs/          the bindings RPC contract as the SDKs use it
+parity.toml    every feature per language (checked by scripts/parity.py)
 js/            pnpm workspace: sdk (@opngw/sdk)
 python/        the Python package opngw-sdk (uv project: src/opngw, tests, examples)
 rust/          the Rust crate opngw-sdk (library opngw: src, tests, examples)
@@ -245,6 +247,17 @@ The Go module is the repository root. Its zip (what `go get` downloads) holds on
 carry a `go.mod` of their own, which leaves them out of the module; dotfiles are `export-ignore`
 in `.gitattributes`. `scripts/check.sh` builds the zip like the Go proxy, fails on anything else
 and checks that those directories keep their stub `go.mod`.
+
+## Parity
+
+Every feature of one SDK exists in every language, in the same piece of work. `parity.toml`
+lists each feature with the symbols that implement it per language (TypeScript, Go, Python,
+Rust); `scripts/parity.py` (part of the gate) checks that they exist and that every public name
+of each SDK belongs to a feature. Known gaps are marked there: Durable Objects from containers
+(until the bindings proxy routes calls to objects) and the local-development and test helpers
+only TypeScript has so far (in-memory bucket, KV and queue, a local SQLite file, the mock
+bindings proxy, the workflow test engine). The gate lists them; the release runs the check
+strictly and refuses to publish while a tracked gap is open.
 
 ## Development
 

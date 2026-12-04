@@ -16,6 +16,11 @@
 # Python (python/, the package opngw-sdk) runs through uv: ruff, mypy --strict, pytest on the
 # oldest supported Python (3.10) and on uv's default, and a build of the sdist and wheel.
 #
+# Parity (parity.toml, scripts/parity.py): every feature of one SDK exists in every language.
+# The check fails on a symbol the manifest names but the code lacks, on a feature without an
+# entry for a language, and on a public name in no feature; tracked gaps are listed, and fail
+# only with OPNGW_PARITY_STRICT=1, which the release workflow sets (no release with a gap).
+#
 # Rust (rust/, the crate opngw-sdk): cargo fmt --check, clippy -D warnings and the tests with
 # every feature and without any, rustdoc without warnings, the MSRV (rust-version in Cargo.toml)
 # when that toolchain is installed (`rustup toolchain install <msrv> --profile minimal`; the
@@ -35,6 +40,9 @@ require pnpm "brew install pnpm"
 require go "brew install go"
 require uv "brew install uv"
 require cargo "brew install rustup && rustup default stable"
+
+step "Parity of the SDKs (parity.toml)"
+uv run --no-project --python '>=3.11' scripts/parity.py ${OPNGW_PARITY_STRICT:+--strict}
 
 step "Go: formatting"
 unformatted="$(git ls-files -co --exclude-standard -- '*.go' | xargs gofmt -l)"

@@ -102,6 +102,8 @@ jobs:
           rustup default stable
           rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' rust/Cargo.toml)" --profile minimal
       - name: Gate (scripts/check.sh)
+        env:
+          OPNGW_PARITY_STRICT: "1" # no release while a feature is missing in a language
         run: scripts/check.sh
       - name: Publish to npm
         working-directory: js/sdk
