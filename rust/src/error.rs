@@ -52,8 +52,12 @@ pub enum ErrorKind {
     Timeout,
     /// An error of the SQLite query API (`400 sql`, `denied`, …), passed on by the proxy.
     Sqlite,
-    /// `unsupported_in_containers`: the binding exists, a container cannot use it.
+    /// `unsupported_value`: a value Durable Object RPC and storage cannot carry (opngw ADR-0121
+    /// §4), refused by the SDK or the proxy.
     Unsupported,
+    /// An exception a Durable Object's method threw ([`Error::object_name`],
+    /// [`Error::object_message`]; opngw ADR-0121 §6).
+    Object,
     /// The environment's configuration is missing or invalid (no `OPNGW_BINDINGS_URL`, …).
     Configuration,
     /// Any other code (a newer proxy).
@@ -86,7 +90,8 @@ impl ErrorKind {
             "not_modified" => return Self::NotModified,
             "range_not_satisfiable" => return Self::RangeNotSatisfiable,
             "too_large" => return Self::TooLarge,
-            "unavailable" => return Self::Unavailable,
+            "unavailable" | "overloaded" => return Self::Unavailable,
+            "unsupported_value" => return Self::Unsupported,
             "timeout" => return Self::Timeout,
             "unknown_call" => return Self::UnknownCall,
             "method_not_allowed" => return Self::MethodNotAllowed,
@@ -102,7 +107,6 @@ impl ErrorKind {
             "instance_exists" => Self::InstanceExists,
             "instance_finished" => Self::InstanceFinished,
             "busy" => Self::Busy,
-            "unsupported_in_containers" => Self::Unsupported,
             _ => Self::Other,
         }
     }
@@ -166,6 +170,23 @@ impl Error {
 
     pub(crate) fn set_allow(&mut self, allow: String) {
         self.inner.allow = Some(allow);
+    }
+
+    /// The exception a Durable Object's method threw: its remote name (`Error`, `TypeError`, a
+    /// class of the application) and message. Return it from a method of a class to throw it
+    /// with that name.
+    pub fn object(name: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Object, name, message)
+    }
+
+    /// The remote name of a Durable Object's exception ([`ErrorKind::Object`]).
+    pub fn object_name(&self) -> Option<&str> {
+        (self.inner.kind == ErrorKind::Object).then_some(self.inner.code.as_str())
+    }
+
+    /// The remote message of a Durable Object's exception ([`ErrorKind::Object`]).
+    pub fn object_message(&self) -> Option<&str> {
+        (self.inner.kind == ErrorKind::Object).then_some(self.inner.message.as_str())
     }
 
     /// The category.
@@ -238,6 +259,9 @@ impl fmt::Debug for Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.inner.kind == ErrorKind::Object {
+            return write!(f, "{}: {}", self.inner.code, self.inner.message);
+        }
         let text = if self.inner.message.is_empty() {
             &self.inner.code
         } else {

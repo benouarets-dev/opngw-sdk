@@ -75,6 +75,32 @@ where
     }
 
     fn call(&mut self, request: Request<ReqBody>) -> Self::Future {
+        if self
+            .invocations
+            .is_object_call(request.uri().path(), request.headers())
+        {
+            let invocations = self.invocations.clone();
+            return Box::pin(async move {
+                let (parts, body) = request.into_parts();
+                let collected = body.collect().await.map(|c| c.to_bytes()).ok();
+                let answer = match collected {
+                    Some(bytes) => invocations
+                        .handle(&parts.method, parts.uri.path(), &parts.headers, &bytes)
+                        .await
+                        .unwrap_or_else(unreachable_answer),
+                    None => InvocationResponse {
+                        status: 400,
+                        body: Bytes::from_static(
+                            br#"{"error":{"code":"bad_request","message":"the body broke off"}}"#,
+                        ),
+                        headers: json_headers(),
+                    },
+                };
+                Ok(answer
+                    .into_http()
+                    .map(|b| Full::new(b).map_err(|e| match e {}).boxed_unsync()))
+            });
+        }
         if !is_invocation(request.method(), request.uri().path()) {
             let clone = self.inner.clone();
             let mut inner = std::mem::replace(&mut self.inner, clone);
@@ -111,6 +137,7 @@ where
                     body: Bytes::from_static(
                         br#"{"error":{"code":"bad_request","message":"the body broke off"}}"#,
                     ),
+                    headers: json_headers(),
                 },
             };
             Ok(answer
@@ -124,5 +151,15 @@ fn unreachable_answer() -> InvocationResponse {
     InvocationResponse {
         status: 404,
         body: Bytes::from_static(b"{}"),
+        headers: json_headers(),
     }
+}
+
+fn json_headers() -> http::HeaderMap {
+    let mut h = http::HeaderMap::new();
+    h.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    );
+    h
 }

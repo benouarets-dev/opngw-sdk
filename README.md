@@ -299,8 +299,7 @@ and checks that those directories keep their stub `go.mod`.
 Every feature of one SDK exists in every language, in the same piece of work. `parity.toml`
 lists each feature with the symbols that implement it per language (TypeScript, Go, Python,
 Rust); `scripts/parity.py` (part of the gate) checks that they exist and that every public name
-of each SDK belongs to a feature. Known gaps are marked there: Durable Objects from containers
-(until the bindings proxy routes calls to objects) and the local-development and test helpers
+of each SDK belongs to a feature. Known gaps are marked there: the local-development and test helpers
 only TypeScript has so far (in-memory bucket, KV and queue, a local SQLite file, the mock
 bindings proxy, the workflow test engine). The gate lists them; the release runs the check
 strictly and refuses to publish while a tracked gap is open.

@@ -47,6 +47,8 @@ pub const SCHEDULED_PATH: &str = "/.opngw/v1/scheduled";
 pub const WORKFLOW_PATH: &str = "/.opngw/v1/workflow";
 /// The path of queue batches.
 pub const QUEUE_PATH: &str = "/.opngw/v1/queue";
+/// The root of the object protocol a class host serves (opngw ADR-0121 §4).
+pub const OBJECTS_PATH: &str = "/.opngw/v1/objects";
 /// The variable that holds the token the runner sends.
 pub const TOKEN_VARIABLE: &str = "OPNGW_INVOCATION_TOKEN";
 pub use crate::workflows::MAX_INVOCATION_BODY;
@@ -63,27 +65,44 @@ pub struct ScheduledController {
     pub scheduled_time: SystemTime,
 }
 
-/// An answer to an invocation (always JSON).
+/// An answer to an invocation (JSON), or of the object protocol (any answer of an object).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvocationResponse {
     /// The status.
     pub status: u16,
-    /// The JSON body.
+    /// The body.
     pub body: Bytes,
+    /// The headers (`content-type: application/json` for invocations).
+    pub headers: HeaderMap,
 }
 
 impl InvocationResponse {
-    fn problem(status: u16, code: &str, message: &str) -> Self {
+    pub(crate) fn problem(status: u16, code: &str, message: &str) -> Self {
         Self::json(
             status,
             &json!({ "error": { "code": code, "message": message } }),
         )
     }
 
-    fn json(status: u16, value: &Json) -> Self {
+    pub(crate) fn json(status: u16, value: &Json) -> Self {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
         Self {
             status,
             body: Bytes::from(serde_json::to_vec(value).unwrap_or_default()),
+            headers,
+        }
+    }
+
+    #[cfg_attr(not(feature = "objects"), allow(dead_code))]
+    pub(crate) fn empty(status: u16) -> Self {
+        Self {
+            status,
+            body: Bytes::new(),
+            headers: HeaderMap::new(),
         }
     }
 
@@ -92,10 +111,7 @@ impl InvocationResponse {
         let mut res = http::Response::new(self.body);
         *res.status_mut() = http::StatusCode::from_u16(self.status)
             .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
-        res.headers_mut().insert(
-            http::header::CONTENT_TYPE,
-            http::HeaderValue::from_static("application/json"),
-        );
+        *res.headers_mut() = self.headers;
         res
     }
 }
@@ -131,6 +147,18 @@ pub struct Invocations {
     workflow: Option<Workflow>,
     workflows: HashMap<String, Workflow>,
     token: Option<String>,
+    #[cfg(feature = "objects")]
+    objects: Objects,
+}
+
+/// The Durable Object classes of [`Invocations`] and their host, built on first use.
+#[cfg(feature = "objects")]
+#[derive(Clone, Default)]
+struct Objects {
+    classes: HashMap<String, crate::objects::Constructor>,
+    env: Option<crate::Env>,
+    dir: Option<std::path::PathBuf>,
+    host: Arc<std::sync::OnceLock<crate::objects::ObjectHost>>,
 }
 
 impl fmt::Debug for Invocations {
@@ -219,21 +247,58 @@ impl Invocations {
         self
     }
 
-    /// Answers an invocation; `None` for any other request (pass it to the application).
-    pub async fn handle(
-        &self,
-        method: &Method,
-        path: &str,
-        headers: &HeaderMap,
-        body: &[u8],
-    ) -> Option<InvocationResponse> {
-        if !is_invocation(method, path) {
-            return None;
-        }
-        Some(self.answer(path, headers, body).await)
+    /// Registers a Durable Object class under its name (the manifest's `class_name`; opngw
+    /// ADR-0121, feature `objects`). The object protocol under `/.opngw/v1/objects` is answered
+    /// with the token; without it those paths are the application's.
+    #[cfg(feature = "objects")]
+    pub fn object<T: crate::objects::DurableObject>(mut self, name: impl Into<String>) -> Self {
+        self.objects
+            .classes
+            .insert(name.into(), crate::objects::constructor::<T>());
+        self.objects.host = Arc::default();
+        self
     }
 
-    async fn answer(&self, path: &str, headers: &HeaderMap, body: &[u8]) -> InvocationResponse {
+    /// The env the classes get (default [`Env::from_env`](crate::Env::from_env)).
+    #[cfg(feature = "objects")]
+    pub fn objects_env(mut self, env: crate::Env) -> Self {
+        self.objects.env = Some(env);
+        self.objects.host = Arc::default();
+        self
+    }
+
+    /// The objects directory (default `OPNGW_OBJECTS_DIR`, or `/var/lib/opngw-objects`).
+    #[cfg(feature = "objects")]
+    pub fn objects_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.objects.dir = Some(dir.into());
+        self.objects.host = Arc::default();
+        self
+    }
+
+    /// The host of the registered classes, built on first use.
+    #[cfg(feature = "objects")]
+    pub fn object_host(&self) -> crate::Result<crate::objects::ObjectHost> {
+        if let Some(host) = self.objects.host.get() {
+            return Ok(host.clone());
+        }
+        let env = match &self.objects.env {
+            Some(env) => env.clone(),
+            None => crate::Env::from_env()?,
+        };
+        Ok(self
+            .objects
+            .host
+            .get_or_init(|| {
+                crate::objects::ObjectHost::new(
+                    self.objects.classes.clone(),
+                    env,
+                    self.objects.dir.clone(),
+                )
+            })
+            .clone())
+    }
+
+    fn valid_token(&self, headers: &HeaderMap) -> bool {
         let token = self
             .token
             .clone()
@@ -242,7 +307,53 @@ impl Invocations {
         let given = headers
             .get(http::header::AUTHORIZATION)
             .map_or(&b""[..], |v| v.as_bytes());
-        if token.is_empty() || !constant_time_eq(given, format!("Bearer {token}").as_bytes()) {
+        !token.is_empty() && constant_time_eq(given, format!("Bearer {token}").as_bytes())
+    }
+
+    /// Whether a request belongs to the object protocol: classes registered, the path under
+    /// `/.opngw/v1/objects` and the token valid.
+    pub fn is_object_call(&self, path: &str, headers: &HeaderMap) -> bool {
+        #[cfg(feature = "objects")]
+        {
+            let path = path.split('?').next().unwrap_or_default();
+            !self.objects.classes.is_empty()
+                && (path == OBJECTS_PATH || path.starts_with("/.opngw/v1/objects/"))
+                && self.valid_token(headers)
+        }
+        #[cfg(not(feature = "objects"))]
+        {
+            let _ = (path, headers);
+            false
+        }
+    }
+
+    /// Answers an invocation or a request of the object protocol; `None` for any other request
+    /// (pass it to the application).
+    pub async fn handle(
+        &self,
+        method: &Method,
+        path: &str,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Option<InvocationResponse> {
+        #[cfg(feature = "objects")]
+        if self.is_object_call(path, headers) {
+            return Some(match self.object_host() {
+                Ok(host) => {
+                    host.handle(method, path, headers, Bytes::copy_from_slice(body))
+                        .await
+                }
+                Err(e) => InvocationResponse::problem(500, "not_configured", e.message()),
+            });
+        }
+        if !is_invocation(method, path) {
+            return None;
+        }
+        Some(self.answer(path, headers, body).await)
+    }
+
+    async fn answer(&self, path: &str, headers: &HeaderMap, body: &[u8]) -> InvocationResponse {
+        if !self.valid_token(headers) {
             return InvocationResponse::problem(
                 401,
                 "unauthorized",

@@ -141,28 +141,36 @@ own (`impl WorkflowEntrypoint for Checkout`, served by `Workflow::from_entrypoin
 - **PostgreSQL:** `ConnInfo::connection_string` works with tokio-postgres
   (`tokio_postgres::connect(&dsn, NoTls)`) and sqlx (`PgPool::connect(&dsn)`). The proxy pools
   by transaction: named prepared statements pin the server connection for the session.
-- **Durable Objects** (ADR-0091) live in isolates. `env.durable_object(name)` returns a namespace
-  shaped like the TypeScript binding (`id_from_name`, `get`, `get_by_name`, `stub.fetch`); in
-  containers every use fails with `ErrorKind::Unsupported` (`unsupported_in_containers`) until
-  the proxy has a route for objects.
+- **Durable Objects** (ADR-0121): `env.durable_object(name)` reaches a namespace whose class runs
+  in an isolate or a class host: `ns.get_by_name("lobby").call("increment", (1,))` (a
+  `serde_json::Value`; `call_as::<T>`), `stub.fetch(request)`; a remote exception is
+  `ErrorKind::Object` with `object_name()` and `object_message()`. Classes of your own implement
+  `opngw::objects::DurableObject` (feature `objects`: `new`, `fetch`, `rpc(method, args)`,
+  `alarm`, the WebSocket handlers) and are registered with
+  `Invocations::new().object::<Counter>("Counter")`; their storage (`ctx.storage()`: key-value,
+  `sql().exec`, `transaction`, alarms) is synchronous SQLite in workerd's layout, WebSockets use
+  hibernation (`ctx.accept_web_socket(&request, &["room"])`), and
+  `durable_object::forward_upgrade` hands a hyper server's upgrade to an object.
 - **Locally:** `Env::builder().url(…).binding("db", BindingConfig { connection_string: …, ..BindingConfig::new("postgres") })`,
   or `OPNGW_BINDINGS` entries with `connectionString`, `queryUrl`/`token` or `target`.
 - **Features:** `tower` (the invocations layer), `rustls` (https endpoints for local
-  development; the bindings proxy is plain HTTP inside the environment's network).
+  development; the bindings proxy is plain HTTP inside the environment's network), `objects`
+  (Durable Object classes).
 
 ## Dependencies
 
 | Crate | Why |
 | --- | --- |
-| `tokio` (`rt`, `time`, `sync`) | the runtime the SDK is async on; timeouts, step tasks |
+| `tokio` (`rt`, `time`, `sync`, `net`, `io-util`) | the runtime the SDK is async on; timeouts, step tasks, WebSocket forwarding |
 | `hyper`, `hyper-util` (`client-legacy`, `http1`) | HTTP/1.1 client with a connection pool, "100 Continue" callbacks |
 | `http`, `http-body`, `http-body-util` | request/response types shared with axum, tower and hyper |
 | `bytes`, `futures-core`, `pin-project-lite` | bodies and streams (already in hyper's tree) |
 | `serde`, `serde_json` | the RPC's JSON, typed rows, workflow outputs |
 | `tower-layer`, `tower-service` (feature `tower`) | the invocations layer |
 | `hyper-rustls` (feature `rustls`) | https with rustls and ring, no OpenSSL |
+| `rusqlite` (`bundled`, feature `objects`) | Durable Object storage in SQLite files |
 
-No URL, base64, date or TLS crates by default: the few helpers live in the crate. MSRV: Rust
+No URL, base64, date, hash or TLS crates by default: the few helpers live in the crate. MSRV: Rust
 1.85 (edition 2024).
 
 ## License

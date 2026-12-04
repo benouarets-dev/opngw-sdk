@@ -33,6 +33,8 @@ mod env;
 mod error;
 pub mod invocations;
 pub mod kv;
+#[cfg(feature = "objects")]
+pub mod objects;
 pub mod postgres;
 pub mod queue;
 mod rpc;

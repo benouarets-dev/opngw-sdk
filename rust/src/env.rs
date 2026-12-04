@@ -62,8 +62,12 @@ pub struct BindingConfig {
     pub target: Option<String>,
     /// A Durable Object namespace: its class …
     pub class_name: Option<String>,
-    /// … and the isolate component that exports it.
+    /// … the component whose class it is …
     pub component: Option<String>,
+    /// … where it runs (`isolate` or `container`) …
+    pub runtime: Option<String>,
+    /// … and its storage key, from which ids are computed (ADR-0121 §6).
+    pub unique_key: Option<String>,
     /// The workflow component a workflow binding starts instances of.
     pub workflow: Option<String>,
     /// A local SQLite file of the TypeScript SDK; refused here.
@@ -116,6 +120,8 @@ impl BindingConfig {
             target: text("target"),
             class_name: text("class_name"),
             component: text("component"),
+            runtime: text("runtime"),
+            unique_key: text("unique_key"),
             workflow: text("workflow"),
             file: text("file"),
             memory: v.get("memory") == Some(&Json::Bool(true)),
@@ -136,6 +142,8 @@ impl fmt::Debug for BindingConfig {
             ("target", &self.target),
             ("class_name", &self.class_name),
             ("component", &self.component),
+            ("runtime", &self.runtime),
+            ("unique_key", &self.unique_key),
             ("workflow", &self.workflow),
             ("file", &self.file),
         ] {
@@ -460,19 +468,12 @@ impl Env {
         Service::new(self.clone(), name, self.binding(name, "service")?)
     }
 
-    /// The Durable Object namespace of that name (opngw ADR-0091), shaped like the TypeScript
-    /// SDK's namespace binding.
-    ///
-    /// Containers have no client for the objects yet: the namespace's name, class and component
-    /// are readable, and every use that needs an object fails with [`ErrorKind::Unsupported`]
-    /// and the code `unsupported_in_containers` (see [`durable_object`](crate::durable_object)).
+    /// The Durable Object namespace of that name (opngw ADR-0091, ADR-0121), whether its class
+    /// runs in an isolate or in a class host (see [`durable_object`](crate::durable_object)).
     /// A missing binding is [`ErrorKind::BindingNotFound`], another kind
-    /// [`ErrorKind::WrongKind`].
+    /// [`ErrorKind::WrongKind`], one without `unique_key` [`ErrorKind::Configuration`].
     pub fn durable_object(&self, name: &str) -> Result<DurableObjectNamespace> {
-        Ok(DurableObjectNamespace::new(
-            name,
-            self.binding(name, "durable_object")?,
-        ))
+        DurableObjectNamespace::new(self.clone(), name, self.binding(name, "durable_object")?)
     }
 }
 
@@ -513,17 +514,12 @@ mod tests {
         let missing = env.kv("nope").unwrap_err();
         assert_eq!(missing.kind(), ErrorKind::BindingNotFound);
         assert!(missing.message().contains("cache, db, extra"));
-        let rooms = env.durable_object("rooms").unwrap();
-        assert_eq!(
-            (rooms.class_name(), rooms.component()),
-            (Some("Room"), Some("chat"))
-        );
-        let e = rooms.id_from_name("lobby").unwrap_err();
+        // No unique_key: a runner before agent 0.1.6.
+        let e = env.durable_object("rooms").unwrap_err();
         assert_eq!(
             (e.kind(), e.code()),
-            (ErrorKind::Unsupported, "unsupported_in_containers")
+            (ErrorKind::Configuration, "not_configured")
         );
-        assert!(e.message().contains("chat"));
         assert_eq!(
             env.durable_object("cache").unwrap_err().kind(),
             ErrorKind::WrongKind

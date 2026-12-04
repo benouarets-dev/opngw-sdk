@@ -244,6 +244,11 @@ pub struct Row {
 }
 
 impl Row {
+    #[cfg(feature = "objects")]
+    pub(crate) fn new(columns: Arc<[String]>, values: Vec<Value>) -> Self {
+        Self { columns, values }
+    }
+
     /// The column names.
     pub fn columns(&self) -> &[String] {
         &self.columns
