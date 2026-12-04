@@ -8,8 +8,9 @@ services of their environment. **Strata**, the opngw ORM, has its own repository
 | --- | --- | --- | --- |
 | TypeScript / JavaScript | `@opngw/sdk` | [`js/sdk`](js/sdk) | 0.1 |
 | Go | `github.com/benouarets-dev/opngw-sdk` (package `opngw`) | repository root | 0.1 |
+| Python | `opngw-sdk` on PyPI (import `opngw`) | [`python`](python) | 0.1 |
 
-Python, Rust, .NET and Java follow, organized like the TypeScript and Go SDKs.
+Rust, .NET and Java follow, organized like the other SDKs.
 
 The runner injects `OPNGW_BINDINGS_URL` and `OPNGW_BINDINGS` into every component; the SDKs speak
 the bindings RPC (version 1) of opngw's ADR-0083 ([as the SDKs read it](docs/contract.md)) to
@@ -132,6 +133,33 @@ http.ListenAndServe(":8080", &opngw.Invocations{
 - Go code runs in containers; isolates (opngw ADR-0086) run JavaScript, TypeScript and Wasm with
   the TypeScript SDK.
 
+## Python
+
+```sh
+pip install opngw-sdk   # or: uv add opngw-sdk
+```
+
+```python
+import opngw
+
+env = opngw.from_env()  # OPNGW_BINDINGS_URL, OPNGW_BINDINGS; opngw.aio.from_env() for asyncio
+rows = env.sqlite("cache").prepare("select * from carts where id = ?").bind(7).all().results
+env.bucket("files").put("receipts/7.pdf", pdf)          # get/head/list with R2's conditions
+dsn = env.postgres("db").connection_string()            # for psycopg (prepare_threshold=None)
+env.kv("config").put("flags", "{}", expiration_ttl=3600)
+env.queue("jobs").send({"order": 7})
+env.workflow("checkout").create(id="order-7", params={"order": 7})
+env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})
+
+app = opngw.Invocations(scheduled=clean_up, queue=ship, workflow=checkout).asgi(fastapi_app)
+```
+
+Python 3.10+, typed, no dependencies (the standard library's `http.client`); the same feature
+set and error categories as Go (one exception class per code), an `async` twin of every binding
+(`opngw.aio`, worker threads), and `Invocations` for cron fires, queue consumers and durable
+workflows as ASGI or WSGI middleware. See [`python/README.md`](python/README.md) and the
+FastAPI and Flask examples in [`python/examples`](python/examples).
+
 ### Strata in Go
 
 [Strata](https://github.com/benouarets-dev/opngw-strata), the opngw ORM, keeps its schema in
@@ -169,23 +197,28 @@ the SQLite binding (contract tests) and PostgreSQL.
 strata/        Go runtime of the code Strata generates (package strata, same module)
 docs/          the bindings RPC contract as the SDKs use it
 js/            pnpm workspace: sdk (@opngw/sdk)
+python/        the Python package opngw-sdk (uv project: src/opngw, tests, examples)
 integration/   Go integration tests against real services (own module, pgx, modernc SQLite)
 scripts/       check.sh (the gate before every commit), publish.sh (release fallback),
                modzip (own Go module: builds the Go module zip like the Go proxy)
 ```
 
 The Go module is the repository root. Its zip (what `go get` downloads) holds only Go sources,
-`go.mod`, `README.md` and `LICENSE`: `js/`, `docs/`, `integration/` and `scripts/` carry a
-`go.mod` of their own, which leaves them out of the module; dotfiles are `export-ignore` in
-`.gitattributes`. `scripts/check.sh` builds the zip like the Go proxy and fails on anything else.
+`go.mod`, `README.md` and `LICENSE`: `js/`, `python/`, `docs/`, `integration/` and `scripts/`
+carry a `go.mod` of their own, which leaves them out of the module; dotfiles are `export-ignore`
+in `.gitattributes`. `scripts/check.sh` builds the zip like the Go proxy, fails on anything else
+and checks that those directories keep their stub `go.mod`.
 
 ## Development
 
 ```sh
 scripts/check.sh            # Go: gofmt, vet, tests, staticcheck, integration, module zip;
-                            # JS: install, prettier, eslint, typecheck, tests, build; gitleaks
+                            # JS: install, prettier, eslint, typecheck, tests, build;
+                            # Python: ruff, mypy --strict, pytest (3.10 and newest), build; gitleaks
 go test ./...               # Go tests only
 cd js && pnpm test          # JS tests only
+cd python && uv run pytest  # Python tests only
+scripts/contract-tests.sh <url>  # Go, TypeScript and Python against opngw-agent's RPC test server
 ```
 
 The PostgreSQL integration tests run when `OPNGW_SDK_TEST_PG_URL` is set or
@@ -193,16 +226,20 @@ The PostgreSQL integration tests run when `OPNGW_SDK_TEST_PG_URL` is set or
 
 ## Release
 
-One tag `vX.Y.Z` releases both SDKs with the same version: `@opngw/sdk` on npm and the Go module
-(whose version is the tag itself). `@opngw/strata` is released on its own.
+One tag `vX.Y.Z` releases all SDKs with the same version: `@opngw/sdk` on npm, `opngw-sdk` on
+PyPI and the Go module (whose version is the tag itself). `@opngw/strata` is released on its own.
 
-1. Raise `version` in `js/sdk/package.json` (`X.Y.Z`, or `X.Y.Z-beta.N` for a beta) and commit.
+1. Raise `version` in `js/sdk/package.json` (`X.Y.Z`, or `X.Y.Z-beta.N` for a beta) and, in PEP
+   440 form (`X.Y.Z`, `X.Y.ZbN`), `version` in `python/pyproject.toml` and `__version__` in
+   `python/src/opngw/__init__.py` (the gate refuses a mismatch), and commit.
 2. Run `scripts/check.sh`, then tag and push: `git tag -a vX.Y.Z -m "opngw SDK X.Y.Z"`,
    `git push origin vX.Y.Z`.
 3. The workflow `.github/workflows/release.yml` checks the tag against `js/sdk/package.json`, runs
    `go vet` and `go test`, the gate, and `npm publish --access public --provenance` for `js/sdk`
    under the dist-tag `latest`, or `beta` for a prerelease. It authenticates with npm trusted
-   publishing (OIDC, no stored token); the secret `NPM_TOKEN` is only a fallback. Last, it asks
+   publishing (OIDC, no stored token); the secret `NPM_TOKEN` is only a fallback. Then it builds
+   `python/` with `uv build` and uploads the sdist and wheel to PyPI with
+   `pypa/gh-action-pypi-publish` (trusted publishing, OIDC, with attestations). Last, it asks
    proxy.golang.org for the tag, so `go get …@vX.Y.Z` and pkg.go.dev see it right away (a
    prerelease tag `vX.Y.Z-beta.N` is a Go prerelease too: `@latest` skips it).
 
@@ -220,9 +257,20 @@ then trust this workflow:
 npm trust github @opngw/sdk --repo benouarets-dev/opngw-sdk --file release.yml --allow-publish
 ```
 
+One-time setup on PyPI (no token is ever stored; the name `opngw-sdk` was free on 2026-12-04):
+
+1. Sign in on [pypi.org](https://pypi.org) (account with 2FA), open *Your account → Publishing*
+   and add a **pending publisher** for GitHub: PyPI project name `opngw-sdk`, owner
+   `benouarets-dev`, repository `opngw-sdk`, workflow `release.yml`, environment left empty.
+   A pending publisher does not reserve the name: until the first upload, someone else could
+   still take it, so push the first tag soon after.
+2. Push the first tag: the workflow's upload creates the project and turns the pending publisher
+   into a normal one. Optionally add co-maintainers on the project page afterwards.
+
 Fallback from a machine: `scripts/publish.sh` (gate, `npm publish`, local tag; no provenance).
 `OPNGW_PUBLISH_DRY_RUN=1 scripts/publish.sh` shows what would be published. Pushing the tag
-publishes the Go module.
+publishes the Go module. It does not upload to PyPI: if the workflow cannot, `cd python && uv build && uv publish` with
+a project-scoped PyPI API token (`UV_PUBLISH_TOKEN`) is the manual way.
 
 ## License
 

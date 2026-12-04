@@ -1,9 +1,10 @@
-# Release of the opngw SDKs: one tag v<version> releases @opngw/sdk (js/sdk, npm with provenance)
-# and the Go module github.com/benouarets-dev/opngw-sdk (the repository root, whose version is the
-# tag itself). The workflow checks the tag against js/sdk/package.json, runs the Go checks and the
-# gate (scripts/check.sh), publishes to npm and asks the Go proxy for the new version so it is
-# fetchable and listed on pkg.go.dev right away. This is the only workflow; quality gates
-# otherwise stay local.
+# Release of the opngw SDKs: one tag v<version> releases @opngw/sdk (js/sdk, npm with provenance),
+# opngw-sdk on PyPI (python/, the same version in PEP 440 form: X.Y.Z-beta.N is X.Y.ZbN) and the
+# Go module github.com/benouarets-dev/opngw-sdk (the repository root, whose version is the tag
+# itself). The workflow checks the tag against js/sdk/package.json (the gate checks python/
+# against it), runs the Go checks and the gate (scripts/check.sh), publishes to npm and PyPI and
+# asks the Go proxy for the new version so it is fetchable and listed on pkg.go.dev right away.
+# This is the only workflow; quality gates otherwise stay local.
 #
 # Channels: a tag vX.Y.Z publishes under the npm dist-tag `latest`; a tag with a prerelease suffix,
 # e.g. vX.Y.Z-beta.N, under `beta`.
@@ -12,6 +13,9 @@
 # once per package with `npm trust github <package> --repo <owner/repo> --file release.yml
 # --allow-publish` (npm >= 11.15, the package must exist, so the very first version is published
 # with scripts/publish.sh). No token is stored then. Fallback: the repository secret NPM_TOKEN.
+# PyPI: trusted publishing (OIDC) as well, through a publisher registered once on pypi.org for
+# this repository and workflow file (README, "One-time setup on PyPI"); no token at all, and the
+# action uploads PEP 740 attestations.
 name: release
 
 on:
@@ -38,7 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      id-token: write # npm trusted publishing and provenance
+      id-token: write # npm and PyPI trusted publishing, provenance and attestations
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,6 +82,10 @@ jobs:
           go test -count=1 ./...
       - name: npm with trusted publishing, pnpm
         run: npm install -g npm@11.21.3 pnpm@11.17.0
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.13.9"
+          enable-cache: false
       - name: Gate (scripts/check.sh)
         run: scripts/check.sh
       - name: Publish to npm
@@ -85,6 +93,13 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --access public --provenance --tag "${{ steps.version.outputs.dist_tag }}"
+      - name: Build the Python package
+        working-directory: python
+        run: uv build --out-dir dist
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist/
       - name: Announce the Go module to the Go proxy
         # Not fatal: the proxy fetches the version on the first `go get` anyway.
         continue-on-error: true
