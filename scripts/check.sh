@@ -2,6 +2,9 @@
 # All quality gates of the opngw SDKs. Run before every commit and before tagging a release; the
 # release workflow runs it too, there is no other CI.
 #
+# objects/ is an own module (modernc.org/sqlite): Durable Object classes in Go (opngw ADR-0121),
+# kept out of the SDK's main module and its zip.
+#
 # integration/ is an own module (pgx, modernc.org/sqlite): the Strata runtime's tests on a real
 # SQLite always run there. The Go SDK's PostgreSQL integration tests run when
 # OPNGW_SDK_TEST_PG_URL is set, or when ~/.config/opngw-dev-pg-url holds a connection URL (the
@@ -59,6 +62,10 @@ if [ -x "$staticcheck_bin" ]; then
 else
   echo "staticcheck not installed: skipped (go install honnef.co/go/tools/cmd/staticcheck@latest)" >&2
 fi
+
+step "Go: Durable Object classes (objects module)"
+(cd objects && go vet ./... && go test -count=1 -race ./...)
+if [ -x "$staticcheck_bin" ]; then (cd objects && "$staticcheck_bin" ./...); fi
 
 step "Go: vet (tools module)"
 (cd scripts && go vet ./...)

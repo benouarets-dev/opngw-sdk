@@ -9,7 +9,6 @@
 # export needs an entry here, and with it the other languages.
 
 [known]
-durable-objects-in-containers = "Durable Objects run in isolates; containers get a client once the bindings proxy routes calls to objects (ADR-0091 addendum, next)."
 
 # --- environment ----------------------------------------------------------------------------------
 
@@ -267,25 +266,60 @@ rs = { file = "rust/src/service.rs", symbols = ["Service.fetch"] }
 # --- Durable Objects ----------------------------------------------------------------------------
 
 [features.durable-object-binding]
-description = "The namespace binding of OPNGW_BINDINGS (kind durable_object: class_name, component)"
+description = "The namespace binding of OPNGW_BINDINGS (kind durable_object: class_name, component, runtime, unique_key)"
 ts = { file = "js/sdk/src/env.ts", symbols = ["durableObject"] }
-go = { file = "durable_object.go", symbols = ["DurableObjectNamespace", "DurableObjectNamespace.ClassName", "DurableObjectNamespace.Component"] }
+go = { file = "durable_object.go", symbols = ["DurableObjectNamespace", "DurableObjectNamespace.Name", "DurableObjectNamespace.ClassName", "DurableObjectNamespace.Component", "DurableObjectNamespace.Runtime", "DurableObjectNamespace.UniqueKey"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["Env.durable_object", "BindingConfig.class_name"] }
 rs = { file = "rust/src/durable_object.rs", symbols = ["DurableObjectNamespace", "DurableObjectNamespace.class_name", "DurableObjectNamespace.component"] }
 
+[features.durable-object-ids]
+description = "Object ids computed locally as workerd does (opngw ADR-0121 §6, §18): idFromName, newUniqueId, idFromString with its check; the id's hex form and name"
+ts = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+go = { file = "durable_object.go", symbols = ["DurableObjectNamespace.IDFromName", "DurableObjectNamespace.NewUniqueID", "DurableObjectNamespace.IDFromString", "DurableObjectID", "DurableObjectID.String", "DurableObjectID.Name", "DurableObjectID.Equals", "ObjectIDOf"] }
+py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+
 [features.durable-object-client]
-description = "Reaching objects from a container: idFromName/get, stub.fetch and RPC"
-ts = { file = "js/sdk/src/durable-objects.ts", symbols = ["DurableObjectNamespace", "DurableObjectStub"], gap = "isolates use workerd's binding; containers get a placeholder that throws unsupported_in_containers", known = "durable-objects-in-containers" }
-go = { gap = "Env.DurableObject fails with ErrUnsupported (unsupported_in_containers)", known = "durable-objects-in-containers" }
-py = { gap = "Env.durable_object raises UnsupportedError (unsupported_in_containers)", known = "durable-objects-in-containers" }
-rs = { file = "rust/src/durable_object.rs", symbols = ["DurableObjectNamespace.id_from_name", "DurableObjectNamespace.get", "DurableObjectNamespace.get_by_name", "DurableObjectStub.fetch", "DurableObjectId", "DurableObjectStub"], gap = "the API exists, every call fails with unsupported_in_containers", known = "durable-objects-in-containers" }
+description = "Stubs from every runtime (opngw ADR-0121 §6): get/getByName, fetch and RPC through /v1/objects/{binding}/{id}/…, the object name and chain headers, remote exceptions with name and message, and the tagged JSON values of §4"
+ts = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+go = { files = ["durable_object.go", "rpcvalue.go"], symbols = ["DurableObjectNamespace.Get", "DurableObjectNamespace.GetByName", "DurableObjectNamespace.Endpoint", "DurableObjectNamespace.HTTPClient", "DurableObjectStub", "DurableObjectStub.ID", "DurableObjectStub.Name", "DurableObjectStub.Call", "DurableObjectStub.Fetch", "DurableObjectStub.RoundTrip", "RPCResult", "RPCResult.Decode", "RPCResult.Raw", "ObjectError", "EncodeValue", "DecodeValue", "Undefined", "Map", "MapEntry", "Set", "WithObjectChain", "ObjectChain"] }
+py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+rs = { file = "rust/src/durable_object.rs", symbols = ["DurableObjectId", "DurableObjectStub"], gap = "not yet: ADR-0121 lands language by language (Go first); the old API fails with unsupported_in_containers" }
+
+[features.durable-object-class]
+description = "Durable Object classes in a class host (opngw ADR-0121 §2, §4, §9): registration where invocations are answered, the registry and the events fetch, rpc and alarm with the token, one instance per id evicted 10 s after its last event, blockConcurrencyWhile, waitUntil"
+ts = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+go = { files = ["objects/objects.go", "objects/state.go", "objects/rpc.go", "invocations.go"], symbols = ["New", "Registry", "Registry.Register", "Registry.Classes", "Registry.ServeObject", "Registry.Close", "DurableObject", "Constructor", "Fetcher", "State", "State.ID", "State.Storage", "State.BlockConcurrencyWhile", "State.WaitUntil", "Invocations.Objects", "ObjectHost", "IsObjectHost", "ObjectsPath"] }
+py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+
+[features.durable-object-storage]
+description = "An object's SQLite storage in workerd's layout (opngw ADR-0121 §5): key-value get/put/delete (one and many), deleteAll, list with start/startAfter/end/prefix/reverse/limit; sql.exec with its cursor and databaseSize, _cf_ tables refused; transactions; sync"
+ts = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+go = { file = "objects/storage.go", symbols = ["Storage", "Storage.Get", "Storage.GetMany", "Storage.Put", "Storage.PutMany", "Storage.Delete", "Storage.DeleteMany", "Storage.DeleteAll", "Storage.List", "ListOptions", "Entry", "Storage.Transaction", "Storage.Sync", "Storage.SQL", "SQL.Exec", "SQL.DatabaseSize", "Cursor", "Cursor.ToArray", "Cursor.One", "Cursor.Raw", "Cursor.ColumnNames", "Cursor.RowsRead", "Cursor.RowsWritten", "Cursor.Next", "Cursor.All"] }
+py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+
+[features.durable-object-alarms]
+description = "Alarms (opngw ADR-0121 §8, §18): getAlarm/setAlarm/deleteAlarm in metadata.sqlite's _cf_ALARM (nanoseconds), the alarm handler with retryCount/isRetry, the row deleted after a successful run, x-opngw-alarm on every answer and the alarms list"
+ts = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+go = { files = ["objects/storage.go", "objects/objects.go"], symbols = ["Storage.GetAlarm", "Storage.SetAlarm", "Storage.DeleteAlarm", "Alarmer", "AlarmInfo"] }
+py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+
+[features.durable-object-websockets]
+description = "Hibernating WebSockets in class hosts (opngw ADR-0121 §7, §18): acceptWebSocket with tags, the handle's send/close/attachments, getWebSockets, auto-responses, the message/close/error handlers, and passing a client's upgrade through a stub on the language's server stack"
+ts = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+go = { files = ["objects/state.go", "objects/objects.go", "durable_object.go"], symbols = ["State.AcceptWebSocket", "State.GetWebSockets", "State.GetTags", "State.SetWebSocketAutoResponse", "State.GetWebSocketAutoResponseTimestamp", "WebSocketRequestResponsePair", "WebSocket", "WebSocket.ID", "WebSocket.Tags", "WebSocket.Send", "WebSocket.Close", "WebSocket.SerializeAttachment", "WebSocket.DeserializeAttachment", "WebSocketMessageHandler", "WebSocketCloseHandler", "WebSocketErrorHandler", "DurableObjectStub.ServeHTTP"] }
+py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
 
 [features.durable-object-classes]
-description = "Writing Durable Object classes (workerd's DurableObject, WorkerEntrypoint, RpcTarget)"
+description = "Classes for isolates: workerd's DurableObject, WorkerEntrypoint, RpcTarget (container classes are durable-object-class)"
 ts = { file = "js/sdk/src/workers.ts", symbols = ["DurableObject", "WorkerEntrypoint", "RpcTarget"] }
-go = { na = "Durable Object classes run in isolates, which run JavaScript, TypeScript and Wasm" }
-py = { na = "Durable Object classes run in isolates, which run JavaScript, TypeScript and Wasm" }
-rs = { na = "Durable Object classes run in isolates, which run JavaScript, TypeScript and Wasm" }
+go = { na = "isolates run JavaScript, TypeScript and Wasm; Go classes run in class hosts (durable-object-class)" }
+py = { na = "isolates run JavaScript, TypeScript and Wasm; Python classes run in class hosts (durable-object-class)" }
+rs = { na = "isolates run JavaScript, TypeScript and Wasm; Rust classes run in class hosts (durable-object-class)" }
 
 # --- local development and tests ----------------------------------------------------------------
 

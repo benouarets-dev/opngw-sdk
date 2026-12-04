@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,8 @@ const (
 	ScheduledPath = "/.opngw/v1/scheduled"
 	WorkflowPath  = "/.opngw/v1/workflow"
 	QueuePath     = "/.opngw/v1/queue"
+	// ObjectsPath is the root of the object protocol a class host serves (opngw ADR-0121 §4).
+	ObjectsPath = "/.opngw/v1/objects"
 	// TokenVariable holds the token the runner sends.
 	TokenVariable = "OPNGW_INVOCATION_TOKEN"
 	// MaxInvocationBody is the largest body of an invocation, in each direction.
@@ -63,11 +66,28 @@ type Invocations struct {
 	// SetReject, Forward and Reply calls become the answer when it returns nil; an error is a
 	// temporary failure (the sender delivers again, so a message may be handled more than once).
 	Email func(ctx context.Context, message *EmailMessage) error
+	// Objects serves the Durable Object classes of a class host (opngw ADR-0121 §2, §4): the
+	// registry of github.com/benouarets-dev/opngw-sdk/objects (objects.New(env).Register(…)).
+	// Requests under ObjectsPath with the token go to it; without the token they are the
+	// application's (Next).
+	Objects ObjectHost
 	// Token is the expected token; default the variable OPNGW_INVOCATION_TOKEN.
 	Token string
 	// Next answers every request that is not an invocation; nil answers 404.
 	Next http.Handler
 }
+
+// ObjectHost serves the object protocol (opngw ADR-0121 §4) of a class host. The package
+// github.com/benouarets-dev/opngw-sdk/objects implements it; [Invocations] hands it the requests
+// under ObjectsPath whose token it checked.
+type ObjectHost interface {
+	ServeObject(w http.ResponseWriter, r *http.Request)
+}
+
+// IsObjectHost reports whether this process is a class host (OPNGW_OBJECT_HOST=1): the
+// component's program run once more to host its Durable Object classes, which may skip work
+// only its serving replicas do.
+func IsObjectHost() bool { return os.Getenv("OPNGW_OBJECT_HOST") == "1" }
 
 // IsInvocation reports whether r is one of opngw's invocations (by method and path only).
 func IsInvocation(r *http.Request) bool {
@@ -93,6 +113,11 @@ func errorText(err error) string {
 
 // ServeHTTP implements [http.Handler].
 func (h *Invocations) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.Objects != nil && (r.URL.Path == ObjectsPath || strings.HasPrefix(r.URL.Path, ObjectsPath+"/")) &&
+		h.validToken(r) {
+		h.Objects.ServeObject(w, r)
+		return
+	}
 	if !IsInvocation(r) {
 		if h.Next != nil {
 			h.Next.ServeHTTP(w, r)
@@ -101,12 +126,7 @@ func (h *Invocations) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	token := h.Token
-	if token == "" {
-		token = os.Getenv(TokenVariable)
-	}
-	given := r.Header.Get("authorization")
-	if token == "" || subtle.ConstantTimeCompare([]byte(given), []byte("Bearer "+token)) != 1 {
+	if !h.validToken(r) {
 		problem(w, http.StatusUnauthorized, "unauthorized", "the invocation token is missing or wrong")
 		return
 	}
@@ -134,6 +154,16 @@ func (h *Invocations) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.workflow(w, r, body, fields)
 	}
+}
+
+// validToken compares the bearer token in constant time.
+func (h *Invocations) validToken(r *http.Request) bool {
+	token := h.Token
+	if token == "" {
+		token = os.Getenv(TokenVariable)
+	}
+	given := r.Header.Get("authorization")
+	return token != "" && subtle.ConstantTimeCompare([]byte(given), []byte("Bearer "+token)) == 1
 }
 
 func (h *Invocations) queue(w http.ResponseWriter, r *http.Request, body []byte) {

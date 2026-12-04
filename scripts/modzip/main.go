@@ -32,7 +32,7 @@ const modulePath = "github.com/benouarets-dev/opngw-sdk"
 
 // stubbed are the directories with other languages and tools: each carries a go.mod of its own
 // (module <modulePath>/<dir>), which leaves it out of the module zip.
-var stubbed = []string{"docs", "integration", "js", "python", "rust", "scripts"}
+var stubbed = []string{"docs", "integration", "js", "objects", "python", "rust", "scripts"}
 
 func main() {
 	repo := flag.String("repo", ".", "root of the git repository")

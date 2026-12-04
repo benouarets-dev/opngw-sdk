@@ -16,8 +16,10 @@
 //   - [Env.Workflow]: instances of a workflow of the same application, started and steered from
 //     code like a Cloudflare Workflows binding ([WorkflowBinding.Create], [WorkflowInstance]).
 //
-// Durable Object namespaces (kind durable_object, opngw ADR-0091) live in the environment's
-// isolates; a container sees the entry, but [Env.DurableObject] fails with [ErrUnsupported].
+// [Env.DurableObject] is the client of a Durable Object namespace (opngw ADR-0091, ADR-0121),
+// whether its class runs in an isolate or in a class host: ids by name ([DurableObjectNamespace.IDFromName]),
+// [DurableObjectStub.Call] for RPC and [DurableObjectStub.Fetch]. Classes written in Go live in
+// the module github.com/benouarets-dev/opngw-sdk/objects and are served by [Invocations.Objects].
 //
 // [Invocations] answers the calls opngw makes to a component (opngw ADR-0087): cron fires
 // (Scheduled), queue batches ([MessageBatch]), received mail ([EmailMessage], ADR-0111) and

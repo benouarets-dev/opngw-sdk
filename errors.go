@@ -83,7 +83,8 @@ var (
 	// ErrTooLarge: a body, value or result over a limit (413 too_large).
 	ErrTooLarge error = sentinel("opngw: too large")
 	// ErrUnavailable: the data service was not reached or refused the environment's credential
-	// (502 unavailable), or the network to the proxy failed.
+	// (502 unavailable), a Durable Object's host is not running or has too many waiting events
+	// (503 overloaded), or the network to the proxy failed.
 	ErrUnavailable error = sentinel("opngw: unavailable")
 	// ErrTimeout: the call took too long (504 timeout, 408 timeout), or its context's deadline
 	// passed.
@@ -93,8 +94,8 @@ var (
 	ErrSQLite error = sentinel("opngw: SQLite error")
 	// ErrNoRows: [Statement.First] found no row.
 	ErrNoRows error = sentinel("opngw: no rows")
-	// ErrUnsupported: the binding exists but this kind of component cannot use it
-	// (unsupported_in_containers: Durable Objects, which only isolates reach; ADR-0091).
+	// ErrUnsupported: a value Durable Object RPC and storage cannot carry (unsupported_value,
+	// ADR-0121 §4: functions, channels, …), refused by the SDK or the proxy.
 	ErrUnsupported error = sentinel("opngw: unsupported here")
 	// ErrConfiguration: the environment's configuration is missing or invalid
 	// (OPNGW_BINDINGS_URL not set, OPNGW_BINDINGS not valid JSON, …).
@@ -122,8 +123,10 @@ func kindOf(code string, sqlite bool) error {
 		return ErrRangeNotSatisfiable
 	case "too_large":
 		return ErrTooLarge
-	case "unavailable":
+	case "unavailable", "overloaded":
 		return ErrUnavailable
+	case "unsupported_value":
+		return ErrUnsupported
 	case "timeout":
 		return ErrTimeout
 	case "unknown_call", "method_not_allowed":

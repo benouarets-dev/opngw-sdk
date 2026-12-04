@@ -77,7 +77,10 @@ checkout, err := env.Workflow("checkout") // like a Cloudflare Workflows binding
 instance, err := checkout.Create(ctx, &opngw.WorkflowCreateOptions{ID: "order-7", Params: order})
 status, err := instance.Status(ctx) // status.Status, status.Output; Pause/Resume/Terminate/Restart/SendEvent
 
-_, err = env.DurableObject("rooms") // errors.Is(err, opngw.ErrUnsupported): Durable Objects live in isolates (ADR-0091)
+counters, err := env.DurableObject("counters") // Durable Objects in isolates or class hosts (ADR-0121)
+res, err := counters.GetByName("lobby").Call(ctx, "increment", 1) // *opngw.ObjectError when it threw
+var n int
+err = res.Decode(&n)
 
 payments, err := env.Service("payments") // like a Workers service binding
 req, _ := http.NewRequestWithContext(ctx, "POST", "http://payments/charges", body)
@@ -110,6 +113,29 @@ http.ListenAndServe(":8080", &opngw.Invocations{
 	}),
 	Next: app,
 })
+```
+
+Durable Object classes in Go (ADR-0121) live in the module `github.com/benouarets-dev/opngw-sdk/objects`
+(pure-Go SQLite, so the main module stays without dependencies). The class host (the component
+run once more with `OPNGW_OBJECT_HOST=1`) serves them under `/.opngw/v1/objects`:
+
+```go
+type Counter struct{ state *objects.State }
+
+func NewCounter(state *objects.State, env *opngw.Env) objects.DurableObject { return &Counter{state: state} }
+
+// RPC method "increment"; Fetch, Alarm and WebSocketMessage/Close/Error are the handlers.
+func (c *Counter) Increment(ctx context.Context, by int) (int, error) {
+	var n int
+	if _, err := c.state.Storage().Get("count", &n); err != nil { // KV in _cf_KV; SQL via Storage().SQL().Exec
+		return 0, err
+	}
+	n += by
+	return n, c.state.Storage().Put("count", n)
+}
+
+classes := objects.New(env).Register("Counter", NewCounter) // chains
+http.ListenAndServe(":8080", &opngw.Invocations{Objects: classes, Next: app})
 ```
 
 - **Go-only, stdlib-only.** The module has no dependencies; no PostgreSQL driver is bundled.
