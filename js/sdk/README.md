@@ -316,9 +316,11 @@ export class Checkout extends WorkflowEntrypoint<Env, { order: number }> {
   is all it takes. In a container: `handleOpngw(request, { workflows: Checkout })`,
   `withOpngw({ fetch, workflow: workflowHandler(Checkout) })` or `opngwMiddleware({ workflows: Checkout })`.
 - A step that throws is retried by the engine (its own `retries`, else the component's
-  `workflow.retries`, 10 s growing exponentially); after the limit the step throws
-  `WorkflowStepError` in `run`, which may catch it. `NonRetryableError` skips the retries. An
-  error out of `run` fails the instance. `timeout` bounds one attempt.
+  `workflow.retries`, 10 s growing exponentially; at least 1 s between attempts and at most 100
+  retries, whatever the step asks for); after the limit the step throws `WorkflowStepError` in
+  `run`, which may catch it. `NonRetryableError` skips the retries. An error out of `run` fails
+  the instance. `timeout` bounds one attempt. The engine calls one instance at most 10,000 times
+  (opngw ADR-0087 addendum); `WorkflowTestEngine` keeps the same limits.
 - `step.waitForEvent` returns `{ type, payload }`; after its timeout it throws
   `WorkflowStepError("timeout")`. Events come from `POST …/instances/{id}/events`.
 - Step outputs are JSON (a `Date` comes back as a string, also on the first run); at most

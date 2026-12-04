@@ -34,19 +34,28 @@ export interface WorkflowTestEngineOptions {
 }
 
 const RETRY_DELAY = 10_000
+/** A retry is never immediate: a delay of 0 (or below a second) becomes a second. */
+const MIN_RETRY_DELAY = 1_000
 const MAX_RETRY_DELAY = 3_600_000
+/** Most retries of one step, whatever the step asks for. */
+const MAX_STEP_RETRIES = 100
+/** Most calls of one instance; then it ends `errored` with `invocation_limit`. */
+export const MAX_INSTANCE_CALLS = 10_000
 const WAIT_TIMEOUT = 86_400_000
 const MAX_SLEEP = 365 * 86_400_000
 
+const clamp = (ms: number) => Math.min(Math.max(ms, MIN_RETRY_DELAY), MAX_RETRY_DELAY)
+
 function retryDelay(base: number, backoff: WorkflowBackoff, attempt: number): number {
   const n = Math.max(attempt, 1)
+  const start = clamp(base)
   const delay =
     backoff === "constant"
-      ? base
+      ? start
       : backoff === "linear"
-        ? base * n
-        : base * 2 ** Math.min(n - 1, 30)
-  return Math.min(delay, MAX_RETRY_DELAY)
+        ? start * n
+        : start * 2 ** Math.min(n - 1, 30)
+  return clamp(delay)
 }
 
 /** One instance of a workflow in a {@link WorkflowTestEngine}. */
@@ -57,6 +66,8 @@ export class WorkflowTestInstance {
   error: string | undefined = undefined
   /** Failed calls in a row. */
   attempt = 0
+  /** Calls so far; at {@link MAX_INSTANCE_CALLS} the instance ends `errored`. */
+  calls = 0
   /** When the instance is due next (virtual clock, ms). */
   nextAt: number | undefined
   waitStep: string | undefined
@@ -114,6 +125,12 @@ export class WorkflowTestInstance {
   /** One call of the engine, and what follows from its answer. */
   async call(): Promise<void> {
     const now = this.engine.now
+    if (this.calls >= MAX_INSTANCE_CALLS) {
+      this.error = `invocation_limit: the instance was called ${this.calls} times, the most one instance may be called; retry or restart it to go on`
+      this.finish("errored")
+      return
+    }
+    this.calls++
     if (this.waitStep !== undefined) {
       const name = this.waitStep
       if (this.status === "sleeping") {
@@ -158,7 +175,12 @@ export class WorkflowTestInstance {
     this.answers.push(answer)
     this.attempt = 0
     this.error = undefined
-    this.apply(answer, now)
+    try {
+      this.apply(answer, now)
+    } catch (error) {
+      this.error = error instanceof Error ? error.message : String(error)
+      this.finish("errored")
+    }
   }
 
   private finish(status: WorkflowInstanceStatus): void {
@@ -168,6 +190,7 @@ export class WorkflowTestInstance {
 
   private apply(answer: WorkflowAnswer, now: number): void {
     const attempts = (name: string) => (this.steps.get(name)?.attempts ?? 0) + 1
+    let finished = 0
     for (const done of answer.steps ?? []) {
       if (this.steps.get(done.name)?.status === "complete") continue
       this.record({
@@ -176,12 +199,14 @@ export class WorkflowTestInstance {
         output: done.output ?? null,
         attempts: attempts(done.name),
       })
+      finished++
     }
     const next = answer.next
     switch (next.kind) {
       case "continue":
+        // Without progress the next call waits a second.
         this.status = "queued"
-        this.nextAt = now
+        this.nextAt = finished === 0 ? now + MIN_RETRY_DELAY : now
         return
       case "sleep": {
         const until = Math.min(Math.max(Date.parse(next.until), now), now + MAX_SLEEP)
@@ -212,8 +237,20 @@ export class WorkflowTestInstance {
         return
       }
       case "retry": {
+        const previous = this.steps.get(next.name)
+        if (previous?.status === "failed" && previous.error !== undefined) {
+          // The recorded error was not thrown: no further attempt, whatever the answer asks.
+          throw new Error(
+            `retries_exhausted: step ${JSON.stringify(next.name)} failed for good after ${previous.attempts} attempts and was answered with retry again: ${next.error}`,
+          )
+        }
+        if (previous?.status === "complete") {
+          throw new Error(
+            `step ${JSON.stringify(next.name)} finished already and cannot be retried`,
+          )
+        }
         const failed = attempts(next.name)
-        const limit = next.retries?.limit ?? this.engine.retries
+        const limit = Math.min(next.retries?.limit ?? this.engine.retries, MAX_STEP_RETRIES)
         const exhausted = failed > limit
         this.record({
           name: next.name,
@@ -254,7 +291,7 @@ export class WorkflowTestInstance {
    * timeout as well. Returns the instance.
    */
   async run(options: { timeouts?: boolean; maxCalls?: number } = {}): Promise<this> {
-    const max = options.maxCalls ?? 10_000
+    const max = options.maxCalls ?? MAX_INSTANCE_CALLS + 1
     for (let calls = 0; calls < max; calls++) {
       if (this.ended) return this
       if (this.status === "waiting") {
@@ -268,6 +305,7 @@ export class WorkflowTestInstance {
       }
       await this.call()
     }
+    if (this.ended) return this
     throw new Error(`the workflow made more than ${max} calls`)
   }
 }

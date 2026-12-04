@@ -101,9 +101,9 @@ type stepConfig struct {
 	timeout time.Duration
 }
 
-// WithRetries sets the step's own retries: at most limit retries after delay (0: the engine's
-// 10 s), growing by backoff ("": exponential). Without it the component's workflow.retries
-// applies.
+// WithRetries sets the step's own retries: at most limit retries (the engine allows 100) after
+// delay (0: the engine's 10 s; the engine waits at least 1 s), growing by backoff ("":
+// exponential). Without it the component's workflow.retries applies.
 func WithRetries(limit int, delay time.Duration, backoff Backoff) StepOption {
 	return func(c *stepConfig) {
 		r := &wireRetries{Limit: &limit, Backoff: backoff}

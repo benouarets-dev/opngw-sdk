@@ -37,7 +37,15 @@ type fakeEngine struct {
 	events   []fakeEvent
 	answers  []WorkflowAnswer
 	params   any
+	calls    int
 }
+
+// The engine's limits (opngw ADR-0087 addendum "Limits the engine enforces").
+const (
+	fakeMinRetryDelay  = time.Second
+	fakeMaxRetryDelay  = time.Hour
+	fakeMaxStepRetries = 100
+)
 
 type fakeStep struct {
 	status   string
@@ -92,6 +100,7 @@ func (e *fakeEngine) ended() bool {
 }
 
 func (e *fakeEngine) call() {
+	e.calls++
 	if e.waitStep != "" {
 		switch e.status {
 		case "sleeping":
@@ -145,16 +154,21 @@ func (e *fakeEngine) call() {
 	}
 	e.answers = append(e.answers, answer)
 	e.attempt = 0
+	finished := 0
 	for _, done := range answer.Steps {
 		if s, ok := e.steps[done.Name]; ok && s.status == "complete" {
 			continue
 		}
 		e.record(done.Name, &fakeStep{status: "complete", output: done.Output, attempts: e.attempts(done.Name)})
+		finished++
 	}
 	n := answer.Next
 	switch n.Kind {
 	case "continue":
 		e.status, e.nextAt = "queued", e.now
+		if finished == 0 {
+			e.nextAt = e.now.Add(fakeMinRetryDelay)
+		}
 	case "sleep":
 		until, err := time.Parse(time.RFC3339Nano, n.Until)
 		if err != nil {
@@ -178,6 +192,12 @@ func (e *fakeEngine) call() {
 		e.record(n.Name, &fakeStep{status: "waiting", attempts: e.attempts(n.Name)})
 		e.status, e.nextAt, e.waitStep, e.waitType = "waiting", e.now.Add(timeout), n.Name, n.Event
 	case "retry":
+		if s, ok := e.steps[n.Name]; ok && s.status == "failed" && s.err != nil {
+			// The recorded error was not thrown: no further attempt, whatever the answer asks.
+			e.status = "errored"
+			e.errText = fmt.Sprintf("retries_exhausted: step %q failed for good after %d attempts and was answered with retry again: %s", n.Name, s.attempts, n.Error)
+			return
+		}
 		failed := e.attempts(n.Name)
 		limit, delay, backoff := e.retries, 10*time.Second, BackoffExponential
 		if n.Retries != nil {
@@ -191,6 +211,8 @@ func (e *fakeEngine) call() {
 				backoff = n.Retries.Backoff
 			}
 		}
+		limit = min(limit, fakeMaxStepRetries)
+		delay = min(max(delay, fakeMinRetryDelay), fakeMaxRetryDelay)
 		s := &fakeStep{status: "failed", attempts: failed}
 		if failed > limit {
 			msg := n.Error
@@ -204,8 +226,9 @@ func (e *fakeEngine) call() {
 		case BackoffLinear:
 			delay *= time.Duration(failed)
 		case BackoffExponential:
-			delay <<= failed - 1
+			delay <<= min(failed-1, 30)
 		}
+		delay = min(max(delay, fakeMinRetryDelay), fakeMaxRetryDelay)
 		e.status, e.nextAt, e.errText = "retrying", e.now.Add(delay), n.Error
 	case "complete":
 		e.status, e.output = "complete", n.Output
@@ -410,6 +433,48 @@ func TestWorkflowStepErrorsAndNonRetryable(t *testing.T) {
 	e.run(false)
 	if e.status != "errored" || e.answers[0].Next.Kind != "fail" || e.errText != "panic: boom" {
 		t.Errorf("panic: %s %q", e.status, e.errText)
+	}
+}
+
+func TestWorkflowNeverRetriesAStepWhoseRetriesAreUsedUp(t *testing.T) {
+	tries := 0
+	wf := WorkflowFunc(func(ctx context.Context, _ WorkflowEvent, step *Step) (any, error) {
+		_, err := Do(step, "pay", func(context.Context) (string, error) {
+			tries++
+			return "", errors.New("card declined")
+		}, WithRetries(2, time.Millisecond, BackoffConstant))
+		if err != nil {
+			// Running the step again under the same name returns the recorded error again.
+			_, err = Do(step, "pay", func(context.Context) (string, error) { return "paid", nil })
+		}
+		return nil, err
+	})
+	e := newFakeEngine(t, invocations(wf), nil)
+	start := e.now
+	e.run(false)
+	var kinds []string
+	for _, a := range e.answers {
+		kinds = append(kinds, a.Next.Kind)
+	}
+	if got := strings.Join(kinds, ","); tries != 3 || got != "retry,retry,retry,fail" {
+		t.Fatalf("tries %d answers %s", tries, got)
+	}
+	if e.status != "errored" || e.errText != "step pay: card declined" || e.calls != 4 {
+		t.Errorf("status %s error %q calls %d", e.status, e.errText, e.calls)
+	}
+	// A delay below a second is a second; the throw follows the last attempt at once.
+	if d := e.now.Sub(start); d != 2*time.Second {
+		t.Errorf("took %s", d)
+	}
+
+	// A component that answers retry again after the limit ends the instance.
+	raw := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"steps":[],"next":{"kind":"retry","name":"pay","error":"x","retries":{"limit":1}}}`)
+	})
+	e = newFakeEngine(t, raw, nil)
+	e.run(false)
+	if e.status != "errored" || e.calls != 3 || !strings.HasPrefix(e.errText, `retries_exhausted: step "pay" failed for good after 2 attempts`) {
+		t.Errorf("status %s calls %d error %q", e.status, e.calls, e.errText)
 	}
 }
 

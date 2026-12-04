@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { handleOpngw } from "../src/invocations.js"
-import { WorkflowTestEngine } from "../src/testing/workflow-engine.js"
+import { MAX_INSTANCE_CALLS, WorkflowTestEngine } from "../src/testing/workflow-engine.js"
 import {
   durationMs,
   NonRetryableError,
@@ -189,6 +189,67 @@ describe("workflows", () => {
     await plain.run()
     expect(plain.answers[0]?.next).toEqual({ kind: "fail", error: "boom" })
     expect(plain.status).toBe("errored")
+  })
+
+  it("never answers retry for a step whose retries are used up", async () => {
+    let tries = 0
+    const engine = new WorkflowTestEngine({
+      workflow: {
+        async run(_e: WorkflowEvent, step: WorkflowStep) {
+          try {
+            await step.do("pay", { retries: { limit: 2, delay: 0 } }, () => {
+              tries++
+              throw new Error("card declined")
+            })
+          } catch (error) {
+            // Running the step again under the same name throws the recorded error again.
+            await step.do("pay", () => "paid")
+            throw error
+          }
+        },
+      },
+      now: START,
+    })
+    const instance = engine.create()
+    await instance.run()
+    expect(tries).toBe(3)
+    expect(instance.answers.map((a) => a.next.kind)).toEqual(["retry", "retry", "retry", "fail"])
+    expect(instance.status).toBe("errored")
+    expect(instance.error).toBe("card declined")
+    expect(instance.calls).toBe(4)
+    // A delay of 0 is a second, growing exponentially: 1 s, then 2 s; the throw follows at once.
+    expect(engine.now).toBe(START.getTime() + 3000)
+  })
+
+  it("ends an instance that answers retry after the limit, or never gets anywhere", async () => {
+    const retry = new WorkflowTestEngine({
+      workflow: () =>
+        Promise.resolve({
+          status: 200,
+          body: {
+            steps: [],
+            next: { kind: "retry", name: "pay", error: "x", retries: { limit: 1 } },
+          },
+        }),
+      now: START,
+    }).create()
+    await retry.run()
+    expect(retry.status).toBe("errored")
+    expect(retry.error).toMatch(/^retries_exhausted: step "pay" failed for good after 2 attempts/)
+    expect(retry.calls).toBe(3)
+
+    const engine = new WorkflowTestEngine({
+      workflow: () =>
+        Promise.resolve({ status: 200, body: { steps: [], next: { kind: "continue" } } }),
+      now: START,
+    })
+    const idle = engine.create()
+    await idle.run()
+    expect(idle.status).toBe("errored")
+    expect(idle.error).toMatch(/^invocation_limit: the instance was called 10000 times/)
+    expect(idle.calls).toBe(MAX_INSTANCE_CALLS)
+    // Without progress every next call waited a second.
+    expect(engine.now).toBe(START.getTime() + MAX_INSTANCE_CALLS * 1000)
   })
 
   it("throws timeout when a wait for an event runs out", async () => {
