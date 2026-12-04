@@ -520,6 +520,23 @@ func TestContractKV(t *testing.T) {
 	if err := config.Put(ctx, k("x"), []byte("v"), &opngw.KVPutOptions{ExpirationTTL: 5 * time.Second}); !errors.Is(err, opngw.ErrInvalid) {
 		t.Fatalf("short ttl: %v", err)
 	}
+	// An absolute expiration (seconds since the epoch) comes back as written.
+	at := time.Unix(time.Now().Add(2*time.Hour).Unix(), 0).UTC()
+	if err := config.Put(ctx, k("absolute"), []byte("a"), &opngw.KVPutOptions{Expiration: at}); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := config.Get(ctx, k("absolute"), nil); err != nil || !v.Expiration.Equal(at) {
+		t.Fatalf("absolute = %+v, %v", v, err)
+	}
+	if listed, err := config.List(ctx, &opngw.KVListOptions{Prefix: k("absolute")}); err != nil || len(listed.Keys) != 1 || !listed.Keys[0].Expiration.Equal(at) {
+		t.Fatalf("listed = %+v, %v", listed, err)
+	}
+	if err := config.Put(ctx, k("x"), []byte("v"), &opngw.KVPutOptions{Expiration: time.Now().Add(10 * time.Second)}); !errors.Is(err, opngw.ErrInvalid) {
+		t.Fatalf("near expiration: %v", err)
+	}
+	if err := config.Delete(ctx, k("absolute")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestContractQueue(t *testing.T) {

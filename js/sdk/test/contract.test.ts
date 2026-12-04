@@ -437,6 +437,19 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
       body: "v",
     })
     expect(short.status).toBe(400)
+    // An absolute expiration (seconds since the epoch) comes back as written.
+    const at = Math.floor(Date.now() / 1000) + 7200
+    await config.put(k("absolute"), "a", { expiration: at })
+    const absolute = await config.list({ prefix: k("absolute") })
+    expect(absolute.keys).toEqual([{ name: k("absolute"), expiration: at }])
+    const read = await fetch(`${url}/v1/kv/config/values/${encodeURIComponent(k("absolute"))}`)
+    expect(read.headers.get("x-opngw-kv-expiration")).toBe(String(at))
+    const both = await fetch(`${url}/v1/kv/config/values/x?expiration=${at}&expiration_ttl=3600`, {
+      method: "PUT",
+      body: "v",
+    })
+    expect(both.status).toBe(400)
+    await config.delete(k("absolute"))
     expect(() => kv("files", env)).toThrow(WrongKindError)
   })
 
