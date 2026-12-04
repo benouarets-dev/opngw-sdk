@@ -8,10 +8,13 @@
 # shared dev server; never commit it). The Strata test creates a schema and a role of its own
 # per run and drops them; the others only connect and query. OPNGW_SKIP_PG=1 skips them.
 #
-# The contract tests of both SDKs against a real bindings proxy (integration/contract_test.go,
-# js/sdk/test/contract.test.ts) run when OPNGW_SDK_TEST_RPC_URL points at one: opngw-agent's
-# test-only server (scripts/bindings-rpc-test-server.sh there). scripts/contract-tests.sh runs
-# only those.
+# The contract tests of the SDKs against a real bindings proxy (integration/contract_test.go,
+# js/sdk/test/contract.test.ts, python/tests/test_contract.py) run when OPNGW_SDK_TEST_RPC_URL
+# points at one: opngw-agent's test-only server (scripts/bindings-rpc-test-server.sh there).
+# scripts/contract-tests.sh runs only those.
+#
+# Python (python/, the package opngw-sdk) runs through uv: ruff, mypy --strict, pytest on the
+# oldest supported Python (3.10) and on uv's default, and a build of the sdist and wheel.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,6 +27,7 @@ require() {
 require node "brew install node"
 require pnpm "brew install pnpm"
 require go "brew install go"
+require uv "brew install uv"
 
 step "Go: formatting"
 unformatted="$(git ls-files -co --exclude-standard -- '*.go' | xargs gofmt -l)"
@@ -78,11 +82,58 @@ step "JS: build"
 pnpm build
 cd "$ROOT"
 
+cd python
+step "Python: install"
+uv sync --locked
+
+step "Python: version and license match the other SDKs"
+uv run --locked --no-sync python - <<'PY'
+import json, re, sys
+js = json.load(open("../js/sdk/package.json"))["version"]
+py = re.search(r'^version = "([^"]+)"', open("pyproject.toml").read(), re.M).group(1)
+# npm X.Y.Z-beta.N is PEP 440 X.Y.ZbN: one tag vX.Y.Z… releases npm, Go and PyPI.
+want = re.sub(r"-beta\.(\d+)$", r"b\1", js)
+init = re.search(r'__version__ = "([^"]+)"', open("src/opngw/__init__.py").read())
+if py != want or not init or init.group(1) != py:
+    sys.exit(f"python version {py} (__init__ {init and init.group(1)}) does not match js/sdk {js} (want {want})")
+if open("LICENSE", "rb").read() != open("../LICENSE", "rb").read():
+    sys.exit("python/LICENSE differs from LICENSE")
+PY
+
+step "Python: formatting"
+uv run --locked ruff format --check
+
+step "Python: lint"
+uv run --locked ruff check
+
+step "Python: typecheck (mypy --strict)"
+uv run --locked mypy
+
+step "Python: tests (Python 3.10, the oldest supported)"
+uv run --locked --isolated --python 3.10 pytest -q
+
+step "Python: tests (uv's default Python)"
+uv run --locked pytest -q
+
+step "Python: build (sdist and wheel)"
+pydist="$(mktemp -d)"
+trap 'rm -rf "$pydist"' EXIT
+uv build --quiet --out-dir "$pydist"
+uv run --locked --no-sync python - "$pydist" <<'PY'
+import pathlib, sys, zipfile
+wheel = next(pathlib.Path(sys.argv[1]).glob("*.whl"))
+names = zipfile.ZipFile(wheel).namelist()
+assert "opngw/py.typed" in names, names
+assert not [n for n in names if n.startswith("tests/") or "/tests/" in n], names
+print(f"{wheel.name}: {len(names)} files")
+PY
+cd "$ROOT"
+
 if command -v gitleaks >/dev/null 2>&1; then
   step "Secrets: gitleaks"
   # Committed history plus the working tree's sources (node_modules and builds left out).
   if git rev-parse --verify -q HEAD >/dev/null; then gitleaks git --no-banner --redact --log-level warn .; fi
-  for d in README.md docs scripts js/sdk/src js/sdk/test .github $(git ls-files -co --exclude-standard -- '*.go'); do
+  for d in README.md docs scripts js/sdk/src js/sdk/test python/src python/tests python/examples python/README.md .github $(git ls-files -co --exclude-standard -- '*.go'); do
     [ -e "$d" ] && gitleaks dir --no-banner --redact --log-level warn "$d"
   done
 else

@@ -1,0 +1,141 @@
+# opngw-sdk
+
+Python client for applications on [opngw](https://opngw.com): bindings to the data services of
+an application's environment, the same bindings the TypeScript (`@opngw/sdk`) and Go SDKs use.
+
+```sh
+pip install opngw-sdk        # or: uv add opngw-sdk
+```
+
+```python
+import opngw
+
+env = opngw.from_env()  # OPNGW_BINDINGS_URL and OPNGW_BINDINGS, injected by the runner
+
+cache = env.sqlite("cache")  # like D1
+carts = cache.prepare("select * from carts where id = ?").bind(7).all().results
+cache.batch([cache.prepare("insert …").bind(1), cache.prepare("update …")])  # one transaction
+
+files = env.bucket("files")  # like R2
+files.put("receipts/7.pdf", pdf, http_metadata=opngw.HTTPMetadata(content_type="application/pdf"))
+with files.get("receipts/7.pdf", range=opngw.Range(offset=0, length=1024)) as obj:
+    head = obj.read()
+
+# Like Hyperdrive: psycopg.connect(dsn, prepare_threshold=None)
+dsn = env.postgres("db").connection_string()
+
+config = env.kv("config")  # like Workers KV
+config.put("flags", '{"beta": true}', expiration_ttl=3600, metadata={"by": "ops"})
+flags = config.get("flags", cache_ttl=60).json()  # KeyNotFoundError when missing
+
+env.queue("jobs").send({"order": 7})  # like Cloudflare Queues
+
+checkout = env.workflow("checkout")  # like a Cloudflare Workflows binding
+instance = checkout.create(id="order-7", params={"order": 7})
+instance.status().status  # queued, running, waiting, paused, complete, errored, terminated, …
+
+res = env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})
+```
+
+Python 3.10 or newer, typed (`py.typed`), no dependencies: HTTP goes through the standard
+library's `http.client` to the bindings proxy on the environment's network.
+
+## Async
+
+Every binding has an `async` twin with the same methods:
+
+```python
+env = opngw.aio.from_env()  # or opngw.from_env().aio
+row = await env.sqlite("cache").prepare("select 1 as one").first()
+async with await env.bucket("files").get("a.txt") as obj:
+    async for chunk in obj.body:
+        ...
+await env.bucket("files").put("big.bin", async_chunks())  # an async iterable streams
+```
+
+The async API runs the synchronous client in worker threads (`asyncio.to_thread`): the event
+loop never blocks, behaviour is identical, and the package stays free of dependencies. Up to
+`min(32, CPUs + 4)` calls run at once (the loop's default executor; raise it with
+`loop.set_default_executor`).
+
+## Cron, queue consumers and workflows
+
+opngw calls a component on `POST /.opngw/v1/scheduled`, `/.opngw/v1/queue` and
+`/.opngw/v1/workflow` with `authorization: Bearer $OPNGW_INVOCATION_TOKEN`.
+`opngw.Invocations` answers them, as ASGI or WSGI middleware in front of your application or
+framework-neutrally (`handle(method, path, headers, body)` / `handle_async`). Handlers may be
+`def` or `async def`.
+
+```python
+import opngw
+from opngw import AsyncStep, MessageBatch, ScheduledController, WorkflowEvent
+
+
+async def clean_up(controller: ScheduledController) -> None: ...
+
+
+async def ship(batch: MessageBatch) -> None:
+    for message in batch.messages:
+        await deliver(message.body)
+        message.ack()  # undecided messages: acknowledged on return, retried on an exception
+
+
+async def checkout(event: WorkflowEvent, step: AsyncStep) -> object:
+    reservation = await step.do("reserve", lambda: reserve(event.payload))  # runs once
+    await step.sleep("cool-off", "10 minutes")
+    approval = await step.wait_for_event("approval", type="approved", timeout="1 day")
+    return await step.do(
+        "pay", lambda: pay(reservation), config={"retries": {"limit": 5, "delay": "30 seconds"}}
+    )
+
+
+invocations = opngw.Invocations(scheduled=clean_up, queue=ship, workflow=checkout)
+app = invocations.asgi(fastapi_app)  # FastAPI, Starlette, any ASGI app
+flask_app.wsgi_app = invocations.wsgi(flask_app.wsgi_app)  # Flask, any WSGI app
+```
+
+Workflows follow Cloudflare Workflows: `step.do` runs a step once (retries by the engine;
+`config={"retries": {"limit", "delay", "backoff"}, "timeout": …}`, `NonRetryableError` for no
+retries), and also works as a decorator (`@step.do("name")`); a step out of retries raises
+`WorkflowStepError` at its place in every later call, an exception from the workflow fails the
+instance. Durations are seconds, a `timedelta` or a text like `"10 minutes"`. Code outside
+steps runs on every call: keep side effects inside steps. A suspended call ends the workflow
+function with an internal `BaseException` (like `asyncio.CancelledError`), so don't swallow
+`BaseException`. Full examples: [`examples/fastapi_app.py`](https://github.com/benouarets-dev/opngw-sdk/blob/main/python/examples/fastapi_app.py),
+[`examples/flask_app.py`](https://github.com/benouarets-dev/opngw-sdk/blob/main/python/examples/flask_app.py).
+
+## Errors
+
+Every error is an `opngw.OpngwError` with `code`, `message`, `status` and `binding`; its class
+is the category, as Go's `errors.Is` sentinels: `BindingNotFoundError`, `ObjectNotFoundError`,
+`KeyNotFoundError`, `InstanceNotFoundError`, `WorkflowNotFoundError` (all `NotFoundError`),
+`WrongKindError`, `InvalidRequestError` (also a `ValueError`), `PreconditionFailedError`,
+`NotModifiedError`, `RangeNotSatisfiableError` (`size`), `TooLargeError`, `FullError`,
+`InstanceExistsError`, `InstanceFinishedError`, `BusyError`, `UnavailableError`,
+`TimeoutError` (also the built-in `TimeoutError`), `SQLiteError`, `UnknownCallError`,
+`MethodNotAllowedError`, `UnsupportedError`, `ConfigurationError`.
+
+- **SQLite values:** integers travel as exact 64-bit JSON numbers, floats as REAL, `bool` as
+  1/0, `bytes` as blobs, `datetime` as ISO 8601 in UTC. Integers outside ±(2^53 − 1) come back
+  as decimal strings (ADR-0083); `row.get_int("id")` or `opngw.to_int(value)` reads them
+  exactly. `first()` returns `None` without rows.
+- **Buckets:** `get` streams (close it or use `with`) and takes R2's conditions (`if_match`,
+  `if_none_match`, `uploaded_before`, `uploaded_after`); `put` streams files and iterables
+  (with `size` in one request, otherwise chunked; the proxy stores long bodies in 8 MiB parts);
+  `list_all` iterates over every page.
+- **PostgreSQL:** for an application's own instance the connection string is built from
+  `OPNGW_BINDINGS` and `OPNGW_BINDING_<NAME>_PASSWORD` without a call. The proxy pools by
+  transaction: with psycopg 3, pass `prepare_threshold=None`.
+- **Durable Objects** live in isolates (opngw ADR-0091): `env.durable_object(name)` raises
+  `UnsupportedError` with the code `unsupported_in_containers`.
+- **Locally:** `opngw.Env(bindings={…})` or `OPNGW_BINDINGS` entries with `"connectionString"`
+  (PostgreSQL), `"queryUrl"` and `"token"` (SQLite through a database node's query API) or
+  `"target"` (a service binding to a local server).
+
+The bindings RPC as the SDKs read it:
+[docs/contract.md](https://github.com/benouarets-dev/opngw-sdk/blob/main/docs/contract.md).
+Guide: [developers.opngw.com/sdk](https://developers.opngw.com/sdk).
+
+## License
+
+AGPL-3.0-only, like opngw.

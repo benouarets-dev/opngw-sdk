@@ -1,0 +1,63 @@
+[project]
+name = "opngw-sdk"
+version = "0.1.0"
+description = "Bindings client for applications on opngw: SQLite (D1-like), buckets (R2-like), PostgreSQL, KV, queues, workflows and service bindings"
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Björn Benouarets" }]
+keywords = ["opngw", "bindings", "sqlite", "d1", "r2", "kv", "queues", "workflows"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://opngw.com"
+Documentation = "https://developers.opngw.com/sdk"
+Repository = "https://github.com/benouarets-dev/opngw-sdk"
+
+[dependency-groups]
+dev = ["ruff==0.17.6", "mypy==2.4.1", "pytest==9.2.0"]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "opngw"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL", "PT", "C4", "RET", "TID", "S", "A"]
+ignore = [
+  "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "PLR2004", "PLW0603",
+  "S101", "S310", "RUF001", "RUF002", "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLC0415", "B017"]
+"examples/**" = ["S104"]
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

@@ -1,6 +1,8 @@
 // Command modzip builds the zip of the Go module github.com/benouarets-dev/opngw-sdk the way the
 // Go proxy does (git archive, then golang.org/x/mod/zip), and fails when it holds anything but
-// Go sources, go.mod, go.sum, README.md and LICENSE (files under testdata/ are allowed too).
+// Go sources, go.mod, go.sum, README.md and LICENSE (files under testdata/ are allowed too). It
+// also checks that the directories of other languages and tools (js/, python/, docs/, …) keep
+// their stub go.mod, which is what leaves them out of the zip.
 //
 //	go run ./modzip -repo ..            # the working tree as it would be committed
 //	go run ./modzip -repo .. -rev HEAD  # a committed revision
@@ -28,6 +30,10 @@ import (
 
 const modulePath = "github.com/benouarets-dev/opngw-sdk"
 
+// stubbed are the directories with other languages and tools: each carries a go.mod of its own
+// (module <modulePath>/<dir>), which leaves it out of the module zip.
+var stubbed = []string{"docs", "integration", "js", "python", "scripts"}
+
 func main() {
 	repo := flag.String("repo", ".", "root of the git repository")
 	rev := flag.String("rev", "", "revision to archive (default: the working tree)")
@@ -36,6 +42,9 @@ func main() {
 
 	root, err := filepath.Abs(*repo)
 	if err != nil {
+		fail(err)
+	}
+	if err := checkStubs(root); err != nil {
 		fail(err)
 	}
 	revision := *rev
@@ -60,7 +69,7 @@ func main() {
 	for _, f := range reader.File {
 		name := strings.TrimPrefix(f.Name, prefix)
 		names = append(names, name)
-		if !allowed(name) {
+		if !allowed(name) || underStub(name) {
 			unexpected = append(unexpected, name)
 		}
 	}
@@ -77,6 +86,36 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("module zip: %d files, %d bytes, Go sources and metadata only\n", len(names), buf.Len())
+}
+
+// checkStubs makes sure every stubbed directory has its go.mod with the expected module path.
+func checkStubs(root string) error {
+	for _, dir := range stubbed {
+		data, err := os.ReadFile(filepath.Join(root, dir, "go.mod"))
+		if err != nil {
+			return fmt.Errorf("%s/ needs a go.mod of its own to stay out of the module zip: %w", dir, err)
+		}
+		want := "module " + modulePath + "/" + dir
+		found := false
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == want {
+				found = true
+			}
+		}
+		if !found {
+			return fmt.Errorf("%s/go.mod does not declare %q", dir, want)
+		}
+	}
+	return nil
+}
+
+func underStub(name string) bool {
+	for _, dir := range stubbed {
+		if strings.HasPrefix(name, dir+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func allowed(name string) bool {

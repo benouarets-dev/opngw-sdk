@@ -1,0 +1,531 @@
+"""The bindings with ``async`` methods, for asyncio applications (FastAPI, Starlette, aiohttp).
+
+::
+
+    env = opngw.aio.from_env()          # or opngw.from_env().aio
+    rows = (await env.sqlite("cache").prepare("select 1").all()).results
+    async with await env.bucket("files").get("a.txt") as obj:
+        data = await obj.read()
+
+Each call runs the synchronous client in a worker thread (``asyncio.to_thread``), so the event
+loop never blocks while the standard library's ``http.client`` talks to the bindings proxy on
+the environment's network. That keeps the SDK free of dependencies and both APIs identical in
+behaviour; concurrency is bounded by the loop's default executor (``min(32, CPUs + 4)``
+threads), which you can raise with ``loop.set_default_executor``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import functools
+import json as jsonlib
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator, Mapping, Sequence
+from typing import Any, ParamSpec, TypeVar
+
+from . import _env
+from ._http import Body, Headers
+from .bucket import Bucket, HTTPMetadata, Listing, Object, ObjectBody, PutBody, Range
+from .kv import KV, KVList, KVValue, Seconds
+from .postgres import ConnInfo, Postgres, Role
+from .queue import ContentType, Message, Queue, QueueMessage, Retry
+from .service import RequestContent, Service, ServiceResponse
+from .sqlite import ExecResult, Result, SQLite, SQLiteValue, Statement
+from .workflow_binding import _NO_PARAMS, InstanceStatus, WorkflowBinding, WorkflowInstance
+
+__all__ = [
+    "AsyncBody",
+    "AsyncBucket",
+    "AsyncEnv",
+    "AsyncKV",
+    "AsyncObjectBody",
+    "AsyncPostgres",
+    "AsyncQueue",
+    "AsyncSQLite",
+    "AsyncService",
+    "AsyncServiceResponse",
+    "AsyncStatement",
+    "AsyncWorkflowBinding",
+    "AsyncWorkflowInstance",
+    "from_env",
+]
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+async def _thread(fn: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+    return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+class AsyncBody:
+    """A streamed body with ``async`` reads; ``async for chunk in body`` iterates over it."""
+
+    def __init__(self, body: Body) -> None:
+        self._body = body
+
+    async def read(self, size: int = -1) -> bytes:
+        return await _thread(self._body.read, size)
+
+    async def iter_chunks(self, size: int = 64 << 10) -> AsyncIterator[bytes]:
+        while True:
+            chunk = await self.read(size)
+            if not chunk:
+                return
+            yield chunk
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return self.iter_chunks()
+
+    async def close(self) -> None:
+        await _thread(self._body.close)
+
+    @property
+    def sync(self) -> Body:
+        """The synchronous body (e.g. for a WSGI-style streaming response in a thread)."""
+        return self._body
+
+    async def __aenter__(self) -> AsyncBody:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+
+class AsyncObjectBody:
+    """An object with its body (``async with`` closes it); metadata as on :class:`Object`."""
+
+    def __init__(self, obj: ObjectBody) -> None:
+        self.object: Object = obj
+        self.body = AsyncBody(obj.body)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.object, name)
+
+    @property
+    def key(self) -> str:
+        return self.object.key
+
+    @property
+    def size(self) -> int:
+        return self.object.size
+
+    @property
+    def etag(self) -> str:
+        return self.object.etag
+
+    async def read(self) -> bytes:
+        return await self.body.read()
+
+    async def text(self, encoding: str = "utf-8") -> str:
+        return (await self.body.read()).decode(encoding)
+
+    async def close(self) -> None:
+        await self.body.close()
+
+    async def __aenter__(self) -> AsyncObjectBody:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+
+def _sync_iter(source: AsyncIterable[bytes], loop: asyncio.AbstractEventLoop) -> Iterator[bytes]:
+    """Reads an async iterable from a worker thread, one chunk at a time on the loop."""
+    iterator = source.__aiter__()
+    while True:
+        try:
+            chunk = asyncio.run_coroutine_threadsafe(_next(iterator), loop).result()
+        except StopAsyncIteration:
+            return
+        yield chunk
+
+
+async def _next(iterator: AsyncIterator[bytes]) -> bytes:
+    return await iterator.__anext__()
+
+
+def _body(body: Any) -> Any:
+    if isinstance(body, AsyncIterable):
+        return _sync_iter(body, asyncio.get_running_loop())
+    return body
+
+
+class AsyncStatement:
+    """A prepared statement with ``async`` methods; see :class:`opngw.sqlite.Statement`."""
+
+    def __init__(self, statement: Statement) -> None:
+        self.statement = statement
+
+    @property
+    def sql(self) -> str:
+        return self.statement.sql
+
+    def bind(self, *values: Any) -> AsyncStatement:
+        return AsyncStatement(self.statement.bind(*values))
+
+    async def all(self) -> Result:
+        return await _thread(self.statement.all)
+
+    async def first(self, column: str | None = None) -> Any:
+        return await _thread(self.statement.first, column)
+
+    async def run(self) -> Result:
+        return await _thread(self.statement.run)
+
+    async def raw(self) -> list[tuple[SQLiteValue, ...]]:
+        return await _thread(self.statement.raw)
+
+
+class AsyncSQLite:
+    """A SQLite binding with ``async`` methods; see :class:`opngw.SQLite`."""
+
+    def __init__(self, sqlite: SQLite) -> None:
+        self.sync = sqlite
+        self.name = sqlite.name
+
+    def prepare(self, sql: str) -> AsyncStatement:
+        return AsyncStatement(self.sync.prepare(sql))
+
+    async def batch(self, statements: Sequence[AsyncStatement | Statement]) -> list[Result]:
+        plain = [s.statement if isinstance(s, AsyncStatement) else s for s in statements]
+        return await _thread(self.sync.batch, plain)
+
+    async def exec(self, sql: str) -> ExecResult:
+        return await _thread(self.sync.exec, sql)
+
+
+class AsyncBucket:
+    """A bucket binding with ``async`` methods; see :class:`opngw.Bucket`. ``put`` also takes an
+    async iterable of byte chunks."""
+
+    def __init__(self, bucket: Bucket) -> None:
+        self.sync = bucket
+        self.name = bucket.name
+
+    async def get(
+        self,
+        key: str,
+        *,
+        range: Range | None = None,  # noqa: A002
+        if_match: str | None = None,
+        if_none_match: str | None = None,
+        uploaded_before: dt.datetime | None = None,
+        uploaded_after: dt.datetime | None = None,
+    ) -> AsyncObjectBody:
+        obj = await _thread(
+            functools.partial(
+                self.sync.get,
+                key,
+                range=range,
+                if_match=if_match,
+                if_none_match=if_none_match,
+                uploaded_before=uploaded_before,
+                uploaded_after=uploaded_after,
+            )
+        )
+        return AsyncObjectBody(obj)
+
+    async def head(self, key: str) -> Object:
+        return await _thread(self.sync.head, key)
+
+    async def put(
+        self,
+        key: str,
+        body: PutBody | AsyncIterable[bytes],
+        *,
+        http_metadata: HTTPMetadata | None = None,
+        custom_metadata: dict[str, str] | None = None,
+        size: int | None = None,
+        if_match: str | None = None,
+        if_none_match: str | None = None,
+        uploaded_before: dt.datetime | None = None,
+        uploaded_after: dt.datetime | None = None,
+    ) -> Object:
+        return await _thread(
+            functools.partial(
+                self.sync.put,
+                key,
+                _body(body),
+                http_metadata=http_metadata,
+                custom_metadata=custom_metadata,
+                size=size,
+                if_match=if_match,
+                if_none_match=if_none_match,
+                uploaded_before=uploaded_before,
+                uploaded_after=uploaded_after,
+            )
+        )
+
+    async def delete(self, *keys: str) -> None:
+        await _thread(self.sync.delete, *keys)
+
+    async def list(
+        self,
+        *,
+        prefix: str | None = None,
+        delimiter: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> Listing:
+        return await _thread(
+            functools.partial(
+                self.sync.list, prefix=prefix, delimiter=delimiter, cursor=cursor, limit=limit
+            )
+        )
+
+    async def list_all(
+        self,
+        *,
+        prefix: str | None = None,
+        delimiter: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> AsyncIterator[Object]:
+        while True:
+            page = await self.list(prefix=prefix, delimiter=delimiter, cursor=cursor, limit=limit)
+            for o in page.objects:
+                yield o
+            if not page.truncated or not page.cursor:
+                return
+            cursor = page.cursor
+
+
+class AsyncPostgres:
+    """A PostgreSQL binding with ``async`` methods; see :class:`opngw.Postgres`."""
+
+    def __init__(self, postgres: Postgres) -> None:
+        self.sync = postgres
+        self.name = postgres.name
+
+    async def info(self, role: Role = "app") -> ConnInfo:
+        return await _thread(self.sync.info, role)
+
+    async def connection_string(self, role: Role = "app") -> str:
+        return await _thread(self.sync.connection_string, role)
+
+
+class AsyncKV:
+    """A KV namespace with ``async`` methods; see :class:`opngw.KV`."""
+
+    def __init__(self, kv: KV) -> None:
+        self.sync = kv
+        self.name = kv.name
+
+    async def get(self, key: str, *, cache_ttl: Seconds | None = None) -> KVValue:
+        return await _thread(functools.partial(self.sync.get, key, cache_ttl=cache_ttl))
+
+    async def put(
+        self,
+        key: str,
+        value: str | bytes | bytearray | memoryview,
+        *,
+        expiration: dt.datetime | int | None = None,
+        expiration_ttl: Seconds | None = None,
+        metadata: Any = _NO_PARAMS,
+    ) -> None:
+        kwargs: dict[str, Any] = {"expiration": expiration, "expiration_ttl": expiration_ttl}
+        if metadata is not _NO_PARAMS:
+            kwargs["metadata"] = metadata
+        await _thread(functools.partial(self.sync.put, key, value, **kwargs))
+
+    async def delete(self, key: str) -> None:
+        await _thread(self.sync.delete, key)
+
+    async def list(
+        self, *, prefix: str | None = None, cursor: str | None = None, limit: int | None = None
+    ) -> KVList:
+        return await _thread(
+            functools.partial(self.sync.list, prefix=prefix, cursor=cursor, limit=limit)
+        )
+
+
+class AsyncQueue:
+    """A queue with ``async`` methods; see :class:`opngw.Queue`."""
+
+    def __init__(self, queue: Queue) -> None:
+        self.sync = queue
+        self.name = queue.name
+
+    async def send(
+        self, body: Any, *, content_type: ContentType | None = None, delay: Seconds | None = None
+    ) -> str:
+        return await _thread(
+            functools.partial(self.sync.send, body, content_type=content_type, delay=delay)
+        )
+
+    async def send_batch(
+        self, messages: Sequence[QueueMessage], *, delay: Seconds | None = None
+    ) -> list[str]:
+        return await _thread(functools.partial(self.sync.send_batch, messages, delay=delay))
+
+    async def pull(
+        self, *, batch_size: int | None = None, visibility_timeout: Seconds | None = None
+    ) -> list[Message]:
+        return await _thread(
+            functools.partial(
+                self.sync.pull, batch_size=batch_size, visibility_timeout=visibility_timeout
+            )
+        )
+
+    async def ack(self, acks: Sequence[str] = (), retries: Sequence[Retry] = ()) -> tuple[int, int]:
+        return await _thread(self.sync.ack, acks, retries)
+
+
+class AsyncWorkflowInstance:
+    """A workflow instance with ``async`` methods; see :class:`opngw.WorkflowInstance`."""
+
+    def __init__(self, instance: WorkflowInstance) -> None:
+        self.sync = instance
+        self.id = instance.id
+
+    async def status(self) -> InstanceStatus:
+        return await _thread(self.sync.status)
+
+    async def pause(self) -> None:
+        await _thread(self.sync.pause)
+
+    async def resume(self) -> None:
+        await _thread(self.sync.resume)
+
+    async def terminate(self) -> None:
+        await _thread(self.sync.terminate)
+
+    async def restart(self) -> None:
+        await _thread(self.sync.restart)
+
+    async def send_event(self, type: str, payload: Any = _NO_PARAMS) -> None:  # noqa: A002
+        await _thread(self.sync.send_event, type, payload)
+
+
+class AsyncWorkflowBinding:
+    """A workflow binding with ``async`` methods; see :class:`opngw.WorkflowBinding`."""
+
+    def __init__(self, binding: WorkflowBinding) -> None:
+        self.sync = binding
+        self.name = binding.name
+
+    async def create(
+        self,
+        *,
+        id: str | None = None,  # noqa: A002
+        params: Any = _NO_PARAMS,
+    ) -> AsyncWorkflowInstance:
+        instance = await _thread(functools.partial(self.sync.create, id=id, params=params))
+        return AsyncWorkflowInstance(instance)
+
+    async def create_batch(self, batch: Sequence[Mapping[str, Any]]) -> list[AsyncWorkflowInstance]:
+        instances = await _thread(self.sync.create_batch, batch)
+        return [AsyncWorkflowInstance(i) for i in instances]
+
+    async def get(self, id: str) -> AsyncWorkflowInstance:  # noqa: A002
+        return AsyncWorkflowInstance(await _thread(self.sync.get, id))
+
+
+class AsyncServiceResponse:
+    """The target's answer with an ``async`` body; ``async with`` closes it."""
+
+    def __init__(self, response: ServiceResponse) -> None:
+        self.status: int = response.status
+        self.headers: Headers = response.headers
+        self.body = AsyncBody(response.body)
+
+    async def read(self) -> bytes:
+        return await self.body.read()
+
+    async def text(self, encoding: str = "utf-8") -> str:
+        return (await self.body.read()).decode(encoding)
+
+    async def json(self) -> Any:
+        return jsonlib.loads(await self.body.read())
+
+    async def close(self) -> None:
+        await self.body.close()
+
+    async def __aenter__(self) -> AsyncServiceResponse:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+
+class AsyncService:
+    """A service binding with ``async`` methods; see :class:`opngw.Service`. ``body`` may also be
+    an async iterable of byte chunks."""
+
+    def __init__(self, service: Service) -> None:
+        self.sync = service
+        self.name = service.name
+
+    async def fetch(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        headers: Mapping[str, str] | None = None,
+        body: RequestContent | AsyncIterable[bytes] = None,
+        json: Any = None,
+        length: int | None = None,
+    ) -> AsyncServiceResponse:
+        response = await _thread(
+            functools.partial(
+                self.sync.fetch,
+                url,
+                method=method,
+                headers=headers,
+                body=_body(body),
+                json=json,
+                length=length,
+            )
+        )
+        return AsyncServiceResponse(response)
+
+
+class AsyncEnv:
+    """The bindings of an environment with ``async`` methods. Accessors are synchronous (they
+    make no call); the bindings they return are async."""
+
+    def __init__(self, env: _env.Env) -> None:
+        self.sync = env
+
+    def names(self) -> list[str]:
+        return self.sync.names()
+
+    def kind(self, name: str) -> str | None:
+        return self.sync.kind(name)
+
+    async def discover(self) -> None:
+        await _thread(self.sync.discover)
+
+    def sqlite(self, name: str) -> AsyncSQLite:
+        return AsyncSQLite(self.sync.sqlite(name))
+
+    def bucket(self, name: str) -> AsyncBucket:
+        return AsyncBucket(self.sync.bucket(name))
+
+    def postgres(self, name: str) -> AsyncPostgres:
+        return AsyncPostgres(self.sync.postgres(name))
+
+    def kv(self, name: str) -> AsyncKV:
+        return AsyncKV(self.sync.kv(name))
+
+    def queue(self, name: str) -> AsyncQueue:
+        return AsyncQueue(self.sync.queue(name))
+
+    def workflow(self, name: str) -> AsyncWorkflowBinding:
+        return AsyncWorkflowBinding(self.sync.workflow(name))
+
+    def service(self, name: str) -> AsyncService:
+        return AsyncService(self.sync.service(name))
+
+    def durable_object(self, name: str) -> None:
+        """Always raises, as :meth:`opngw.Env.durable_object`."""
+        self.sync.durable_object(name)
+
+    async def aclose(self) -> None:
+        self.sync.close()
+
+
+def from_env(*, timeout: float | None = None) -> AsyncEnv:
+    """The environment's bindings (``OPNGW_BINDINGS_URL``, ``OPNGW_BINDINGS``), async."""
+    return AsyncEnv(_env.from_env(timeout=timeout))

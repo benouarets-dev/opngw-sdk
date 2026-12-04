@@ -11,3 +11,9 @@ coverage/
 *.db
 *.db-wal
 *.db-shm
+__pycache__/
+*.pyc
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
