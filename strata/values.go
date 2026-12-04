@@ -17,6 +17,12 @@ const sqliteTime = "2006-01-02T15:04:05.000Z"
 
 var timeType = reflect.TypeOf(time.Time{})
 
+func isJSON(k Kind) bool { return k == KindJSON || k == KindJSONB }
+
+func isBytes(t reflect.Type) bool {
+	return t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8
+}
+
 // encode turns a Go value into a parameter for column c: nil for NULL (a nil pointer or slice),
 // otherwise int64, float64, bool, string, []byte or time.Time.
 func encode(d Dialect, c *ColumnDef, v any) (any, error) {
@@ -30,7 +36,8 @@ func encode(d Dialect, c *ColumnDef, v any) (any, error) {
 	if !rv.IsValid() {
 		return nil, nil
 	}
-	if rv.Kind() == reflect.Slice && rv.IsNil() {
+	if rv.Kind() == reflect.Slice && rv.IsNil() && (!isJSON(c.Kind) || isBytes(rv.Type())) {
+		// NULL; a nil slice of another type in a JSON column is JSON's null (encoding/json).
 		return nil, nil
 	}
 	if c.Array {
@@ -99,7 +106,17 @@ func encodeScalar(d Dialect, kind Kind, rv reflect.Value) (any, error) {
 			}
 			return string(b), nil
 		}
-		b, err := json.Marshal(rv.Interface())
+		// Another Go type (goType in the schema): written with encoding/json, its MarshalJSON
+		// included (also one with a pointer receiver).
+		var value any
+		if rv.CanAddr() {
+			value = rv.Addr().Interface()
+		} else {
+			ptr := reflect.New(rv.Type())
+			ptr.Elem().Set(rv)
+			value = ptr.Interface()
+		}
+		b, err := json.Marshal(value)
 		if err != nil {
 			return nil, invalidf("%v", err)
 		}
@@ -335,8 +352,15 @@ func decodeScalar(kind Kind, src any, target reflect.Value) error {
 				return err
 			}
 		}
-		if target.Kind() == reflect.Slice && target.Type().Elem().Kind() == reflect.Uint8 {
+		if isBytes(target.Type()) {
 			target.SetBytes(b)
+			return nil
+		}
+		if kind != KindBlob {
+			// Another Go type (goType in the schema): read with encoding/json.
+			if err := json.Unmarshal(b, target.Addr().Interface()); err != nil {
+				return fmt.Errorf("JSON into %s: %w", target.Type(), err)
+			}
 			return nil
 		}
 	case KindVector:

@@ -48,6 +48,9 @@ type ColumnDef struct {
 	Default bool
 	// DefaultRandom: uuid().defaultRandom(); on SQLite the runtime fills in a random UUID.
 	DefaultRandom bool
+	// Generate is the portable generator of defaultGenerator(name): an insert that leaves the
+	// column unset gets a generated value, as on Strata's TypeScript side.
+	Generate Generator
 	// Tenant is the PostgreSQL setting that carries the tenant when this is the table's tenant
 	// column, "" otherwise.
 	Tenant string
@@ -204,6 +207,43 @@ func (c Col[T]) IsNull() Cond { return isNull(c.def, c.index, true) }
 
 // IsNotNull is column IS NOT NULL.
 func (c Col[T]) IsNotNull() Cond { return isNull(c.def, c.index, false) }
+
+// EqCol is column = other, a column of the same type (join conditions).
+func (c Col[T]) EqCol(other Col[T]) Cond {
+	return Cond{render: func(b *builder) error {
+		if other.def == nil {
+			return invalidf("an empty column")
+		}
+		if err := b.column(c.def, c.index); err != nil {
+			return err
+		}
+		b.sql.WriteString(" = ")
+		return b.column(other.def, other.index)
+	}}
+}
+
+// Into selects the column into dst (Select). NULL fails: use IntoPtr for nullable columns and
+// the columns of a LEFT JOIN.
+func (c Col[T]) Into(dst *T) Field { return Field{def: c.def, index: c.index, dest: dst} }
+
+// IntoPtr selects the column into dst, nil for NULL (Select).
+func (c Col[T]) IntoPtr(dst **T) Field { return Field{def: c.def, index: c.index, dest: dst} }
+
+func (c Col[T]) column() (*TableDef, int) { return c.def, c.index }
+
+// Column is a typed column of any type ([Col]), for lists of columns such as DoUpdate's.
+type Column interface {
+	Name() string
+	Table() *TableDef
+	column() (*TableDef, int)
+}
+
+// Field is a column selected into a destination: [Col.Into], [Col.IntoPtr].
+type Field struct {
+	def   *TableDef
+	index int
+	dest  any
+}
 
 // Asc orders by the column, ascending.
 func (c Col[T]) Asc() Order { return Order{def: c.def, index: c.index} }

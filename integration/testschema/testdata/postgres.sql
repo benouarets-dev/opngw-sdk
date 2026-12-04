@@ -15,6 +15,9 @@ CREATE TABLE "customers" (
   "settings" json,
   "avatar" bytea,
   "ref" text NOT NULL,
+  "code" text NOT NULL,
+  "prefs" json NOT NULL DEFAULT '{}'::json,
+  "home" json,
   CONSTRAINT "customers_email_key" UNIQUE ("email"),
   CONSTRAINT "customers_tier_check" CHECK ("tier" IN ('free', 'pro', 'enterprise-plus'))
 );
@@ -33,6 +36,25 @@ CREATE TABLE "order_items" (
   "note" text,
   PRIMARY KEY ("order_id", "line"),
   CONSTRAINT "order_items_order_id_fkey" FOREIGN KEY ("order_id") REFERENCES "customers" ("id") ON DELETE CASCADE
+);
+-- strata:break
+CREATE TABLE "tags" (
+  "id" text PRIMARY KEY,
+  "org_id" bigint NOT NULL,
+  "name" text NOT NULL,
+  "uid" uuid NOT NULL,
+  "seen_at" timestamptz NOT NULL,
+  "uses" integer NOT NULL DEFAULT 0,
+  CONSTRAINT "tags_org_name_key" UNIQUE ("org_id", "name")
+);
+-- strata:break
+CREATE TABLE "project_tags" (
+  "project_id" uuid NOT NULL,
+  "tag_id" text NOT NULL,
+  "org_id" bigint NOT NULL,
+  PRIMARY KEY ("project_id", "tag_id"),
+  CONSTRAINT "project_tags_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "projects" ("id") ON DELETE CASCADE,
+  CONSTRAINT "project_tags_tag_id_fkey" FOREIGN KEY ("tag_id") REFERENCES "tags" ("id") ON DELETE CASCADE
 );
 -- strata:break
 CREATE TABLE "events" (
@@ -59,3 +81,15 @@ ALTER TABLE "projects" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "projects" FORCE ROW LEVEL SECURITY;
 -- strata:break
 CREATE POLICY "projects_tenant_isolation" ON "projects" AS PERMISSIVE FOR ALL TO public USING ("org_id" = NULLIF(current_setting('app.tenant_id', true), '')::bigint) WITH CHECK ("org_id" = NULLIF(current_setting('app.tenant_id', true), '')::bigint);
+-- strata:break
+ALTER TABLE "tags" ENABLE ROW LEVEL SECURITY;
+-- strata:break
+ALTER TABLE "tags" FORCE ROW LEVEL SECURITY;
+-- strata:break
+CREATE POLICY "tags_tenant_isolation" ON "tags" AS PERMISSIVE FOR ALL TO public USING ("org_id" = NULLIF(current_setting('app.tenant_id', true), '')::bigint) WITH CHECK ("org_id" = NULLIF(current_setting('app.tenant_id', true), '')::bigint);
+-- strata:break
+ALTER TABLE "project_tags" ENABLE ROW LEVEL SECURITY;
+-- strata:break
+ALTER TABLE "project_tags" FORCE ROW LEVEL SECURITY;
+-- strata:break
+CREATE POLICY "project_tags_tenant_isolation" ON "project_tags" AS PERMISSIVE FOR ALL TO public USING ("org_id" = NULLIF(current_setting('app.tenant_id', true), '')::bigint) WITH CHECK ("org_id" = NULLIF(current_setting('app.tenant_id', true), '')::bigint);

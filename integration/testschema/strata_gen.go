@@ -6,6 +6,7 @@ package testschema
 import (
 	"context"
 	"encoding/json"
+	"net/netip"
 	"time"
 
 	"github.com/benouarets-dev/opngw-sdk/strata"
@@ -45,6 +46,10 @@ type Customer struct {
 	Settings  json.RawMessage `json:"settings"`
 	Avatar    []byte          `json:"avatar"`
 	Ref       string          `json:"ref"`
+	Code      string          `json:"code"`
+	Prefs     Prefs           `json:"prefs"`
+	Home      *netip.Addr     `json:"home"`
+	With      *CustomerWith   `json:"with,omitempty"`
 }
 
 // CustomerInsert is a new row of "customers": columns that are NOT NULL without a default are
@@ -63,6 +68,9 @@ type CustomerInsert struct {
 	Settings  strata.Opt[json.RawMessage]
 	Avatar    strata.Opt[[]byte]
 	Ref       string
+	Code      strata.Opt[string]
+	Prefs     strata.Opt[Prefs]
+	Home      strata.Opt[*netip.Addr]
 }
 
 // CustomerUpdate changes a row of "customers": set fields are written, unset ones kept.
@@ -79,6 +87,9 @@ type CustomerUpdate struct {
 	Settings  strata.Opt[json.RawMessage]
 	Avatar    strata.Opt[[]byte]
 	Ref       strata.Opt[string]
+	Code      strata.Opt[string]
+	Prefs     strata.Opt[Prefs]
+	Home      strata.Opt[*netip.Addr]
 }
 
 // SQL names of the table "customers" and its columns.
@@ -96,6 +107,9 @@ const (
 	CustomersColumnSettings  = "settings"
 	CustomersColumnAvatar    = "avatar"
 	CustomersColumnRef       = "ref"
+	CustomersColumnCode      = "code"
+	CustomersColumnPrefs     = "prefs"
+	CustomersColumnHome      = "home"
 )
 
 // CustomersColumns are the typed columns of "customers", for conditions and ordering.
@@ -112,6 +126,9 @@ type CustomersColumns struct {
 	Settings  strata.Col[json.RawMessage]
 	Avatar    strata.Col[[]byte]
 	Ref       strata.Col[string]
+	Code      strata.Col[string]
+	Prefs     strata.Col[Prefs]
+	Home      strata.Col[netip.Addr]
 }
 
 // Customers holds the typed columns of "customers".
@@ -128,6 +145,9 @@ var Customers = CustomersColumns{
 	strata.NewCol[json.RawMessage](specCustomers.Def(), 9),
 	strata.NewCol[[]byte](specCustomers.Def(), 10),
 	strata.NewCol[string](specCustomers.Def(), 11),
+	strata.NewCol[string](specCustomers.Def(), 12),
+	strata.NewCol[Prefs](specCustomers.Def(), 13),
+	strata.NewCol[netip.Addr](specCustomers.Def(), 14),
 }
 
 var specCustomers = strata.Define[Customer, CustomerInsert, CustomerUpdate, int32](
@@ -145,18 +165,52 @@ var specCustomers = strata.Define[Customer, CustomerInsert, CustomerUpdate, int3
 		{Name: "settings", Kind: strata.KindJSON},
 		{Name: "avatar", Kind: strata.KindBlob},
 		{Name: "ref", Kind: strata.KindText, NotNull: true},
+		{Name: "code", Kind: strata.KindText, NotNull: true, Generate: strata.GenerateNanoID},
+		{Name: "prefs", Kind: strata.KindJSON, NotNull: true, Default: true},
+		{Name: "home", Kind: strata.KindJSON},
 	},
 	func(r *Customer) []any {
-		return []any{&r.ID, &r.Name, &r.Email, &r.Tier, &r.CreatedAt, &r.DeletedAt, &r.Active, &r.Balance, &r.Score, &r.Settings, &r.Avatar, &r.Ref}
+		return []any{&r.ID, &r.Name, &r.Email, &r.Tier, &r.CreatedAt, &r.DeletedAt, &r.Active, &r.Balance, &r.Score, &r.Settings, &r.Avatar, &r.Ref, &r.Code, &r.Prefs, &r.Home}
 	},
 	func(v *CustomerInsert) []any {
-		return []any{v.ID, v.Name, v.Email, v.Tier, v.CreatedAt, v.DeletedAt, v.Active, v.Balance, v.Score, v.Settings, v.Avatar, v.Ref}
+		return []any{v.ID, v.Name, v.Email, v.Tier, v.CreatedAt, v.DeletedAt, v.Active, v.Balance, v.Score, v.Settings, v.Avatar, v.Ref, v.Code, v.Prefs, v.Home}
 	},
 	func(v *CustomerUpdate) []any {
-		return []any{v.ID, v.Name, v.Email, v.Tier, v.CreatedAt, v.DeletedAt, v.Active, v.Balance, v.Score, v.Settings, v.Avatar, v.Ref}
+		return []any{v.ID, v.Name, v.Email, v.Tier, v.CreatedAt, v.DeletedAt, v.Active, v.Balance, v.Score, v.Settings, v.Avatar, v.Ref, v.Code, v.Prefs, v.Home}
 	},
 	func(k int32) []any {
 		return []any{k}
+	},
+)
+
+// Conflict targets of "customers" for Upsert: its primary key and unique columns.
+var (
+	CustomersOnID    = strata.NewTarget[Customer, CustomerUpdate](specCustomers.Def(), 0)
+	CustomersOnEmail = strata.NewTarget[Customer, CustomerUpdate](specCustomers.Def(), 2)
+)
+
+// CustomerWith holds the relations of "customers" that With loaded (CustomersRel).
+type CustomerWith struct {
+	Items []OrderItem `json:"items"`
+}
+
+// CustomersRelations are the relations of "customers": With loads them (List, First, Get,
+// Page), strata.Query.JoinRel joins them.
+type CustomersRelations struct {
+	Items strata.Many[Customer, OrderItem]
+}
+
+// CustomersRel holds the relations of "customers".
+var CustomersRel = CustomersRelations{relCustomersItems}
+
+var relCustomersItems = strata.NewMany(
+	strata.Rel("items", specCustomers.Def(), 0, specOrderItems.Def(), 0),
+	specOrderItems,
+	func(r *Customer) *[]OrderItem {
+		if r.With == nil {
+			r.With = new(CustomerWith)
+		}
+		return &r.With.Items
 	},
 )
 
@@ -267,6 +321,11 @@ var specDocuments = strata.Define[Document, DocumentInsert, DocumentUpdate, int3
 	},
 )
 
+// Conflict targets of "documents" for Upsert: its primary key and unique columns.
+var (
+	DocumentsOnID = strata.NewTarget[Document, DocumentUpdate](specDocuments.Def(), 0)
+)
+
 // Event is a row of the table "events".
 type Event struct {
 	Name string    `json:"name"`
@@ -325,10 +384,11 @@ var specEvents = strata.Define[Event, EventInsert, EventUpdate, strata.NoKey](
 
 // OrderItem is a row of the table "order_items".
 type OrderItem struct {
-	OrderID int32   `json:"orderId"`
-	Line    int32   `json:"line"`
-	Qty     int32   `json:"qty"`
-	Note    *string `json:"note"`
+	OrderID int32          `json:"orderId"`
+	Line    int32          `json:"line"`
+	Qty     int32          `json:"qty"`
+	Note    *string        `json:"note"`
+	With    *OrderItemWith `json:"with,omitempty"`
 }
 
 // OrderItemInsert is a new row of "order_items": columns that are NOT NULL without a default are
@@ -401,12 +461,120 @@ var specOrderItems = strata.Define[OrderItem, OrderItemInsert, OrderItemUpdate, 
 	},
 )
 
+// Conflict targets of "order_items" for Upsert: its primary key and unique columns.
+var (
+	OrderItemsOnOrderIDLine = strata.NewTarget[OrderItem, OrderItemUpdate](specOrderItems.Def(), 0, 1)
+)
+
+// OrderItemWith holds the relations of "order_items" that With loaded (OrderItemsRel).
+type OrderItemWith struct {
+	Customer *Customer `json:"customer"`
+}
+
+// OrderItemsRelations are the relations of "order_items": With loads them (List, First, Get,
+// Page), strata.Query.JoinRel joins them.
+type OrderItemsRelations struct {
+	Customer strata.One[OrderItem, Customer]
+}
+
+// OrderItemsRel holds the relations of "order_items".
+var OrderItemsRel = OrderItemsRelations{relOrderItemsCustomer}
+
+var relOrderItemsCustomer = strata.NewOne(
+	strata.Rel("customer", specOrderItems.Def(), 0, specCustomers.Def(), 0),
+	specCustomers,
+	func(r *OrderItem) **Customer {
+		if r.With == nil {
+			r.With = new(OrderItemWith)
+		}
+		return &r.With.Customer
+	},
+)
+
+// ProjectTag is a row of the table "project_tags".
+type ProjectTag struct {
+	ProjectID string `json:"projectId"`
+	TagID     string `json:"tagId"`
+	OrgID     int64  `json:"orgId"`
+}
+
+// ProjectTagInsert is a new row of "project_tags": columns that are NOT NULL without a default are
+// plain fields, the others strata.Opt (unset: the database default or NULL).
+// Inside WithTenant an unset OrgID gets the tenant.
+type ProjectTagInsert struct {
+	ProjectID string
+	TagID     string
+	OrgID     strata.Opt[int64]
+}
+
+// ProjectTagUpdate changes a row of "project_tags": set fields are written, unset ones kept.
+type ProjectTagUpdate struct {
+	ProjectID strata.Opt[string]
+	TagID     strata.Opt[string]
+	OrgID     strata.Opt[int64]
+}
+
+// ProjectTagKey is the primary key of "project_tags".
+type ProjectTagKey struct {
+	ProjectID string
+	TagID     string
+}
+
+// SQL names of the table "project_tags" and its columns.
+const (
+	ProjectTagsTable           = "project_tags"
+	ProjectTagsColumnProjectID = "project_id"
+	ProjectTagsColumnTagID     = "tag_id"
+	ProjectTagsColumnOrgID     = "org_id"
+)
+
+// ProjectTagsColumns are the typed columns of "project_tags", for conditions and ordering.
+type ProjectTagsColumns struct {
+	ProjectID strata.Col[string]
+	TagID     strata.Col[string]
+	OrgID     strata.Col[int64]
+}
+
+// ProjectTags holds the typed columns of "project_tags".
+var ProjectTags = ProjectTagsColumns{
+	strata.NewCol[string](specProjectTags.Def(), 0),
+	strata.NewCol[string](specProjectTags.Def(), 1),
+	strata.NewCol[int64](specProjectTags.Def(), 2),
+}
+
+var specProjectTags = strata.Define[ProjectTag, ProjectTagInsert, ProjectTagUpdate, ProjectTagKey](
+	ProjectTagsTable, "",
+	[]strata.ColumnDef{
+		{Name: "project_id", Kind: strata.KindUUID, NotNull: true, PrimaryKey: 1},
+		{Name: "tag_id", Kind: strata.KindText, NotNull: true, PrimaryKey: 2},
+		{Name: "org_id", Kind: strata.KindBigint, NotNull: true, Tenant: "app.tenant_id"},
+	},
+	func(r *ProjectTag) []any {
+		return []any{&r.ProjectID, &r.TagID, &r.OrgID}
+	},
+	func(v *ProjectTagInsert) []any {
+		return []any{v.ProjectID, v.TagID, v.OrgID}
+	},
+	func(v *ProjectTagUpdate) []any {
+		return []any{v.ProjectID, v.TagID, v.OrgID}
+	},
+	func(k ProjectTagKey) []any {
+		return []any{k.ProjectID, k.TagID}
+	},
+)
+
+// Conflict targets of "project_tags" for Upsert: its primary key and unique columns.
+var (
+	ProjectTagsOnProjectIDTagID = strata.NewTarget[ProjectTag, ProjectTagUpdate](specProjectTags.Def(), 0, 1)
+)
+
 // Project is a row of the table "projects".
 type Project struct {
-	ID     string  `json:"id"`
-	OrgID  int64   `json:"orgId"`
-	Name   string  `json:"name"`
-	APIURL *string `json:"apiURL"`
+	ID     string       `json:"id"`
+	OrgID  int64        `json:"orgId"`
+	Name   string       `json:"name"`
+	APIURL *string      `json:"apiURL"`
+	With   *ProjectWith `json:"with,omitempty"`
 }
 
 // ProjectInsert is a new row of "projects": columns that are NOT NULL without a default are
@@ -474,14 +642,165 @@ var specProjects = strata.Define[Project, ProjectInsert, ProjectUpdate, string](
 	},
 )
 
+// Conflict targets of "projects" for Upsert: its primary key and unique columns.
+var (
+	ProjectsOnID = strata.NewTarget[Project, ProjectUpdate](specProjects.Def(), 0)
+)
+
+// ProjectWith holds the relations of "projects" that With loaded (ProjectsRel).
+type ProjectWith struct {
+	Tags []Tag `json:"tags"`
+}
+
+// ProjectsRelations are the relations of "projects": With loads them (List, First, Get,
+// Page), strata.Query.JoinRel joins them.
+type ProjectsRelations struct {
+	Tags strata.Many[Project, Tag]
+}
+
+// ProjectsRel holds the relations of "projects".
+var ProjectsRel = ProjectsRelations{relProjectsTags}
+
+var relProjectsTags = strata.NewMany(
+	strata.RelThrough("tags", specProjects.Def(), 0, specProjectTags.Def(), 0, 1, specTags.Def(), 0),
+	specTags,
+	func(r *Project) *[]Tag {
+		if r.With == nil {
+			r.With = new(ProjectWith)
+		}
+		return &r.With.Tags
+	},
+)
+
+// Tag is a row of the table "tags".
+type Tag struct {
+	ID     string    `json:"id"`
+	OrgID  int64     `json:"orgId"`
+	Name   string    `json:"name"`
+	UID    string    `json:"uid"`
+	SeenAt time.Time `json:"seenAt"`
+	Uses   int32     `json:"uses"`
+	With   *TagWith  `json:"with,omitempty"`
+}
+
+// TagInsert is a new row of "tags": columns that are NOT NULL without a default are
+// plain fields, the others strata.Opt (unset: the database default or NULL).
+// Inside WithTenant an unset OrgID gets the tenant.
+type TagInsert struct {
+	ID     strata.Opt[string]
+	OrgID  strata.Opt[int64]
+	Name   string
+	UID    strata.Opt[string]
+	SeenAt strata.Opt[time.Time]
+	Uses   strata.Opt[int32]
+}
+
+// TagUpdate changes a row of "tags": set fields are written, unset ones kept.
+type TagUpdate struct {
+	ID     strata.Opt[string]
+	OrgID  strata.Opt[int64]
+	Name   strata.Opt[string]
+	UID    strata.Opt[string]
+	SeenAt strata.Opt[time.Time]
+	Uses   strata.Opt[int32]
+}
+
+// SQL names of the table "tags" and its columns.
+const (
+	TagsTable        = "tags"
+	TagsColumnID     = "id"
+	TagsColumnOrgID  = "org_id"
+	TagsColumnName   = "name"
+	TagsColumnUID    = "uid"
+	TagsColumnSeenAt = "seen_at"
+	TagsColumnUses   = "uses"
+)
+
+// TagsColumns are the typed columns of "tags", for conditions and ordering.
+type TagsColumns struct {
+	ID     strata.Col[string]
+	OrgID  strata.Col[int64]
+	Name   strata.Col[string]
+	UID    strata.Col[string]
+	SeenAt strata.Col[time.Time]
+	Uses   strata.Col[int32]
+}
+
+// Tags holds the typed columns of "tags".
+var Tags = TagsColumns{
+	strata.NewCol[string](specTags.Def(), 0),
+	strata.NewCol[int64](specTags.Def(), 1),
+	strata.NewCol[string](specTags.Def(), 2),
+	strata.NewCol[string](specTags.Def(), 3),
+	strata.NewCol[time.Time](specTags.Def(), 4),
+	strata.NewCol[int32](specTags.Def(), 5),
+}
+
+var specTags = strata.Define[Tag, TagInsert, TagUpdate, string](
+	TagsTable, "",
+	[]strata.ColumnDef{
+		{Name: "id", Kind: strata.KindText, NotNull: true, PrimaryKey: 1, Generate: strata.GenerateULID},
+		{Name: "org_id", Kind: strata.KindBigint, NotNull: true, Tenant: "app.tenant_id"},
+		{Name: "name", Kind: strata.KindText, NotNull: true},
+		{Name: "uid", Kind: strata.KindUUID, NotNull: true, Generate: strata.GenerateUUIDv7},
+		{Name: "seen_at", Kind: strata.KindTimestamp, NotNull: true, Generate: strata.GenerateNow},
+		{Name: "uses", Kind: strata.KindInteger, NotNull: true, Default: true},
+	},
+	func(r *Tag) []any {
+		return []any{&r.ID, &r.OrgID, &r.Name, &r.UID, &r.SeenAt, &r.Uses}
+	},
+	func(v *TagInsert) []any {
+		return []any{v.ID, v.OrgID, v.Name, v.UID, v.SeenAt, v.Uses}
+	},
+	func(v *TagUpdate) []any {
+		return []any{v.ID, v.OrgID, v.Name, v.UID, v.SeenAt, v.Uses}
+	},
+	func(k string) []any {
+		return []any{k}
+	},
+)
+
+// Conflict targets of "tags" for Upsert: its primary key and unique columns.
+var (
+	TagsOnID        = strata.NewTarget[Tag, TagUpdate](specTags.Def(), 0)
+	TagsOnOrgIDName = strata.NewTarget[Tag, TagUpdate](specTags.Def(), 1, 2)
+)
+
+// TagWith holds the relations of "tags" that With loaded (TagsRel).
+type TagWith struct {
+	Projects []Project `json:"projects"`
+}
+
+// TagsRelations are the relations of "tags": With loads them (List, First, Get,
+// Page), strata.Query.JoinRel joins them.
+type TagsRelations struct {
+	Projects strata.Many[Tag, Project]
+}
+
+// TagsRel holds the relations of "tags".
+var TagsRel = TagsRelations{relTagsProjects}
+
+var relTagsProjects = strata.NewMany(
+	strata.RelThrough("projects", specTags.Def(), 0, specProjectTags.Def(), 1, 0, specProjects.Def(), 0),
+	specProjects,
+	func(r *Tag) *[]Project {
+		if r.With == nil {
+			r.With = new(TagWith)
+		}
+		return &r.With.Projects
+	},
+)
+
 // Queries runs the typed queries of the schema on a strata.DB.
 type Queries struct {
-	db         *strata.DB
-	Customers  strata.Table[Customer, CustomerInsert, CustomerUpdate, int32]
-	Documents  strata.Table[Document, DocumentInsert, DocumentUpdate, int32]
-	Events     strata.Table[Event, EventInsert, EventUpdate, strata.NoKey]
-	OrderItems strata.Table[OrderItem, OrderItemInsert, OrderItemUpdate, OrderItemKey]
-	Projects   strata.Table[Project, ProjectInsert, ProjectUpdate, string]
+	db          *strata.DB
+	Customers   strata.Table[Customer, CustomerInsert, CustomerUpdate, int32]
+	Documents   strata.Table[Document, DocumentInsert, DocumentUpdate, int32]
+	Events      strata.Table[Event, EventInsert, EventUpdate, strata.NoKey]
+	OrderItems  strata.Table[OrderItem, OrderItemInsert, OrderItemUpdate, OrderItemKey]
+	ProjectTags strata.Table[ProjectTag, ProjectTagInsert, ProjectTagUpdate, ProjectTagKey]
+	Projects    strata.Table[Project, ProjectInsert, ProjectUpdate, string]
+	Tags        strata.Table[Tag, TagInsert, TagUpdate, string]
 }
 
 // New returns the queries of the schema on db.
@@ -491,7 +810,9 @@ func New(db *strata.DB) *Queries {
 	q.Documents = specDocuments.On(db)
 	q.Events = specEvents.On(db)
 	q.OrderItems = specOrderItems.On(db)
+	q.ProjectTags = specProjectTags.On(db)
 	q.Projects = specProjects.On(db)
+	q.Tags = specTags.On(db)
 	return q
 }
 
@@ -510,6 +831,38 @@ func (q *Queries) WithTenant(ctx context.Context, id any, fn func(q *Queries) er
 	return q.db.WithTenantSettings(ctx, id, tenantSettings, func(db *strata.DB) error {
 		return fn(New(db))
 	})
+}
+
+// Batch queues statements of the schema's tables and runs them atomically: on the SQLite
+// binding as one request (one transaction), on database/sql in a transaction.
+type Batch struct {
+	b           *strata.Batch
+	Customers   strata.BatchTable[Customer, CustomerInsert, CustomerUpdate, int32]
+	Documents   strata.BatchTable[Document, DocumentInsert, DocumentUpdate, int32]
+	Events      strata.BatchTable[Event, EventInsert, EventUpdate, strata.NoKey]
+	OrderItems  strata.BatchTable[OrderItem, OrderItemInsert, OrderItemUpdate, OrderItemKey]
+	ProjectTags strata.BatchTable[ProjectTag, ProjectTagInsert, ProjectTagUpdate, ProjectTagKey]
+	Projects    strata.BatchTable[Project, ProjectInsert, ProjectUpdate, string]
+	Tags        strata.BatchTable[Tag, TagInsert, TagUpdate, string]
+}
+
+// Batch returns an empty batch on the queries' database: queue statements, Run it, then
+// read every result with its Pending.Get.
+func (q *Queries) Batch() *Batch {
+	b := &Batch{b: q.db.Batch()}
+	b.Customers = q.Customers.In(b.b)
+	b.Documents = q.Documents.In(b.b)
+	b.Events = q.Events.In(b.b)
+	b.OrderItems = q.OrderItems.In(b.b)
+	b.ProjectTags = q.ProjectTags.In(b.b)
+	b.Projects = q.Projects.In(b.b)
+	b.Tags = q.Tags.In(b.b)
+	return b
+}
+
+// Run runs the queued statements (strata.Batch.Run).
+func (b *Batch) Run(ctx context.Context) error {
+	return b.b.Run(ctx)
 }
 
 // Transaction runs fn in a transaction (strata.DB.Transaction; the SQLite binding has

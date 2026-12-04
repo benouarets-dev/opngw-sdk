@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -158,7 +159,7 @@ func exercise(t *testing.T, ctx context.Context, db *strata.DB, f flavor) {
 				t.Fatalf("stored %q %q %d %d", created, deletedText, active, balance)
 			}
 			// A row as the TypeScript side writes it reads back.
-			if _, err := db.Exec(ctx, "INSERT INTO customers (name, ref, created_at, active, settings) VALUES ('Ts', 'r-ts', '2026-01-02T03:04:05.678Z', 1, '[1,2]')"); err != nil {
+			if _, err := db.Exec(ctx, "INSERT INTO customers (name, ref, code, created_at, active, settings) VALUES ('Ts', 'r-ts', 'c-ts', '2026-01-02T03:04:05.678Z', 1, '[1,2]')"); err != nil {
 				t.Fatal(err)
 			}
 			ts := must(q.Customers.First(ctx, strata.Where(c.Ref.Eq("r-ts"))))(t)
@@ -400,6 +401,280 @@ func exercise(t *testing.T, ctx context.Context, db *strata.DB, f flavor) {
 		wantErr(t, q.WithTenant(ctx, nil, func(*testschema.Queries) error { return nil }), strata.ErrInvalid)
 	})
 
+	t.Run("many-to-many, joins, upserts and batches inside tenants", func(t *testing.T) {
+		tg := testschema.Tags
+		var p9 *testschema.Project
+		var t9, t10 *testschema.Tag
+		err := q.WithTenant(ctx, int64(10), func(q *testschema.Queries) error {
+			t10 = must(q.Tags.Insert(ctx, testschema.TagInsert{Name: "red"}))(t)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = q.WithTenant(ctx, int64(9), func(q *testschema.Queries) error {
+			p9 = must(q.Projects.Insert(ctx, testschema.ProjectInsert{Name: "nine"}))(t)
+			before := time.Now().Add(-time.Minute)
+			t9 = must(q.Tags.Insert(ctx, testschema.TagInsert{Name: "red"}))(t)
+			if len(t9.ID) != 26 || t9.UID[14] != '7' || t9.OrgID != 9 || t9.SeenAt.Before(before) {
+				t.Fatalf("generated tag = %+v", t9)
+			}
+			blue := must(q.Tags.Insert(ctx, testschema.TagInsert{Name: "blue"}))(t)
+			b := q.Batch()
+			b.ProjectTags.Insert(testschema.ProjectTagInsert{ProjectID: p9.ID, TagID: t9.ID})
+			b.ProjectTags.Insert(testschema.ProjectTagInsert{ProjectID: p9.ID, TagID: blue.ID})
+			// A row of tenant 9 that points at tenant 10's tag: it must not leak.
+			b.ProjectTags.Insert(testschema.ProjectTagInsert{ProjectID: p9.ID, TagID: t10.ID})
+			n := b.ProjectTags.Count()
+			if err := b.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if must(n.Get())(t) != 3 {
+				t.Fatalf("project tags = %d", must(n.Get())(t))
+			}
+
+			rows := must(q.Projects.List(ctx, strata.Where(testschema.Projects.ID.Eq(p9.ID)),
+				testschema.ProjectsRel.Tags.With(strata.OrderBy(tg.Name.Asc()), testschema.TagsRel.Projects.With())))(t)
+			if len(rows) != 1 {
+				t.Fatalf("projects = %+v", rows)
+			}
+			tags := rows[0].With.Tags
+			if len(tags) != 2 || tags[0].Name != "blue" || tags[1].Name != "red" || len(tags[1].With.Projects) != 1 || tags[1].With.Projects[0].ID != p9.ID {
+				t.Fatalf("tags of p9 = %+v", tags)
+			}
+			limited := must(q.Projects.Get(ctx, p9.ID, testschema.ProjectsRel.Tags.With(strata.OrderBy(tg.Name.Desc()), strata.Limit(1))))(t)
+			if len(limited.With.Tags) != 1 || limited.With.Tags[0].Name != "red" {
+				t.Fatalf("limited = %+v", limited.With.Tags)
+			}
+			type pt struct{ Project, Tag string }
+			joined := must(strata.Select(ctx, strata.From(q.Projects).JoinRel(testschema.ProjectsRel.Tags),
+				func(r *pt) []strata.Field {
+					return []strata.Field{testschema.Projects.Name.Into(&r.Project), tg.Name.Into(&r.Tag)}
+				}, strata.OrderBy(tg.Name.Asc())))(t)
+			if len(joined) != 2 || joined[0] != (pt{"nine", "blue"}) || joined[1] != (pt{"nine", "red"}) {
+				t.Fatalf("joined = %+v", joined)
+			}
+
+			// Upserts on (org_id, name): the tenant fills org_id, the conflict is the tenant's row.
+			up := must(q.Tags.Upsert(ctx, testschema.TagInsert{Name: "red", Uses: strata.Some[int32](5)},
+				testschema.TagsOnOrgIDName.DoUpdate(tg.Uses)))(t)
+			if up.ID != t9.ID || up.Uses != 5 {
+				t.Fatalf("upserted = %+v", up)
+			}
+			_, err := q.Tags.Upsert(ctx, testschema.TagInsert{Name: "red", OrgID: strata.Some(int64(10))}, testschema.TagsOnOrgIDName.DoNothing())
+			wantErr(t, err, strata.ErrTenant)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// An upsert that hits another tenant's row by its id never changes it.
+		err = q.WithTenant(ctx, int64(9), func(q *testschema.Queries) error {
+			_, err := q.Tags.Upsert(ctx, testschema.TagInsert{ID: strata.Some(t10.ID), Name: "stolen"}, testschema.TagsOnID.DoUpdate(tg.Name))
+			if f.rls {
+				if err == nil || errors.Is(err, strata.ErrConflict) {
+					t.Fatalf("row-level security let the upsert through: %v", err)
+				}
+				return nil
+			}
+			wantErr(t, err, strata.ErrConflict)
+			return nil
+		})
+		if err != nil && !f.rls {
+			t.Fatal(err)
+		}
+		err = q.WithTenant(ctx, int64(10), func(q *testschema.Queries) error {
+			if got := must(q.Tags.Get(ctx, t10.ID))(t); got.Name != "red" {
+				t.Fatalf("tenant 10's tag = %+v", got)
+			}
+			must(q.Tags.DeleteWhere(ctx, strata.All()))(t)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = q.WithTenant(ctx, int64(9), func(q *testschema.Queries) error {
+			must(q.Tags.DeleteWhere(ctx, strata.All()))(t)
+			must(q.Projects.DeleteWhere(ctx, strata.All()))(t)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("portable generators and Go types for JSON", func(t *testing.T) {
+		home := netip.MustParseAddr("2001:db8::1")
+		cu := must(q.Customers.Insert(ctx, testschema.CustomerInsert{
+			Name:  "Json",
+			Ref:   "r-json",
+			Prefs: strata.Some(testschema.Prefs{Theme: "dark", Langs: []string{"de", "en"}}),
+			Home:  strata.Some(&home),
+		}))(t)
+		if len(cu.Code) != 21 || cu.Prefs.Theme != "dark" || !slices.Equal(cu.Prefs.Langs, []string{"de", "en"}) || cu.Home == nil || *cu.Home != home {
+			t.Fatalf("customer = %+v", cu)
+		}
+		got := must(q.Customers.Get(ctx, cu.ID))(t)
+		if !equalJSON(t, got, cu) {
+			t.Fatalf("get = %+v", got)
+		}
+		var prefs, homeText string
+		err := db.Query(ctx, "SELECT prefs, home FROM customers WHERE id = "+map[strata.Dialect]string{strata.SQLite: "?", strata.Postgres: "$1"}[f.dialect], []any{cu.ID},
+			func(scan func(...any) error) error { return scan(&prefs, &homeText) })
+		if err != nil || !strings.Contains(prefs, `"theme":"dark"`) || homeText != `"2001:db8::1"` {
+			t.Fatalf("stored %q %q (%v)", prefs, homeText, err)
+		}
+		// The defaults of the column (prefs '{}') and NULL.
+		plain := must(q.Customers.Insert(ctx, testschema.CustomerInsert{Name: "Plain", Ref: "r-plain", Code: strata.Some("own")}))(t)
+		if plain.Code != "own" || plain.Prefs.Theme != "" || plain.Home != nil {
+			t.Fatalf("plain = %+v", plain)
+		}
+		must(q.Customers.DeleteWhere(ctx, c.Ref.In("r-json", "r-plain")))(t)
+	})
+
+	t.Run("relations: With and joins", func(t *testing.T) {
+		for line := int32(1); line <= 3; line++ {
+			must(q.OrderItems.Insert(ctx, testschema.OrderItemInsert{OrderID: grace.ID, Line: line, Qty: strata.Some(line * 10)}))(t)
+		}
+		ada := must(q.Customers.First(ctx, strata.Where(c.Name.Eq("Ada"))))(t)
+		rows := must(q.Customers.List(ctx, strata.Where(c.ID.In(ada.ID, grace.ID)), strata.OrderBy(c.ID.Asc()),
+			testschema.CustomersRel.Items.With(strata.OrderBy(testschema.OrderItems.Line.Desc()), strata.Limit(2),
+				testschema.OrderItemsRel.Customer.With())))(t)
+		if len(rows) != 2 || rows[0].With == nil || len(rows[0].With.Items) != 0 || rows[0].With.Items == nil {
+			t.Fatalf("ada's items = %+v", rows[0].With)
+		}
+		items := rows[1].With.Items
+		if len(items) != 2 || items[0].Line != 3 || items[1].Line != 2 || items[0].With.Customer == nil || items[0].With.Customer.ID != grace.ID {
+			t.Fatalf("grace's items = %+v", items)
+		}
+		one := must(q.OrderItems.Get(ctx, testschema.OrderItemKey{OrderID: grace.ID, Line: 1}, testschema.OrderItemsRel.Customer.With()))(t)
+		if one.With.Customer.ID != grace.ID {
+			t.Fatalf("item's customer = %+v", one.With.Customer)
+		}
+		_, err := q.Customers.List(ctx, testschema.OrderItemsRel.Customer.With())
+		wantErr(t, err, strata.ErrInvalid)
+
+		type line struct {
+			Customer string
+			Line     *int32
+			Qty      *int32
+		}
+		joined := must(strata.Select(ctx,
+			strata.From(q.Customers).LeftJoinRel(testschema.CustomersRel.Items),
+			func(r *line) []strata.Field {
+				return []strata.Field{c.Name.Into(&r.Customer), testschema.OrderItems.Line.IntoPtr(&r.Line), testschema.OrderItems.Qty.IntoPtr(&r.Qty)}
+			},
+			strata.Where(c.ID.In(ada.ID, grace.ID)), strata.OrderBy(c.ID.Asc(), testschema.OrderItems.Line.Asc())))(t)
+		if len(joined) != 4 || joined[0].Customer != "Ada" || joined[0].Line != nil || *joined[3].Line != 3 || *joined[3].Qty != 30 {
+			t.Fatalf("joined = %+v", joined)
+		}
+		inner := must(strata.Select(ctx,
+			strata.From(q.OrderItems).Join(q.Customers, testschema.OrderItems.OrderID.EqCol(c.ID)),
+			func(r *line) []strata.Field {
+				return []strata.Field{c.Name.Into(&r.Customer), testschema.OrderItems.Line.IntoPtr(&r.Line)}
+			},
+			strata.Where(testschema.OrderItems.Qty.Ge(20)), strata.OrderBy(testschema.OrderItems.Line.Asc()), strata.Limit(1)))(t)
+		if len(inner) != 1 || inner[0].Customer != "Grace H." || *inner[0].Line != 2 {
+			t.Fatalf("inner = %+v", inner)
+		}
+		_, err = strata.Select(ctx, strata.From(q.Customers), func(r *line) []strata.Field {
+			return []strata.Field{testschema.OrderItems.Line.IntoPtr(&r.Line)}
+		})
+		wantErr(t, err, strata.ErrInvalid)
+	})
+
+	t.Run("upserts", func(t *testing.T) {
+		key := testschema.OrderItemKey{OrderID: grace.ID, Line: 1}
+		on := testschema.OrderItemsOnOrderIDLine
+		item := must(q.OrderItems.Upsert(ctx, testschema.OrderItemInsert{OrderID: grace.ID, Line: 1, Qty: strata.Some[int32](7), Note: strata.Some(ptr("up"))},
+			on.DoUpdate(testschema.OrderItems.Qty)))(t)
+		if item.Qty != 7 || item.Note != nil {
+			t.Fatalf("upserted = %+v", item)
+		}
+		item = must(q.OrderItems.Upsert(ctx, testschema.OrderItemInsert{OrderID: grace.ID, Line: 1, Qty: strata.Some[int32](8), Note: strata.Some(ptr("all"))}, on.DoUpdate()))(t)
+		if item.Qty != 8 || *item.Note != "all" {
+			t.Fatalf("upserted = %+v", item)
+		}
+		item = must(q.OrderItems.Upsert(ctx, testschema.OrderItemInsert{OrderID: grace.ID, Line: 1},
+			on.DoUpdateSet(testschema.OrderItemUpdate{Note: strata.Null[string]()})))(t)
+		if item.Qty != 8 || item.Note != nil {
+			t.Fatalf("upserted = %+v", item)
+		}
+		_, err := q.OrderItems.Upsert(ctx, testschema.OrderItemInsert{OrderID: grace.ID, Line: 1}, on.DoNothing())
+		wantErr(t, err, strata.ErrConflict)
+		_, err = q.OrderItems.Upsert(ctx, testschema.OrderItemInsert{OrderID: grace.ID, Line: 1, Qty: strata.Some[int32](1)},
+			on.DoUpdate(testschema.OrderItems.Qty).Where(testschema.OrderItems.Qty.Gt(100)))
+		wantErr(t, err, strata.ErrConflict)
+		fresh := must(q.OrderItems.Upsert(ctx, testschema.OrderItemInsert{OrderID: grace.ID, Line: 9}, on.DoNothing()))(t)
+		if fresh.Qty != 1 {
+			t.Fatalf("fresh = %+v", fresh)
+		}
+		if got := must(q.OrderItems.Get(ctx, key))(t); got.Qty != 8 {
+			t.Fatalf("after the upserts: %+v", got)
+		}
+		byEmail := must(q.Customers.Upsert(ctx, testschema.CustomerInsert{Name: "Grace Again", Ref: "r-x", Email: strata.Some(ptr("grace@example.com"))},
+			testschema.CustomersOnEmail.DoUpdate(c.Name)))(t)
+		if byEmail.ID != grace.ID || byEmail.Name != "Grace Again" || byEmail.Ref != grace.Ref {
+			t.Fatalf("by email = %+v", byEmail)
+		}
+		_, err = q.Customers.Upsert(ctx, testschema.CustomerInsert{Name: "x", Ref: "x"}, testschema.CustomersOnEmail.DoUpdate(testschema.OrderItems.Qty))
+		wantErr(t, err, strata.ErrInvalid)
+		_, err = q.Customers.Upsert(ctx, testschema.CustomerInsert{Name: "x", Ref: "x", Email: strata.Some(ptr("grace@example.com"))}, testschema.CustomersOnEmail.DoUpdate(c.Email))
+		if err != nil {
+			t.Fatal(err)
+		}
+		must(q.Customers.Update(ctx, grace.ID, testschema.CustomerUpdate{Name: strata.Some("Grace H.")}))(t)
+		must(q.OrderItems.DeleteWhere(ctx, testschema.OrderItems.Line.Eq(9)))(t)
+	})
+
+	t.Run("batch", func(t *testing.T) {
+		b := q.Batch()
+		first := b.Customers.Insert(testschema.CustomerInsert{Name: "Batch 1", Ref: "r-b1"})
+		second := b.Customers.Insert(testschema.CustomerInsert{Name: "Batch 2", Ref: "r-b2"})
+		count := b.Customers.Count(strata.Where(c.Ref.In("r-b1", "r-b2")))
+		item := b.OrderItems.Upsert(testschema.OrderItemInsert{OrderID: grace.ID, Line: 1, Qty: strata.Some[int32](2)},
+			testschema.OrderItemsOnOrderIDLine.DoUpdate(testschema.OrderItems.Qty))
+		missing := b.Customers.Delete(999999)
+		renamed := b.Customers.UpdateWhere(testschema.CustomerUpdate{Active: strata.Some(false)}, c.Ref.Eq("r-b2"))
+		list := b.Customers.List(strata.Where(c.Ref.In("r-b1", "r-b2")), strata.OrderBy(c.Ref.Asc()))
+		if _, err := first.Get(); err == nil {
+			t.Fatal("a result before Run")
+		}
+		if err := b.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		one, two := must(first.Get())(t), must(second.Get())(t)
+		if one.Name != "Batch 1" || two.ID <= one.ID || must(count.Get())(t) != 2 || must(item.Get())(t).Qty != 2 || must(renamed.Get())(t) != 1 {
+			t.Fatalf("batch results %+v %+v", one, two)
+		}
+		_, err := missing.Get()
+		wantErr(t, err, strata.ErrNotFound)
+		if rows := must(list.Get())(t); len(rows) != 2 || rows[1].Active {
+			t.Fatalf("list in the batch = %+v", rows)
+		}
+		if err := b.Run(ctx); err == nil {
+			t.Fatal("a batch ran twice")
+		}
+
+		// All or nothing: the duplicate key fails the batch, the insert before it is gone too.
+		b = q.Batch()
+		lost := b.Customers.Insert(testschema.CustomerInsert{Name: "Lost", Ref: "r-lost"})
+		b.OrderItems.Insert(testschema.OrderItemInsert{OrderID: grace.ID, Line: 1})
+		if err := b.Run(ctx); err == nil {
+			t.Fatal("the batch with a duplicate key ran")
+		}
+		if _, err := lost.Get(); err == nil {
+			t.Fatal("a result of a failed batch")
+		}
+		if n := must(q.Customers.Count(ctx, strata.Where(c.Ref.Eq("r-lost"))))(t); n != 0 {
+			t.Fatalf("the failed batch left %d rows", n)
+		}
+		b = q.Batch()
+		b.Customers.List(testschema.CustomersRel.Items.With())
+		wantErr(t, b.Run(ctx), strata.ErrUnsupported)
+		must(q.Customers.DeleteWhere(ctx, c.Ref.In("r-b1", "r-b2")))(t)
+	})
+
 	t.Run("transactions", func(t *testing.T) {
 		boom := errors.New("boom")
 		err := q.Transaction(ctx, func(q *testschema.Queries) error {
@@ -510,7 +785,7 @@ func TestContractStrata(t *testing.T) {
 	}
 	db := strata.NewSQLite(binding)
 	drop := func() {
-		for _, table := range []string{"order_items", "projects", "events", "customers"} {
+		for _, table := range []string{"project_tags", "tags", "order_items", "projects", "events", "customers"} {
 			if _, err := db.Exec(ctx, "DROP TABLE IF EXISTS "+table); err != nil {
 				t.Fatal(err)
 			}

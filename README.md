@@ -179,14 +179,23 @@ rows, err := q.Customers.List(ctx, strata.Where(db.Customers.Tier.Eq(db.Customer
 page, err := q.Customers.Page(ctx, page.Next, 20)   // keyset pagination with an opaque cursor
 c, err = q.Customers.Update(ctx, c.ID, db.CustomerUpdate{Name: strata.Some("Grace")})
 err = q.Customers.Delete(ctx, c.ID)
+rows, err = q.Customers.List(ctx, db.CustomersRel.Orders.With(strata.Limit(3))) // relations, no N+1
+t, err := q.Tags.Upsert(ctx, db.TagInsert{Name: "red"}, db.TagsOnOrgIDName.DoUpdate()) // ON CONFLICT
+b := q.Batch()                                       // atomic: one request on the SQLite binding
+ada := b.Customers.Insert(db.CustomerInsert{Name: "Ada"})
+err = b.Run(ctx)
 err = q.WithTenant(ctx, orgID, func(q *db.Queries) error { … }) // RLS on PostgreSQL
 ```
+
+Joins map columns into your own structs (`strata.Select(ctx, strata.From(q.Customers).LeftJoinRel(…), …)`),
+JSON columns can have Go types of their own, and portable default generators (uuidv7, ulid,
+nanoid, …) run here as in TypeScript.
 
 Values are stored as Strata's TypeScript runtime stores them (booleans 0/1 and ISO 8601
 timestamps on SQLite), so both read the same tables; tenancy works like `db.withTenant`
 (filters, filled-in tenant column, `set_config('app.tenant_id', …, true)` for the row-level
-security of Strata's migrations). Type mapping and design:
-[docs/go.md in opngw-strata](https://github.com/benouarets-dev/opngw-strata/blob/main/docs/go.md).
+security of Strata's migrations). Documentation: [strata.opngw.com](https://strata.opngw.com)
+(Go pages: [docs/go in opngw-strata](https://github.com/benouarets-dev/opngw-strata/tree/main/docs/go)).
 `integration/testschema` holds code Strata generated, run against SQLite (modernc.org/sqlite),
 the SQLite binding (contract tests) and PostgreSQL.
 

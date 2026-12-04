@@ -11,6 +11,9 @@ CREATE TABLE "customers" (
   "settings" text,
   "avatar" blob,
   "ref" text NOT NULL,
+  "code" text NOT NULL,
+  "prefs" text NOT NULL DEFAULT '{}',
+  "home" text,
   CONSTRAINT "customers_email_key" UNIQUE ("email"),
   CONSTRAINT "customers_tier_check" CHECK ("tier" IN ('free', 'pro', 'enterprise-plus'))
 );
@@ -29,6 +32,25 @@ CREATE TABLE "order_items" (
   "note" text,
   PRIMARY KEY ("order_id", "line"),
   CONSTRAINT "order_items_order_id_fkey" FOREIGN KEY ("order_id") REFERENCES "customers" ("id") ON DELETE CASCADE
+);
+-- strata:break
+CREATE TABLE "tags" (
+  "id" text PRIMARY KEY NOT NULL,
+  "org_id" integer NOT NULL,
+  "name" text NOT NULL,
+  "uid" text NOT NULL,
+  "seen_at" text NOT NULL,
+  "uses" integer NOT NULL DEFAULT 0,
+  CONSTRAINT "tags_org_name_key" UNIQUE ("org_id", "name")
+);
+-- strata:break
+CREATE TABLE "project_tags" (
+  "project_id" text NOT NULL,
+  "tag_id" text NOT NULL,
+  "org_id" integer NOT NULL,
+  PRIMARY KEY ("project_id", "tag_id"),
+  CONSTRAINT "project_tags_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "projects" ("id") ON DELETE CASCADE,
+  CONSTRAINT "project_tags_tag_id_fkey" FOREIGN KEY ("tag_id") REFERENCES "tags" ("id") ON DELETE CASCADE
 );
 -- strata:break
 CREATE TABLE "events" (

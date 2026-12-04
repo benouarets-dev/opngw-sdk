@@ -2,7 +2,6 @@ package strata
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -20,7 +19,9 @@ type Table[R, I, U, K any] struct {
 // Def returns the table's definition.
 func (t Table[R, I, U, K]) Def() *TableDef { return t.spec.def }
 
-// Option configures First, List, Count and Page.
+func (t Table[R, I, U, K]) database() *DB { return t.db }
+
+// Option configures Get, First, List, Count and Page (and the relations With loads).
 type Option func(*options)
 
 type options struct {
@@ -28,6 +29,7 @@ type options struct {
 	order  []Order
 	limit  int
 	offset int
+	with   []withLoader
 }
 
 // Where adds conditions; all of them must hold.
@@ -40,10 +42,10 @@ func OrderBy(orders ...Order) Option {
 	return func(o *options) { o.order = append(o.order, orders...) }
 }
 
-// Limit returns at most n rows.
+// Limit returns at most n rows. In With it is a limit per parent row.
 func Limit(n int) Option { return func(o *options) { o.limit = n } }
 
-// Offset skips n rows (Page uses its cursor instead).
+// Offset skips n rows (Page uses its cursor instead). In With it skips per parent row.
 func Offset(n int) Option { return func(o *options) { o.offset = n } }
 
 func collect(opts []Option) options {
@@ -62,23 +64,61 @@ type Page[R any] struct {
 	Next string
 }
 
+// stmt is one statement, run alone or in a batch: row is called for every row of a statement
+// that returns rows, done once afterwards with the number of changed rows (statements without
+// rows) .
+type stmt struct {
+	sql  string
+	args []any
+	rows bool
+	row  func(scan func(dest ...any) error) error
+	done func(changes int64) error
+}
+
+// run runs a statement on its own.
+func (db *DB) run(ctx context.Context, s *stmt) error {
+	var changes int64
+	if s.rows {
+		if err := db.conn.query(ctx, s.sql, s.args, s.row); err != nil {
+			return err
+		}
+	} else {
+		n, err := db.conn.exec(ctx, s.sql, s.args)
+		if err != nil {
+			return err
+		}
+		changes = n
+	}
+	if s.done != nil {
+		return s.done(changes)
+	}
+	return nil
+}
+
 func (t Table[R, I, U, K]) start() (*builder, error) {
 	def := t.spec.def
-	if def.Dialect != "" && def.Dialect != t.db.dialect {
-		return nil, fmt.Errorf("%w: table %s is declared for %s, the database is %s", ErrUnsupported, def.Name, def.Dialect, t.db.dialect)
+	if err := checkDialect(def, t.db); err != nil {
+		return nil, err
 	}
 	return &builder{dialect: t.db.dialect, table: def}, nil
 }
 
-// tenantCond is the tenant filter inside WithTenant, if the table has a tenant column.
-func (t Table[R, I, U, K]) tenantCond() []Cond {
-	def := t.spec.def
-	if def.tenant < 0 || t.db.tenant == nil {
+func checkDialect(def *TableDef, db *DB) error {
+	if def.Dialect != "" && def.Dialect != db.dialect {
+		return fmt.Errorf("%w: table %s is declared for %s, the database is %s", ErrUnsupported, def.Name, def.Dialect, db.dialect)
+	}
+	return nil
+}
+
+// tenantCondOf is the tenant filter of a table inside WithTenant, if it has a tenant column.
+func tenantCondOf(def *TableDef, db *DB) []Cond {
+	if def.tenant < 0 || db.tenant == nil {
 		return nil
 	}
-	id := t.db.tenant.id
-	return []Cond{compare(def, def.tenant, "=", id)}
+	return []Cond{compare(def, def.tenant, "=", db.tenant.id)}
 }
+
+func (t Table[R, I, U, K]) tenantCond() []Cond { return tenantCondOf(t.spec.def, t.db) }
 
 func (t Table[R, I, U, K]) keyConds(key K) ([]Cond, error) {
 	def := t.spec.def
@@ -104,31 +144,56 @@ func (t Table[R, I, U, K]) scanRow() (*R, []any) {
 	return r, dest
 }
 
-func (t Table[R, I, U, K]) rows(ctx context.Context, b *builder) ([]R, error) {
-	if b.err != nil {
-		return nil, b.err
-	}
+// rowsStmt is a statement that returns rows of the table.
+func (t Table[R, I, U, K]) rowsStmt(b *builder) (*stmt, func() ([]R, error)) {
 	var out []R
-	err := t.db.conn.query(ctx, b.sql.String(), b.args, func(scan func(dest ...any) error) error {
+	s := &stmt{sql: b.sql.String(), args: b.args, rows: true}
+	s.row = func(scan func(dest ...any) error) error {
 		r, dest := t.scanRow()
 		if err := scan(dest...); err != nil {
 			return fmt.Errorf("strata: %s: %w", t.spec.def.Name, err)
 		}
 		out = append(out, *r)
 		return nil
-	})
-	return out, err
+	}
+	return s, func() ([]R, error) { return out, nil }
 }
 
-func (t Table[R, I, U, K]) one(ctx context.Context, b *builder) (*R, error) {
-	rows, err := t.rows(ctx, b)
-	if err != nil {
-		return nil, err
+// oneStmt is a statement that returns one row of the table; ErrNotFound without one.
+func (t Table[R, I, U, K]) oneStmt(b *builder) (*stmt, func() (*R, error)) {
+	s, rows := t.rowsStmt(b)
+	return s, func() (*R, error) {
+		out, _ := rows()
+		if len(out) == 0 {
+			return nil, fmt.Errorf("%w in %s", ErrNotFound, t.spec.def.Name)
+		}
+		return &out[0], nil
 	}
-	if len(rows) == 0 {
-		return nil, fmt.Errorf("%w in %s", ErrNotFound, t.spec.def.Name)
+}
+
+// execStmt is a statement without rows that reports how many rows it changed.
+func execStmt(b *builder) (*stmt, func() (int64, error)) {
+	var n int64
+	s := &stmt{sql: b.sql.String(), args: b.args}
+	s.done = func(changes int64) error {
+		n = changes
+		return nil
 	}
-	return &rows[0], nil
+	return s, func() (int64, error) { return n, nil }
+}
+
+// do runs a prepared statement and returns its result: do[T](ctx, db)(t.prepX(…)).
+func do[T any](ctx context.Context, db *DB) func(s *stmt, result func() (T, error), err error) (T, error) {
+	return func(s *stmt, result func() (T, error), err error) (T, error) {
+		var zero T
+		if err != nil {
+			return zero, err
+		}
+		if err := db.run(ctx, s); err != nil {
+			return zero, err
+		}
+		return result()
+	}
 }
 
 func (t Table[R, I, U, K]) selectFrom(o options, extra []Cond) (*builder, error) {
@@ -144,100 +209,164 @@ func (t Table[R, I, U, K]) selectFrom(o options, extra []Cond) (*builder, error)
 	if err := b.where(conds); err != nil {
 		return nil, err
 	}
-	if len(o.order) > 0 {
-		b.sql.WriteString(" ORDER BY ")
-		for i, ord := range o.order {
-			if i > 0 {
-				b.sql.WriteString(", ")
-			}
-			if ord.def == nil {
-				return nil, invalidf("an empty order")
-			}
-			if err := b.column(ord.def, ord.index); err != nil {
-				return nil, err
-			}
-			if ord.desc {
-				b.sql.WriteString(" DESC")
-			} else {
-				b.sql.WriteString(" ASC")
-			}
-		}
+	if err := b.orderBy(o.order); err != nil {
+		return nil, err
 	}
-	if o.limit < 0 || o.offset < 0 {
-		return nil, invalidf("a negative limit or offset")
-	}
-	if o.limit > 0 {
-		fmt.Fprintf(&b.sql, " LIMIT %d", o.limit)
-	} else if o.offset > 0 && b.dialect == SQLite {
-		b.sql.WriteString(" LIMIT -1")
-	}
-	if o.offset > 0 {
-		fmt.Fprintf(&b.sql, " OFFSET %d", o.offset)
+	if err := b.limits(o.limit, o.offset); err != nil {
+		return nil, err
 	}
 	return b, nil
 }
 
-// Get returns the row with this primary key; ErrNotFound when there is none.
-func (t Table[R, I, U, K]) Get(ctx context.Context, key K) (*R, error) {
+func (b *builder) orderBy(order []Order) error {
+	if len(order) == 0 {
+		return nil
+	}
+	b.sql.WriteString(" ORDER BY ")
+	return b.orderTerms(order)
+}
+
+func (b *builder) orderTerms(order []Order) error {
+	for i, ord := range order {
+		if i > 0 {
+			b.sql.WriteString(", ")
+		}
+		if ord.def == nil {
+			return invalidf("an empty order")
+		}
+		if err := b.column(ord.def, ord.index); err != nil {
+			return err
+		}
+		if ord.desc {
+			b.sql.WriteString(" DESC")
+		} else {
+			b.sql.WriteString(" ASC")
+		}
+	}
+	return nil
+}
+
+func (b *builder) limits(limit, offset int) error {
+	if limit < 0 || offset < 0 {
+		return invalidf("a negative limit or offset")
+	}
+	if limit > 0 {
+		fmt.Fprintf(&b.sql, " LIMIT %d", limit)
+	} else if offset > 0 && b.dialect == SQLite {
+		b.sql.WriteString(" LIMIT -1")
+	}
+	if offset > 0 {
+		fmt.Fprintf(&b.sql, " OFFSET %d", offset)
+	}
+	return nil
+}
+
+// loaded runs the With options of o on rows the table returned.
+func (t Table[R, I, U, K]) loaded(ctx context.Context, rows []R, o options, err error) ([]R, error) {
+	if err != nil || len(o.with) == 0 || len(rows) == 0 {
+		return rows, err
+	}
+	return rows, loadWith(ctx, t.db, t.spec, rows, o.with)
+}
+
+func noWith(o options, what string) error {
+	if len(o.with) > 0 {
+		return fmt.Errorf("%w: With in %s", ErrUnsupported, what)
+	}
+	return nil
+}
+
+func (t Table[R, I, U, K]) prepGet(key K, o options) (*stmt, func() (*R, error), error) {
 	conds, err := t.keyConds(key)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	b, err := t.selectFrom(options{}, conds)
+	b, err := t.selectFrom(o, conds)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, res := t.oneStmt(b)
+	return s, res, nil
+}
+
+// Get returns the row with this primary key; ErrNotFound when there is none. Options: With
+// (relations) and Where.
+func (t Table[R, I, U, K]) Get(ctx context.Context, key K, opts ...Option) (*R, error) {
+	o := collect(opts)
+	r, err := do[*R](ctx, t.db)(t.prepGet(key, o))
+	return t.loadOne(ctx, r, o, err)
+}
+
+func (t Table[R, I, U, K]) loadOne(ctx context.Context, r *R, o options, err error) (*R, error) {
 	if err != nil {
 		return nil, err
 	}
-	return t.one(ctx, b)
+	rows, err := t.loaded(ctx, []R{*r}, o, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
+func (t Table[R, I, U, K]) prepFirst(o options) (*stmt, func() (*R, error), error) {
+	o.limit = 1
+	b, err := t.selectFrom(o, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, res := t.oneStmt(b)
+	return s, res, nil
 }
 
 // First returns the first row the options select; ErrNotFound when there is none.
 func (t Table[R, I, U, K]) First(ctx context.Context, opts ...Option) (*R, error) {
 	o := collect(opts)
-	o.limit = 1
-	b, err := t.selectFrom(o, nil)
-	if err != nil {
-		return nil, err
-	}
-	return t.one(ctx, b)
+	r, err := do[*R](ctx, t.db)(t.prepFirst(o))
+	return t.loadOne(ctx, r, o, err)
 }
 
-// List returns the rows the options select: Where, OrderBy, Limit, Offset.
-func (t Table[R, I, U, K]) List(ctx context.Context, opts ...Option) ([]R, error) {
-	b, err := t.selectFrom(collect(opts), nil)
+func (t Table[R, I, U, K]) prepList(o options) (*stmt, func() ([]R, error), error) {
+	b, err := t.selectFrom(o, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return t.rows(ctx, b)
+	s, res := t.rowsStmt(b)
+	return s, res, nil
+}
+
+// List returns the rows the options select: Where, OrderBy, Limit, Offset, With.
+func (t Table[R, I, U, K]) List(ctx context.Context, opts ...Option) ([]R, error) {
+	o := collect(opts)
+	rows, err := do[[]R](ctx, t.db)(t.prepList(o))
+	return t.loaded(ctx, rows, o, err)
+}
+
+func (t Table[R, I, U, K]) prepCount(o options) (*stmt, func() (int64, error), error) {
+	b, err := t.start()
+	if err != nil {
+		return nil, nil, err
+	}
+	b.sql.WriteString("SELECT count(*) FROM ")
+	b.quote(b.table.Name)
+	if err := b.where(append(append([]Cond(nil), o.where...), t.tenantCond()...)); err != nil {
+		return nil, nil, err
+	}
+	var n int64
+	s := &stmt{sql: b.sql.String(), args: b.args, rows: true}
+	s.row = func(scan func(dest ...any) error) error { return scan(&n) }
+	return s, func() (int64, error) { return n, nil }, nil
 }
 
 // Count returns the number of rows the Where options select.
 func (t Table[R, I, U, K]) Count(ctx context.Context, opts ...Option) (int64, error) {
-	b, err := t.start()
-	if err != nil {
-		return 0, err
-	}
-	o := collect(opts)
-	b.sql.WriteString("SELECT count(*) FROM ")
-	b.quote(b.table.Name)
-	if err := b.where(append(append([]Cond(nil), o.where...), t.tenantCond()...)); err != nil {
-		return 0, err
-	}
-	var n int64
-	err = t.db.conn.query(ctx, b.sql.String(), b.args, func(scan func(dest ...any) error) error {
-		return scan(&n)
-	})
-	return n, err
+	return do[int64](ctx, t.db)(t.prepCount(collect(opts)))
 }
 
-// Insert inserts a row and returns it as stored (defaults and identities filled in). Inside
-// WithTenant an unset tenant column gets the tenant.
-func (t Table[R, I, U, K]) Insert(ctx context.Context, v I) (*R, error) {
-	b, err := t.start()
-	if err != nil {
-		return nil, err
-	}
+// insertColumns returns the columns and values an insert writes: set fields, the tenant inside
+// WithTenant, generated defaults.
+func (t Table[R, I, U, K]) insertColumns(v *I) ([]int, []any, error) {
 	def := t.spec.def
-	values := t.spec.insert(&v)
+	values := t.spec.insert(v)
 	var columns []int
 	var params []any
 	for i, raw := range values {
@@ -251,13 +380,20 @@ func (t Table[R, I, U, K]) Insert(ctx context.Context, v I) (*R, error) {
 				value, set = t.db.tenant.id, true
 			}
 			if set && t.db.tenant != nil && !sameTenant(value, t.db.tenant.id) {
-				return nil, fmt.Errorf("%w: %s.%s must be the current tenant", ErrTenant, def.Name, c.Name)
+				return nil, nil, fmt.Errorf("%w: %s.%s must be the current tenant", ErrTenant, def.Name, c.Name)
 			}
 			if !set && c.NotNull && !c.Default {
-				return nil, fmt.Errorf("%w: set %s.%s, or insert inside WithTenant", ErrTenant, def.Name, c.Name)
+				return nil, nil, fmt.Errorf("%w: set %s.%s, or insert inside WithTenant", ErrTenant, def.Name, c.Name)
 			}
 		}
-		if !set && c.DefaultRandom && b.dialect == SQLite {
+		if !set && c.Generate != "" {
+			g, err := c.Generate.Generate()
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s.%s: %w", def.Name, c.Name, err)
+			}
+			value, set = g, true
+		}
+		if !set && c.DefaultRandom && t.db.dialect == SQLite {
 			value, set = randomUUID(), true
 		}
 		if !set {
@@ -266,148 +402,217 @@ func (t Table[R, I, U, K]) Insert(ctx context.Context, v I) (*R, error) {
 		columns = append(columns, i)
 		params = append(params, value)
 	}
+	return columns, params, nil
+}
+
+// insertInto writes INSERT INTO … VALUES … of an insert.
+func (t Table[R, I, U, K]) insertInto(v *I) (*builder, []int, error) {
+	b, err := t.start()
+	if err != nil {
+		return nil, nil, err
+	}
+	def := t.spec.def
+	columns, params, err := t.insertColumns(v)
+	if err != nil {
+		return nil, nil, err
+	}
 	b.sql.WriteString("INSERT INTO ")
 	b.quote(def.Name)
 	if len(columns) == 0 {
 		b.sql.WriteString(" DEFAULT VALUES")
-	} else {
-		b.sql.WriteString(" (")
-		for n, i := range columns {
-			if n > 0 {
-				b.sql.WriteString(", ")
-			}
-			b.quote(def.Columns[i].Name)
+		return b, columns, nil
+	}
+	b.sql.WriteString(" (")
+	for n, i := range columns {
+		if n > 0 {
+			b.sql.WriteString(", ")
 		}
-		b.sql.WriteString(") VALUES (")
-		for n, i := range columns {
-			if n > 0 {
-				b.sql.WriteString(", ")
-			}
-			if err := b.value(i, params[n]); err != nil {
-				return nil, err
-			}
+		b.quote(def.Columns[i].Name)
+	}
+	b.sql.WriteString(") VALUES (")
+	for n, i := range columns {
+		if n > 0 {
+			b.sql.WriteString(", ")
 		}
-		b.sql.WriteByte(')')
+		if err := b.value(i, params[n]); err != nil {
+			return nil, nil, err
+		}
+	}
+	b.sql.WriteByte(')')
+	return b, columns, nil
+}
+
+func (t Table[R, I, U, K]) prepInsert(v I) (*stmt, func() (*R, error), error) {
+	b, _, err := t.insertInto(&v)
+	if err != nil {
+		return nil, nil, err
 	}
 	b.sql.WriteString(" RETURNING ")
 	b.selectList()
-	return t.one(ctx, b)
+	s, res := t.oneStmt(b)
+	return s, res, nil
 }
 
-// set writes SET for the fields of an update that are set; false when none is.
-func (t Table[R, I, U, K]) set(b *builder, v *U) (bool, error) {
+// Insert inserts a row and returns it as stored (defaults and identities filled in). Inside
+// WithTenant an unset tenant column gets the tenant.
+func (t Table[R, I, U, K]) Insert(ctx context.Context, v I) (*R, error) {
+	return do[*R](ctx, t.db)(t.prepInsert(v))
+}
+
+// setValues returns the columns and values of the set fields of an update.
+func (t Table[R, I, U, K]) setValues(v *U) ([]int, []any, error) {
 	def := t.spec.def
-	n := 0
+	var columns []int
+	var values []any
 	for i, raw := range t.spec.update(v) {
 		o, ok := raw.(optional)
 		if !ok {
-			return false, invalidf("update field %s.%s is not a strata.Opt", def.Name, def.Columns[i].Name)
+			return nil, nil, invalidf("update field %s.%s is not a strata.Opt", def.Name, def.Columns[i].Name)
 		}
 		value, set := o.get()
 		if !set {
 			continue
 		}
 		if i == def.tenant && t.db.tenant != nil && !sameTenant(value, t.db.tenant.id) {
-			return false, fmt.Errorf("%w: cannot move rows of %s to another tenant", ErrTenant, def.Name)
+			return nil, nil, fmt.Errorf("%w: cannot move rows of %s to another tenant", ErrTenant, def.Name)
 		}
-		if n == 0 {
-			b.sql.WriteString(" SET ")
-		} else {
+		columns = append(columns, i)
+		values = append(values, value)
+	}
+	return columns, values, nil
+}
+
+// set writes SET for the fields of an update that are set; false when none is.
+func (t Table[R, I, U, K]) set(b *builder, v *U) (bool, error) {
+	columns, values, err := t.setValues(v)
+	if err != nil || len(columns) == 0 {
+		return false, err
+	}
+	b.sql.WriteString(" SET ")
+	for n, i := range columns {
+		if n > 0 {
 			b.sql.WriteString(", ")
 		}
-		n++
-		b.quote(def.Columns[i].Name)
+		b.quote(t.spec.def.Columns[i].Name)
 		b.sql.WriteString(" = ")
-		if err := b.value(i, value); err != nil {
+		if err := b.value(i, values[n]); err != nil {
 			return false, err
 		}
 	}
-	return n > 0, nil
+	return true, nil
+}
+
+func (t Table[R, I, U, K]) prepUpdate(key K, v U) (*stmt, func() (*R, error), error) {
+	conds, err := t.keyConds(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := t.start()
+	if err != nil {
+		return nil, nil, err
+	}
+	b.sql.WriteString("UPDATE ")
+	b.quote(b.table.Name)
+	changed, err := t.set(b, &v)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !changed {
+		return t.prepGet(key, options{})
+	}
+	if err := b.where(append(conds, t.tenantCond()...)); err != nil {
+		return nil, nil, err
+	}
+	b.sql.WriteString(" RETURNING ")
+	b.selectList()
+	s, res := t.oneStmt(b)
+	return s, res, nil
 }
 
 // Update changes the set fields of the row with this key and returns it; ErrNotFound when there
 // is none. Without set fields it returns the row unchanged.
 func (t Table[R, I, U, K]) Update(ctx context.Context, key K, v U) (*R, error) {
-	conds, err := t.keyConds(key)
-	if err != nil {
-		return nil, err
+	return do[*R](ctx, t.db)(t.prepUpdate(key, v))
+}
+
+func (t Table[R, I, U, K]) prepUpdateWhere(v U, conds []Cond) (*stmt, func() (int64, error), error) {
+	if len(conds) == 0 {
+		return nil, nil, invalidf("UpdateWhere needs a condition (strata.All() for every row)")
 	}
 	b, err := t.start()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	b.sql.WriteString("UPDATE ")
 	b.quote(b.table.Name)
 	changed, err := t.set(b, &v)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !changed {
-		return t.Get(ctx, key)
+		// Nothing to write: a statement that changes nothing (a batch keeps its order).
+		b = &builder{dialect: b.dialect, table: b.table}
+		b.sql.WriteString("SELECT 0 WHERE 1 = 0")
+		s := &stmt{sql: b.sql.String(), rows: true, row: func(func(...any) error) error { return nil }}
+		return s, func() (int64, error) { return 0, nil }, nil
 	}
-	if err := b.where(append(conds, t.tenantCond()...)); err != nil {
-		return nil, err
+	if err := b.where(append(append([]Cond(nil), conds...), t.tenantCond()...)); err != nil {
+		return nil, nil, err
 	}
-	b.sql.WriteString(" RETURNING ")
-	b.selectList()
-	return t.one(ctx, b)
+	s, res := execStmt(b)
+	return s, res, nil
 }
 
 // UpdateWhere changes the set fields of every row the conditions select (at least one; All()
 // for every row) and returns how many rows changed.
 func (t Table[R, I, U, K]) UpdateWhere(ctx context.Context, v U, conds ...Cond) (int64, error) {
-	if len(conds) == 0 {
-		return 0, invalidf("UpdateWhere needs a condition (strata.All() for every row)")
-	}
-	b, err := t.start()
+	return do[int64](ctx, t.db)(t.prepUpdateWhere(v, conds))
+}
+
+func (t Table[R, I, U, K]) prepDelete(key K) (*stmt, func() (struct{}, error), error) {
+	conds, err := t.keyConds(key)
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
-	b.sql.WriteString("UPDATE ")
-	b.quote(b.table.Name)
-	changed, err := t.set(b, &v)
-	if err != nil || !changed {
-		return 0, err
+	s, n, err := t.prepDeleteWhere(conds, true)
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := b.where(append(append([]Cond(nil), conds...), t.tenantCond()...)); err != nil {
-		return 0, err
-	}
-	return t.db.conn.exec(ctx, b.sql.String(), b.args)
+	return s, func() (struct{}, error) {
+		if changed, _ := n(); changed == 0 {
+			return struct{}{}, fmt.Errorf("%w in %s", ErrNotFound, t.spec.def.Name)
+		}
+		return struct{}{}, nil
+	}, nil
 }
 
 // Delete deletes the row with this key; ErrNotFound when there is none.
 func (t Table[R, I, U, K]) Delete(ctx context.Context, key K) error {
-	conds, err := t.keyConds(key)
-	if err != nil {
-		return err
-	}
-	n, err := t.deleteWhere(ctx, conds)
-	if err == nil && n == 0 {
-		return fmt.Errorf("%w in %s", ErrNotFound, t.spec.def.Name)
-	}
+	_, err := do[struct{}](ctx, t.db)(t.prepDelete(key))
 	return err
+}
+
+func (t Table[R, I, U, K]) prepDeleteWhere(conds []Cond, byKey bool) (*stmt, func() (int64, error), error) {
+	if len(conds) == 0 && !byKey {
+		return nil, nil, invalidf("DeleteWhere needs a condition (strata.All() for every row)")
+	}
+	b, err := t.start()
+	if err != nil {
+		return nil, nil, err
+	}
+	b.sql.WriteString("DELETE FROM ")
+	b.quote(b.table.Name)
+	if err := b.where(append(append([]Cond(nil), conds...), t.tenantCond()...)); err != nil {
+		return nil, nil, err
+	}
+	s, res := execStmt(b)
+	return s, res, nil
 }
 
 // DeleteWhere deletes every row the conditions select (at least one; All() for every row) and
 // returns how many.
 func (t Table[R, I, U, K]) DeleteWhere(ctx context.Context, conds ...Cond) (int64, error) {
-	if len(conds) == 0 {
-		return 0, invalidf("DeleteWhere needs a condition (strata.All() for every row)")
-	}
-	return t.deleteWhere(ctx, conds)
-}
-
-func (t Table[R, I, U, K]) deleteWhere(ctx context.Context, conds []Cond) (int64, error) {
-	b, err := t.start()
-	if err != nil {
-		return 0, err
-	}
-	b.sql.WriteString("DELETE FROM ")
-	b.quote(b.table.Name)
-	if err := b.where(append(append([]Cond(nil), conds...), t.tenantCond()...)); err != nil {
-		return 0, err
-	}
-	return t.db.conn.exec(ctx, b.sql.String(), b.args)
+	return do[int64](ctx, t.db)(t.prepDeleteWhere(conds, false))
 }
 
 // Page returns up to limit rows after the cursor ("" for the first page), in the order of the
@@ -471,7 +676,8 @@ func (t Table[R, I, U, K]) Page(ctx context.Context, cursor string, limit int, o
 	if err != nil {
 		return Page[R]{}, err
 	}
-	rows, err := t.rows(ctx, b)
+	s, res := t.rowsStmt(b)
+	rows, err := do[[]R](ctx, t.db)(s, res, nil)
 	if err != nil {
 		return Page[R]{}, err
 	}
@@ -488,7 +694,8 @@ func (t Table[R, I, U, K]) Page(ctx context.Context, cursor string, limit int, o
 			return Page[R]{}, err
 		}
 	}
-	return page, nil
+	page.Rows, err = t.loaded(ctx, page.Rows, o, nil)
+	return page, err
 }
 
 // after is the keyset condition: the rows after values in the order.
@@ -577,13 +784,4 @@ func sameTenant(value, tenant any) bool {
 		return false
 	}
 	return fmt.Sprint(rv.Interface()) == fmt.Sprint(tenant)
-}
-
-// randomUUID is a version 4 UUID, as crypto.randomUUID() makes on Strata's TypeScript side.
-func randomUUID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }

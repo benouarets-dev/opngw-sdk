@@ -15,6 +15,8 @@ var (
 	// ErrNotFound: Get, First, Update or Delete found no row (inside WithTenant: no row of the
 	// tenant).
 	ErrNotFound = errors.New("strata: no row")
+	// ErrConflict: an upsert kept the existing row (DoNothing, or a Where that did not hold).
+	ErrConflict = errors.New("strata: conflict, the existing row was kept")
 	// ErrTenant: a write names another tenant than the one of WithTenant, or an insert outside
 	// WithTenant leaves the tenant column unset.
 	ErrTenant = errors.New("strata: tenant mismatch")
@@ -224,6 +226,34 @@ func (r bindingRunner) exec(ctx context.Context, query string, args []any) (int6
 	return meta.Changes, err
 }
 
+// batch runs statements as one request of the binding, one transaction in the database.
+func (r bindingRunner) batch(ctx context.Context, stmts []*stmt) error {
+	prepared := make([]*opngw.Statement, len(stmts))
+	for i, s := range stmts {
+		prepared[i] = r.b.Prepare(s.sql).Bind(s.args...)
+	}
+	results, err := r.b.Batch(ctx, prepared...)
+	if err != nil {
+		return err
+	}
+	for i, s := range stmts {
+		res := results[i]
+		if s.row != nil {
+			for j := range res.Rows {
+				if err := s.row(res.Rows[j].Scan); err != nil {
+					return err
+				}
+			}
+		}
+		if s.done != nil {
+			if err := s.done(res.Meta.Changes); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 type sqlConn interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
@@ -259,9 +289,25 @@ func (r sqlRunner) exec(ctx context.Context, query string, args []any) (int64, e
 type builder struct {
 	dialect Dialect
 	table   *TableDef
+	// joined are the other tables of the statement (joins); columns of the table and of these
+	// may appear in it.
+	joined []*TableDef
+	// qualify writes columns as "table"."column".
+	qualify bool
 	sql     strings.Builder
 	args    []any
-	err     error
+}
+
+func (b *builder) has(def *TableDef) bool {
+	if def == b.table {
+		return true
+	}
+	for _, j := range b.joined {
+		if j == def {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *builder) quote(name string) {
@@ -280,34 +326,57 @@ func (b *builder) param(v any) {
 }
 
 // value encodes v for column index of the builder's table and adds it as a parameter.
-func (b *builder) value(index int, v any) error {
-	encoded, err := encode(b.dialect, &b.table.Columns[index], v)
+func (b *builder) value(index int, v any) error { return b.valueOf(b.table, index, v) }
+
+// valueOf encodes v for column index of def and adds it as a parameter.
+func (b *builder) valueOf(def *TableDef, index int, v any) error {
+	encoded, err := encode(b.dialect, &def.Columns[index], v)
 	if err != nil {
-		return fmt.Errorf("%s.%s: %w", b.table.Name, b.table.Columns[index].Name, err)
+		return fmt.Errorf("%s.%s: %w", def.Name, def.Columns[index].Name, err)
 	}
 	b.param(encoded)
 	return nil
 }
 
 func (b *builder) column(def *TableDef, index int) error {
-	if def != b.table {
+	if def == nil {
+		return invalidf("an empty column")
+	}
+	if !b.has(def) {
 		return invalidf("column %s.%s in a query on %s", def.Name, def.Columns[index].Name, b.table.Name)
+	}
+	if b.qualify {
+		b.quote(def.Name)
+		b.sql.WriteByte('.')
 	}
 	b.quote(def.Columns[index].Name)
 	return nil
 }
 
-// selectList writes the columns of a row; arrays and vectors as text on PostgreSQL, so every
-// driver hands them over the same way.
+// selected writes a column of a select list: arrays and vectors as text on PostgreSQL, so
+// every driver hands them over the same way.
+func (b *builder) selected(def *TableDef, index int) error {
+	if err := b.column(def, index); err != nil {
+		return err
+	}
+	c := &def.Columns[index]
+	if b.dialect == Postgres && (c.Array || c.Kind == KindVector) {
+		b.sql.WriteString("::text")
+	}
+	return nil
+}
+
+// selectList writes the columns of a row of the builder's table.
 func (b *builder) selectList() {
-	for i, c := range b.table.Columns {
+	b.selectListOf(b.table)
+}
+
+func (b *builder) selectListOf(def *TableDef) {
+	for i := range def.Columns {
 		if i > 0 {
 			b.sql.WriteString(", ")
 		}
-		b.quote(c.Name)
-		if b.dialect == Postgres && (c.Array || c.Kind == KindVector) {
-			b.sql.WriteString("::text")
-		}
+		_ = b.selected(def, i)
 	}
 }
 
@@ -332,7 +401,7 @@ func compare(def *TableDef, index int, op string, v any) Cond {
 			return err
 		}
 		b.sql.WriteString(" " + op + " ")
-		return b.value(index, v)
+		return b.valueOf(def, index, v)
 	}}
 }
 
@@ -357,7 +426,7 @@ func in[T any](def *TableDef, index int, not bool, values []T) Cond {
 			if i > 0 {
 				b.sql.WriteString(", ")
 			}
-			if err := b.value(index, v); err != nil {
+			if err := b.valueOf(def, index, v); err != nil {
 				return err
 			}
 		}

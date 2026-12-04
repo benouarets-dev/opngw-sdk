@@ -6,7 +6,10 @@
 //
 // writes db/strata_gen.go with a struct per table, typed columns, insert and update types and a
 // Queries type whose tables have Get, First, List, Count, Page (cursor pagination), Insert,
-// Update, UpdateWhere, Delete and DeleteWhere. This package runs them on
+// Upsert, Update, UpdateWhere, Delete and DeleteWhere. Relations of the schema load with
+// <Table>Rel.<Name>.With (one query per relation and level) and join with [Query.JoinRel];
+// [Select] maps the columns of a join into a struct of your own; a [Batch] runs statements
+// atomically. This package runs them on
 //
 //   - the SQLite binding of the opngw SDK ([NewSQLite], D1-like, every call one transaction), or
 //   - a database/sql handle for PostgreSQL ([NewSQL] with [Postgres]; pgx's stdlib driver, also
