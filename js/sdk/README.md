@@ -6,6 +6,7 @@ The client for the bindings of an application on [opngw](https://opngw.com), mod
 - SQLite like D1
 - buckets like R2
 - PostgreSQL like Hyperdrive
+- service bindings, cron triggers and durable workflows like Workers
 
 It is ESM, has no runtime dependencies and runs on Node 22.12+, Bun and workerd.
 
@@ -127,6 +128,31 @@ without a call; that's also the only way to reach an application's own instance.
 
 The proxy pools per transaction. Don't use session state: `SET` without `LOCAL`, `LISTEN`, and
 advisory locks held across transactions.
+
+## Service bindings
+
+A `kind: service` resource binds another application's component of the same tenant (opngw
+ADR-0087). `env.payments.fetch(request)` works like a Workers service binding: the request goes
+through the bindings proxy and the gateways to a ready instance of the target, never through a
+public route; the target sees `host: <component>` and `x-opngw-caller: <application
+id>/<environment>`.
+
+```ts
+import { service } from "@opngw/sdk"
+
+const answer = await env.payments.fetch("http://payments/charges", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ amount: 7 }),
+}) // or service("payments").fetch(request)
+```
+
+Only the path and query of the URL count. Bodies stream (pass `duplex: "half"` with a stream),
+redirects come back as they are, and the target's answers are returned unchanged, errors
+included. Failures of the binding throw: `BindingNotFoundError`, `WrongKindError`,
+`UnavailableError` (no ready instance of the target within 30 s). In isolates `env.payments` is
+built by the runtime; locally, point the binding at a server: `{ kind: "service", target:
+"http://localhost:8081" }`.
 
 ## Local development and tests
 

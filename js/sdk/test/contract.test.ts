@@ -2,7 +2,8 @@
  * Contract tests against a real bindings proxy: opngw-agent's test-only RPC server
  * (scripts/bindings-rpc-test-server.sh there) in front of a real storage node and database node.
  * Set OPNGW_SDK_TEST_RPC_URL (e.g. http://127.0.0.1:7787); skipped otherwise. The server's
- * bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db (PostgreSQL).
+ * bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db (PostgreSQL),
+ * payments (a service binding to an echo server) and down (a service binding without a target).
  */
 import { describe, expect, test } from "vitest"
 import {
@@ -14,6 +15,7 @@ import {
   parseConnectionString,
   postgres,
   RangeNotSatisfiableError,
+  service,
   sqlite,
   SqliteError,
   TooLargeError,
@@ -35,7 +37,7 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
   test("discovery", async () => {
     env = await loadEnv({ vars: { OPNGW_BINDINGS_URL: url } })
     files = bucket("files", env)
-    expect(bindingNames(env).sort()).toEqual(["cache", "db", "files", "gone"])
+    expect(bindingNames(env).sort()).toEqual(["cache", "db", "down", "files", "gone", "payments"])
     const listing = (await (await fetch(`${url}/v1/bindings`)).json()) as {
       version: number
       bindings: Record<string, Record<string, unknown>>
@@ -344,5 +346,43 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
       user: "shop_app",
       password: "app p@ss/word",
     })
+  })
+  test("service bindings reach the target with host and caller set (ADR-0087)", async () => {
+    const payments = service("payments", env)
+    const answer = await payments.fetch("http://payments/charges/7?currency=EUR", {
+      method: "POST",
+      headers: { "content-type": "text/plain", "x-opngw-caller": "forged/production" },
+      body: "7 EUR",
+    })
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get("x-echo")).toBe("1")
+    expect(await answer.json()).toMatchObject({
+      method: "POST",
+      path: "/charges/7",
+      query: "currency=EUR",
+      host: "api",
+      caller: "a/production",
+      content_type: "text/plain",
+      body: "7 EUR",
+    })
+    // The target's own status, unchanged.
+    expect((await payments.fetch("/status/418")).status).toBe(418)
+    // A streamed body of 3 MiB.
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < 3; i++) controller.enqueue(new Uint8Array(1 << 20).fill(97))
+        controller.close()
+      },
+    })
+    const big = await payments.fetch("/upload", {
+      method: "PUT",
+      body: stream,
+      duplex: "half",
+    } as RequestInit)
+    expect(await big.json()).toMatchObject({ method: "PUT", size: 3 << 20 })
+    await expect(service("down", env).fetch("/")).rejects.toBeInstanceOf(UnavailableError)
+    expect(() => service("files", env)).toThrow(WrongKindError)
+    const wrong = await fetch(`${url}/v1/service/files/`)
+    expect(wrong.status).toBe(409)
   })
 })

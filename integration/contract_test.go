@@ -4,7 +4,8 @@ package integration
 // (scripts/bindings-rpc-test-server.sh there) in front of a real storage node and database
 // node. Set OPNGW_SDK_TEST_RPC_URL (e.g. http://127.0.0.1:7787); skipped otherwise. The
 // server's bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db
-// (PostgreSQL).
+// (PostgreSQL), payments (a service binding to an echo server), down (a service binding
+// without a target).
 
 import (
 	"bytes"
@@ -63,7 +64,7 @@ func codeOf(err error) string {
 func TestContractDiscoveryAndCalls(t *testing.T) {
 	env := contractEnv(t, nil)
 	names := env.Names()
-	if !slices.Equal(names, []string{"cache", "db", "files", "gone"}) {
+	if !slices.Equal(names, []string{"cache", "db", "down", "files", "gone", "payments"}) {
 		t.Fatalf("names = %v", names)
 	}
 	u := rpcURL(t)
@@ -405,4 +406,65 @@ func (r repeat) Read(p []byte) (int, error) {
 		p[i] = byte(r)
 	}
 	return len(p), nil
+}
+
+func TestContractService(t *testing.T) {
+	env := contractEnv(t, nil)
+	payments, err := env.Service("payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("POST", "http://payments/charges/7?currency=EUR", strings.NewReader("7 EUR"))
+	req.Header.Set("content-type", "text/plain")
+	req.Header.Set("x-opngw-caller", "forged/production")
+	res, err := payments.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var echo map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&echo); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 || res.Header.Get("x-echo") != "1" {
+		t.Fatalf("status %d, x-echo %q", res.StatusCode, res.Header.Get("x-echo"))
+	}
+	want := map[string]any{"method": "POST", "path": "/charges/7", "query": "currency=EUR",
+		"host": "api", "caller": "a/production", "content_type": "text/plain", "body": "7 EUR"}
+	for k, v := range want {
+		if echo[k] != v {
+			t.Errorf("%s = %v, want %v", k, echo[k], v)
+		}
+	}
+	// The target's status, unchanged; a streamed body of unknown length (3 MiB).
+	res, err = payments.Client().Get("http://payments/status/418")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 418 {
+		t.Errorf("status %d, want 418", res.StatusCode)
+	}
+	req, _ = http.NewRequest("PUT", "http://payments/upload", io.LimitReader(repeat('a'), 3<<20))
+	res, err = payments.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	echo = map[string]any{}
+	_ = json.NewDecoder(res.Body).Decode(&echo)
+	res.Body.Close()
+	if echo["size"] != float64(3<<20) {
+		t.Errorf("size = %v", echo["size"])
+	}
+	down, err := env.Service("down")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ = http.NewRequest("GET", "http://down/", nil)
+	if _, err := down.Do(req); !errors.Is(err, opngw.ErrUnavailable) {
+		t.Errorf("down: %v", err)
+	}
+	if _, err := env.Service("files"); !errors.Is(err, opngw.ErrWrongKind) {
+		t.Errorf("files: %v", err)
+	}
 }

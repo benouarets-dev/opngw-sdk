@@ -60,6 +60,10 @@ defer obj.Body.Close()
 db, err := env.Postgres("db") // like Hyperdrive: hands your driver the pooled connection
 conn, err := db.Open(ctx, "pgx", opngw.RoleApp) // any registered database/sql driver
 dsn, err := db.ConnectionString(ctx)             // or the string, e.g. for pgxpool
+
+payments, err := env.Service("payments") // like a Workers service binding
+req, _ := http.NewRequestWithContext(ctx, "POST", "http://payments/charges", body)
+res, err := payments.Do(req)               // or payments.Client(), or as an http.RoundTripper
 ```
 
 - **Go-only, stdlib-only.** The module has no dependencies; no PostgreSQL driver is bundled.
@@ -80,9 +84,13 @@ dsn, err := db.ConnectionString(ctx)             // or the string, e.g. for pgxp
   `OPNGW_BINDINGS` and `OPNGW_BINDING_<NAME>_PASSWORD` without a call; standalone databases and
   the owner role ask the proxy. The proxy pools by transaction: with pgx, add
   `default_query_exec_mode=exec` to the connection string to stay pooled.
+- **Service bindings** (opngw ADR-0087): `Do` passes method, header and streamed body to
+  another application's component of the tenant and returns its answer unchanged (redirects not
+  followed); only failures of the binding are errors (`ErrBindingNotFound`, `ErrWrongKind`,
+  `ErrUnavailable` when no instance of the target became ready within 30 s).
 - **Locally:** `opngw.New(opngw.Options{Bindings: …})`, or `OPNGW_BINDINGS` entries with
-  `"connectionString"` (PostgreSQL) or `"queryUrl"` and `"token"` (SQLite through a database
-  node's query API).
+  `"connectionString"` (PostgreSQL), `"queryUrl"` and `"token"` (SQLite through a database
+  node's query API) or `"target"` (a service binding to a local server).
 - Go code runs in containers; isolates (opngw ADR-0086) run JavaScript, TypeScript and Wasm with
   the TypeScript SDK.
 

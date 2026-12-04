@@ -9,6 +9,7 @@ export {
   sqlite,
   bucket,
   postgres,
+  service,
   type Env,
   type EnvOptions,
   type Bindings,
@@ -46,6 +47,7 @@ export {
   passwordVariable,
   type PostgresConnectionInfo,
 } from "./postgres.js"
+export { ServiceBinding, type ServiceSender } from "./service.js"
 export type { BindingKind, FetchLike, PostgresRole } from "./transport.js"
 export {
   OpngwError,

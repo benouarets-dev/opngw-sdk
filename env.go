@@ -19,6 +19,7 @@ const (
 	KindSQLite   Kind = "sqlite"
 	KindBucket   Kind = "bucket"
 	KindPostgres Kind = "postgres"
+	KindService  Kind = "service"
 )
 
 // BindingConfig says how one binding is reached. An entry of OPNGW_BINDINGS decodes into it
@@ -46,6 +47,11 @@ type BindingConfig struct {
 	// (ADR-0064; the manifest's <r>-url and <r>-token values).
 	QueryURL string `json:"queryUrl,omitempty"`
 	Token    string `json:"token,omitempty"`
+
+	// Target points a service binding at a server reached directly, e.g. the other
+	// application running locally (http://localhost:8081); the request's path and query are
+	// appended to it.
+	Target string `json:"target,omitempty"`
 
 	// File and Memory are local targets of the TypeScript SDK (a SQLite file, an in-memory
 	// bucket); this SDK refuses them with ErrConfiguration.

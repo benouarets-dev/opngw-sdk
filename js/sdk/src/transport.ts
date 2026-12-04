@@ -22,7 +22,7 @@ import { toJson, type WireBigInt, type WireValue } from "./values.js"
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
-export type BindingKind = "sqlite" | "bucket" | "postgres"
+export type BindingKind = "sqlite" | "bucket" | "postgres" | "service"
 
 /** `GET /v1/bindings`. */
 export interface BindingsListing {
@@ -401,6 +401,13 @@ export class BindingsRpc {
     }
   }
 
+  // --- Services -----------------------------------------------------------------------------
+
+  /** `ANY /v1/service/{name}/{path}` (see {@link serviceCall}). */
+  service(name: string, pathAndQuery: string, init: RequestInit): Promise<Response> {
+    return serviceCall(this.fetch, this.baseUrl, name, pathAndQuery, init)
+  }
+
   // --- PostgreSQL ---------------------------------------------------------------------------
 
   /** `GET /v1/postgres/{name}?role=app|owner`. */
@@ -425,6 +432,43 @@ export class BindingsRpc {
       password: body.password,
     }
   }
+}
+
+/** Codes only the proxy answers on a service call; anything else is the target's answer. */
+const SERVICE_FAILURES = new Set([
+  "binding_not_found",
+  "wrong_kind",
+  "unknown_call",
+  "invalid",
+  "unavailable",
+  "timeout",
+])
+
+/**
+ * `ANY /v1/service/{name}/{path}`: the request as it is, to the target of a service binding
+ * (ADR-0087). The proxy's own failures carry `x-opngw-error` and are thrown; every other answer
+ * is the target's and is returned unchanged.
+ */
+export async function serviceCall(
+  fetchImpl: FetchLike,
+  baseUrl: string,
+  name: string,
+  pathAndQuery: string,
+  init: RequestInit,
+): Promise<Response> {
+  const ctx = `service ${name}`
+  const path = pathAndQuery.startsWith("/") ? pathAndQuery : `/${pathAndQuery}`
+  const url = `${baseUrl.replace(/\/+$/, "")}/v1/service/${encodeURIComponent(name)}${path}`
+  let response: Response
+  try {
+    response = await fetchImpl(url, init)
+  } catch (cause) {
+    if (init.signal?.aborted) throw cause
+    throw networkError(ctx, cause)
+  }
+  const code = response.headers.get(ERROR_HEADER)
+  if (code && SERVICE_FAILURES.has(code)) throw await errorFromResponse(response, ctx)
+  return response
 }
 
 /**

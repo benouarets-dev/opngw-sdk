@@ -9,6 +9,7 @@
  */
 import { BucketBinding, rpcBucketBackend } from "./bucket.js"
 import { ConfigurationError } from "./errors.js"
+import { ServiceBinding } from "./service.js"
 import { SqliteBinding } from "./sqlite.js"
 import { BindingsRpc } from "./transport.js"
 
@@ -38,6 +39,12 @@ export function sqlite(env: WrappedEnv): SqliteBinding {
 /** `kind: bucket`. */
 export function bucket(env: WrappedEnv): BucketBinding {
   return new BucketBinding(env.name, rpcBucketBackend(rpcOf(env), env.name))
+}
+
+/** `kind: service` (opngw ADR-0087): `env.<name>.fetch(request)` to another application. */
+export function service(env: WrappedEnv): ServiceBinding {
+  const rpc = rpcOf(env)
+  return new ServiceBinding(env.name, (path, init) => rpc.service(env.name, path, init))
 }
 
 /**

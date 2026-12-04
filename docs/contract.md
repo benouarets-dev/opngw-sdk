@@ -8,7 +8,7 @@ differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts`
 ## Discovery
 
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
-  `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres"}}`). PostgreSQL entries
+  `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service"}}`). PostgreSQL entries
   (bindings and the environment's own instances) also carry the application role's `host`,
   `port`, `database` and `user`; the password is in `OPNGW_BINDING_<NAME>_PASSWORD` (the name in
   upper case, `-` as `_`).
@@ -80,6 +80,33 @@ build the application role's connection string from `OPNGW_BINDINGS` and the pas
 without a call when both are there (always so for an own instance, which the proxy does not
 serve), and keep the proxy's string only when it parses back to the same host, database, user
 and password (otherwise they build an escaped one).
+
+## Service bindings
+
+`ANY /v1/service/{name}/{path}?{query}` (ADR-0087): the proxy passes the request on as `ANY
+/{path}?{query}` with its method, headers and body (streamed both ways), sets `host:
+<component>` and `x-opngw-caller: <application id>/<environment>` (replacing the caller's),
+drops hop-by-hop headers, and returns the target's answer unchanged. `GET /v1/bindings` lists
+the binding as `{"kind": "service"}`. The proxy's own failures carry `x-opngw-error`:
+`404 binding_not_found`, `409 wrong_kind`, `503 unavailable` (the gateway closed the connection:
+no ready instance of the target within 30 s). Both SDKs throw (TypeScript) or return (Go) an
+error only for those codes in that header (also `unknown_call`, `invalid`, `timeout`); every
+other answer is the target's. TypeScript: `ServiceBinding.fetch(input, init)` (`redirect:
+"manual"`); Go: `Service.Do(*http.Request)`, `http.RoundTripper`, `Client()` (redirects not
+followed by `Do`). In isolates the runtime builds `env.<name>` from the bindings module's
+`service` entrypoint over the environment's socket.
+
+## Invocations (cron and workflows)
+
+Not part of the bindings RPC, but the other contract the SDKs implement (ADR-0087): the runner
+sends `POST /.opngw/v1/scheduled` (`{"cron", "scheduled_time"}`) and `POST /.opngw/v1/workflow`
+(`{"version": 1, "workflow", "instance": {"id", "params", "created_at"}, "steps": {name:
+{"output"} | {"attempts"} | {"error", "attempts"}}}`) to the component with `authorization:
+Bearer $OPNGW_INVOCATION_TOKEN`. Answers: `401 unauthorized`, `400 bad_request`, `413 too_large`,
+`501 no_handler`, `500 failed` (message ≤ 4 KiB), `200 {"ok": true}` for a fire, `200 {"steps":
+[{"name", "output"}], "next": {"kind": "continue" | "sleep" | "wait" | "retry" | "complete" |
+"fail", …}}` for a workflow call. The TypeScript SDK answers them with the same codes as
+opngw-agent's isolate entry module.
 
 ## Errors
 

@@ -8,6 +8,7 @@ import {
   passwordVariable,
   PostgresBinding,
 } from "./postgres.js"
+import { ServiceBinding } from "./service.js"
 import { SqliteBinding, type SqliteExecutor } from "./sqlite.js"
 import { BindingsRpc, postSqliteQuery, type FetchLike, type PostgresRole } from "./transport.js"
 
@@ -43,8 +44,12 @@ export type BindingConfig =
     }
   /** A PostgreSQL server reached directly, e.g. a local container. */
   | { kind: "postgres"; connectionString: string }
+  /** A service binding (another application's component) over the bindings RPC. */
+  | { kind: "service"; url?: string }
+  /** A service binding to a local server: the request's path and query are appended to `target`. */
+  | { kind: "service"; target: string }
 
-export type Binding = SqliteBinding | BucketBinding | PostgresBinding
+export type Binding = SqliteBinding | BucketBinding | PostgresBinding | ServiceBinding
 
 /**
  * Augment this interface to type `env`:
@@ -75,7 +80,7 @@ export interface EnvOptions {
   fetch?: FetchLike
 }
 
-const KINDS = new Set(["sqlite", "bucket", "postgres"])
+const KINDS = new Set(["sqlite", "bucket", "postgres", "service"])
 
 /** Whether a value is a binding object (from this SDK or another copy of it, e.g. workerd's). */
 function isBinding(value: unknown): value is Binding {
@@ -96,6 +101,7 @@ function hasLocalTarget(config: BindingConfig | undefined): boolean {
     "memory" in config ||
     "connectionString" in config ||
     "queryUrl" in config ||
+    "target" in config ||
     ("url" in config && config.url !== undefined)
   )
 }
@@ -240,6 +246,16 @@ class EnvState {
           list: (o) => rpcFor().list(o),
         })
       }
+      case "service": {
+        if ("target" in config) {
+          const base = config.target.replace(/\/+$/, "")
+          const fetchImpl = this.fetch ?? ((i, init) => globalThis.fetch(i, init))
+          return new ServiceBinding(name, (path, init) => fetchImpl(base + path, init))
+        }
+        return new ServiceBinding(name, (path, init) =>
+          this.rpc(name, config.url).service(name, path, init),
+        )
+      }
       case "postgres": {
         if ("connectionString" in config) {
           const info = parseConnectionString(config.connectionString)
@@ -371,6 +387,11 @@ export function sqlite(name: string, e: Env = env): SqliteBinding {
 /** The bucket binding of that name; throws when it is missing or of another kind. */
 export function bucket(name: string, e: Env = env): BucketBinding {
   return typed<BucketBinding>(e, name, "bucket")
+}
+
+/** The service binding of that name; throws when it is missing or of another kind. */
+export function service(name: string, e: Env = env): ServiceBinding {
+  return typed<ServiceBinding>(e, name, "service")
 }
 
 /** The PostgreSQL binding of that name; throws when it is missing or of another kind. */
