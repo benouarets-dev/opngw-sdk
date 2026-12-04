@@ -29,9 +29,10 @@ await env.files.put(`receipts/${id}.pdf`, body) // bucket, like R2
 const pool = new pg.Pool({ connectionString: (await env.db.info()).connectionString }) // PostgreSQL, like Hyperdrive
 ```
 
-Durable Objects (opngw ADR-0091) run in isolates: the SDK types workerd's namespace binding
-(`DurableObjectNamespace<ChatRoom>`) and `@opngw/sdk/workers` re-exports its `DurableObject`
-class; containers get `unsupported_in_containers`. See [`js/sdk`](js/sdk/README.md).
+Durable Objects (opngw ADR-0091, ADR-0121): isolates keep workerd's namespace binding
+(`DurableObjectNamespace<ChatRoom>`, `@opngw/sdk/workers` re-exports `DurableObject`); every
+other runtime gets a client over the bindings proxy, and classes in containers extend
+`DurableObject` of `@opngw/sdk/objects` (Node). See [`js/sdk`](js/sdk/README.md).
 
 ## Go
 
@@ -281,6 +282,7 @@ parity.toml    every feature per language (checked by scripts/parity.py)
 js/            pnpm workspace: sdk (@opngw/sdk)
 python/        the Python package opngw-sdk (uv project: src/opngw, tests, examples)
 rust/          the Rust crate opngw-sdk (library opngw: src, tests, examples)
+objects/       Go Durable Object classes (own module, modernc SQLite; opngw ADR-0121)
 integration/   Go integration tests against real services (own module, pgx, modernc SQLite)
 scripts/       check.sh (the gate before every commit), publish.sh (release fallback),
                modzip (own Go module: builds the Go module zip like the Go proxy)

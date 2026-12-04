@@ -1,16 +1,20 @@
 /**
- * Durable Objects (opngw ADR-0091): typings compatible with Cloudflare's, and what a container
- * gets for a `kind: durable_object` binding.
+ * Durable Objects (opngw ADR-0091, ADR-0121): typings compatible with Cloudflare's, and the
+ * client of a namespace for every runtime.
  *
- * Durable Objects are classes of `kind: isolate` components, run by workerd itself. In every
- * isolate of the environment `env.<name>` is workerd's native namespace binding; it is not a
- * binding of the bindings proxy, so this SDK only types it and hands it out unchanged. The types
- * below are structural and kept small; `@cloudflare/workers-types` works just as well.
+ * A namespace's class runs in workerd (`runtime: isolate`) or in a class host
+ * (`runtime: container`, ADR-0121). Isolates keep workerd's native binding for their own
+ * runtime's classes; everywhere else `env.<name>` is a {@link DurableObjectClient}: ids computed
+ * from the namespace's `unique_key` as workerd computes them, stubs whose `fetch` and RPC calls go
+ * through the bindings proxy (`/v1/objects/{binding}/{id}/…`), RPC values as ADR-0121 §4.
  *
- * Nothing here imports `cloudflare:workers` (the classes to extend come from
- * `@opngw/sdk/workers`), so the main entry keeps working in Node.
+ * Nothing here imports `cloudflare:workers` or Node modules, so the main entry keeps working in
+ * Node and in workerd (the wrapped binding `durable_object` of `opngw:bindings`).
  */
-import { ConfigurationError } from "./errors.js"
+import { ConfigurationError, InvalidRequestError } from "./errors.js"
+import { decodeValue, encodeValue } from "./rpc-value.js"
+import { hmacSha256, sha256, toHex } from "./sha256.js"
+import type { BindingsRpc } from "./transport.js"
 
 /** A jurisdiction (accepted and ignored by opngw: one runner holds an environment's objects). */
 export type DurableObjectJurisdiction = "eu" | "fedramp" | "fedramp-high"
@@ -78,14 +82,18 @@ export interface DurableObjectNamespace<T = undefined> {
   jurisdiction(jurisdiction: DurableObjectJurisdiction): DurableObjectNamespace<T>
 }
 
-/** What a container gets for a `kind: durable_object` binding: a description and nothing more. */
+/** What the SDK knows of a `kind: durable_object` binding besides the namespace's calls. */
 export interface DurableObjectBinding {
   readonly kind: "durable_object"
   readonly name: string
   /** The class the namespace runs (`class_name` of the resource). */
   readonly className: string | undefined
-  /** The isolate component whose main module exports the class. */
+  /** The component whose class it is. */
   readonly component: string | undefined
+  /** Where the class runs: `isolate` (workerd) or `container` (a class host). */
+  readonly runtime: string | undefined
+  /** The namespace's storage key, from which ids are computed. */
+  readonly uniqueKey: string | undefined
 }
 
 /** A value of a SQLite column. */
@@ -168,32 +176,206 @@ export function isDurableObjectNamespace(value: unknown): value is DurableObject
   )
 }
 
+/** A namespace's entry of `OPNGW_BINDINGS` (or a wrapped binding's inner bindings). */
+export interface DurableObjectConfig {
+  class_name?: string | undefined
+  component?: string | undefined
+  runtime?: string | undefined
+  unique_key?: string | undefined
+}
+
+const utf8 = new TextEncoder()
+
+/** Percent-encodes every UTF-8 byte outside RFC 3986's unreserved characters (`x-opngw-object-name`). */
+export function encodeObjectName(name: string): string {
+  return encodeURIComponent(name).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  )
+}
+
+/** The chain of the object event the current code runs in (set by `@opngw/sdk/objects`). */
+export const OBJECT_CHAIN = Symbol.for("opngw.objectChain")
+
+/** A stub's namespace and id, for helpers such as `forwardWebSocket` of `@opngw/sdk/objects`. */
+export const STUB_TARGET = Symbol.for("opngw.stubTarget")
+
+function currentChain(): string | undefined {
+  const provider = (globalThis as Record<symbol, unknown>)[OBJECT_CHAIN]
+  return typeof provider === "function"
+    ? ((provider as () => string | undefined)() ?? undefined)
+    : undefined
+}
+
+/** An object's id: 64 lowercase hex digits, and the name it was made from. */
+export class ObjectId implements DurableObjectId {
+  constructor(
+    private readonly hex: string,
+    readonly name?: string,
+  ) {}
+  toString(): string {
+    return this.hex
+  }
+  equals(other: DurableObjectId): boolean {
+    return other.toString() === this.hex
+  }
+}
+
+/** The error a stub throws for an exception the object's method threw: its remote name and message. */
+function remoteError(exception: { name?: unknown; message?: unknown }): Error {
+  const error = new Error(typeof exception.message === "string" ? exception.message : "")
+  error.name = typeof exception.name === "string" && exception.name ? exception.name : "Error"
+  return error
+}
+
 /**
- * The placeholder a container gets for a `kind: durable_object` binding: `kind`, `name`,
- * `className` and `component` are readable, every other use throws `unsupported_in_containers`.
+ * The client of a Durable Object namespace (ADR-0121 §6), the same for classes in isolates and in
+ * class hosts: `idFromName`, `newUniqueId`, `idFromString`, `get`, `getByName`; stubs have `id`,
+ * `name`, `fetch` and the object's RPC methods (`await stub.increment(1)`). Location hints and
+ * jurisdictions are accepted and ignored.
  */
-export function containerDurableObject(
-  name: string,
-  config: { class_name?: string; component?: string },
-): DurableObjectBinding & DurableObjectNamespace {
-  const fail = (): never => {
-    throw new ConfigurationError(
-      "unsupported_in_containers",
-      `binding ${name}: Durable Objects are reached through the environment's isolates (opngw ADR-0091), not from containers; call a kind: isolate component${config.component ? ` (${config.component})` : ""} over its route or a service binding`,
+export class DurableObjectClient<T = undefined>
+  implements DurableObjectNamespace<T>, DurableObjectBinding
+{
+  readonly kind = "durable_object" as const
+  readonly className: string | undefined
+  readonly component: string | undefined
+  readonly runtime: string | undefined
+  readonly uniqueKey: string
+  private readonly key: Uint8Array
+
+  constructor(
+    readonly name: string,
+    config: DurableObjectConfig,
+    private readonly rpc: () => BindingsRpc,
+  ) {
+    if (!config.unique_key) {
+      throw new ConfigurationError(
+        "not_configured",
+        `binding ${name}: OPNGW_BINDINGS has no unique_key for this namespace (the runner's agent is older than 0.1.6)`,
+      )
+    }
+    this.className = config.class_name
+    this.component = config.component
+    this.runtime = config.runtime
+    this.uniqueKey = config.unique_key
+    this.key = sha256(utf8.encode(config.unique_key))
+  }
+
+  private mac(data: Uint8Array): Uint8Array {
+    return hmacSha256(this.key, data).subarray(0, 16)
+  }
+
+  private idOf(first: Uint8Array, name?: string): ObjectId {
+    const raw = new Uint8Array(32)
+    raw.set(first)
+    raw.set(this.mac(first), 16)
+    return new ObjectId(toHex(raw), name)
+  }
+
+  idFromName(name: string): DurableObjectId {
+    return this.idOf(this.mac(utf8.encode(name)), name)
+  }
+  newUniqueId(): DurableObjectId {
+    return this.idOf(crypto.getRandomValues(new Uint8Array(16)))
+  }
+
+  idFromString(id: string): DurableObjectId {
+    const hex = id.toLowerCase()
+    if (!/^[0-9a-f]{64}$/.test(hex)) {
+      throw new InvalidRequestError(
+        "invalid",
+        `binding ${this.name}: an object id is 64 hex digits`,
+      )
+    }
+    const first = new Uint8Array(16)
+    for (let i = 0; i < 16; i++) first[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+    if (this.idOf(first).toString() !== hex) {
+      throw new InvalidRequestError(
+        "invalid",
+        `binding ${this.name}: the id does not belong to this namespace`,
+      )
+    }
+    return new ObjectId(hex)
+  }
+  get(id: DurableObjectId): DurableObjectStub<T> {
+    const target = {
+      id,
+      name: id.name,
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => this.fetchObject(id, input, init),
+    }
+    return new Proxy(target, {
+      get: (t, prop) => {
+        if (prop === "id" || prop === "name" || prop === "fetch") return t[prop]
+        if (prop === STUB_TARGET) return { namespace: this, id }
+        if (typeof prop === "symbol" || prop === "then" || prop === "toJSON") return undefined
+        return (...args: unknown[]) => this.call(id, prop, args)
+      },
+    }) as unknown as DurableObjectStub<T>
+  }
+
+  getByName(name: string): DurableObjectStub<T> {
+    return this.get(this.idFromName(name))
+  }
+
+  jurisdiction(): DurableObjectNamespace<T> {
+    return this
+  }
+
+  /** The proxy's URL of an object, `/v1/objects/{binding}/{id}`: the root of its routes. */
+  endpoint(id: DurableObjectId): string {
+    return this.rpc().durableObjectUrl(this.name, id.toString())
+  }
+
+  /** The headers of a call to an object: its name and the current event's chain. */
+  headers(id: DurableObjectId): Record<string, string> {
+    const headers: Record<string, string> = {}
+    if (id.name !== undefined) headers["x-opngw-object-name"] = encodeObjectName(id.name)
+    const chain = currentChain()
+    if (chain) headers["x-opngw-object-chain"] = chain
+    return headers
+  }
+
+  /** An RPC call: the method's decoded result, or its exception thrown with the remote name. */
+  async call(id: DurableObjectId, method: string, args: unknown[]): Promise<unknown> {
+    const encoded = args.map((a) => encodeValue(a))
+    const answer = await this.rpc().objectRpc(
+      this.name,
+      id.toString(),
+      method,
+      encoded,
+      this.headers(id),
     )
+    if (answer.exception) throw remoteError(answer.exception)
+    return Object.hasOwn(answer, "result") ? decodeValue(answer.result) : undefined
   }
-  const target: DurableObjectBinding = {
-    kind: "durable_object",
-    name,
-    className: config.class_name,
-    component: config.component,
+
+  /** The object's `fetch`: the request's path and query route it, its whole URL reaches the object. */
+  async fetchObject(
+    id: DurableObjectId,
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> {
+    const request = new Request(input, init)
+    const url = new URL(request.url)
+    const headers = new Headers(request.headers)
+    headers.set("x-opngw-object-url", request.url)
+    for (const [k, v] of Object.entries(this.headers(id))) headers.set(k, v)
+    const forward: RequestInit & { duplex?: "half" } = {
+      method: request.method,
+      headers,
+      redirect: "manual",
+      signal: request.signal,
+    }
+    if (request.body) {
+      forward.body = request.body
+      forward.duplex = "half"
+    }
+    return this.rpc().objectFetch(this.name, id.toString(), url.pathname + url.search, forward)
   }
-  return new Proxy(target, {
-    get(t, prop) {
-      if (prop === "kind" || prop === "name" || prop === "className" || prop === "component")
-        return t[prop]
-      if (typeof prop === "symbol" || prop === "then" || prop === "toJSON") return undefined
-      return fail()
-    },
-  }) as DurableObjectBinding & DurableObjectNamespace
+
+  /** A class host's call for its object's WebSockets (ADR-0121 §7). */
+  callback(id: string, rest: string, init: RequestInit): Promise<Response> {
+    return this.rpc().objectCallback(this.name, id, rest, init)
+  }
 }

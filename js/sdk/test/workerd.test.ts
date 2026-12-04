@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { createEnv, sqlite as sqliteOf } from "../src/env.js"
 import { BindingNotFoundError, OpngwError } from "../src/errors.js"
-import { bucket, postgres, sqlite, type WrappedEnv } from "../src/workerd.js"
+import { bucket, durable_object, postgres, sqlite, type WrappedEnv } from "../src/workerd.js"
 
 /** A fake socket of the bindings proxy that records the calls. */
 function socket(answer: (url: string, init?: RequestInit) => Response) {
@@ -82,14 +82,80 @@ describe("workerd bindings module", () => {
     expect(calls[0]?.body).toBe('{"sql":"SELECT ? AS v","params":[9223372036854775807]}')
   })
 
-  it("refuses PostgreSQL in isolates with a clear code", () => {
-    const { rpc } = socket(() => new Response())
-    const db = postgres({ rpc, name: "db" }) as { kind: string; connectionString: string }
-    expect(db.kind).toBe("postgres")
-    expect(() => db.connectionString).toThrow(OpngwError)
-    expect(() => db.connectionString).toThrow(
-      expect.objectContaining({ code: "unsupported_in_isolates" }),
+  it("gives PostgreSQL in isolates Hyperdrive's values, read lazily, and owner()", async () => {
+    const { rpc, calls } = socket(() =>
+      Response.json({
+        connection_string: "postgres://owner@10.0.0.2:5432/app",
+        host: "10.0.0.2",
+        port: 5432,
+        database: "app",
+        user: "app_owner",
+        password: "p@ss word",
+      }),
     )
+    let reads = 0
+    const hyperdrive = {
+      get connectionString() {
+        reads++
+        return "postgresql://app:secret@abc.hyperdrive.local:5432/app?sslmode=disable"
+      },
+      host: "abc.hyperdrive.local",
+      port: 5432,
+      user: "app",
+      password: "secret",
+      database: "app",
+      connect: () => "socket",
+    }
+    const db = postgres({ rpc, name: "db", hyperdrive })
+    expect(reads).toBe(0)
+    expect(db.kind).toBe("postgres")
+    expect(db.connectionString).toBe(
+      "postgresql://app:secret@abc.hyperdrive.local:5432/app?sslmode=disable",
+    )
+    expect([db.host, db.port, db.user, db.password, db.database]).toEqual([
+      "abc.hyperdrive.local",
+      5432,
+      "app",
+      "secret",
+      "app",
+    ])
+    expect(db.connect()).toBe("socket")
+    const owner = await db.owner()
+    expect(owner).toEqual({
+      connectionString:
+        "postgresql://app_owner:p%40ss%20word@abc.hyperdrive.local:5432/app?sslmode=disable",
+      host: "abc.hyperdrive.local",
+      port: 5432,
+      user: "app_owner",
+      password: "p@ss word",
+      database: "app",
+    })
+    expect(calls.at(-1)?.url).toBe("http://opngw-bindings/v1/postgres/db?role=owner")
+    expect((await db.info("owner")).user).toBe("app_owner")
+
+    const bare = postgres({ rpc, name: "db" })
+    expect(() => bare.connectionString).toThrow(expect.objectContaining({ code: "not_configured" }))
+    expect(() => bare.connect()).toThrow(OpngwError)
+  })
+
+  it("builds the Durable Object client of a container class over the socket", async () => {
+    const { rpc, calls } = socket(() => Response.json({ result: 3 }))
+    const rooms = durable_object({
+      rpc,
+      name: "rooms",
+      class_name: "Counter",
+      unique_key: "app1-production-C",
+    })
+    expect(rooms.kind).toBe("durable_object")
+    expect(rooms.runtime).toBe("container")
+    const id = rooms.idFromName("lobby")
+    expect(id.toString()).toBe("4dd2a4f679bb2f3737da497b001bd923f5daf66bd8e387fcb2f1fcd4344644db")
+    const stub = rooms.get(id) as unknown as { increment(n: number): Promise<unknown> }
+    expect(await stub.increment(1)).toBe(3)
+    expect(calls.at(-1)?.url).toBe(
+      `http://opngw-bindings/v1/objects/rooms/${id.toString()}/rpc/increment`,
+    )
+    expect(calls.at(-1)?.body).toBe('{"args":[1]}')
   })
 
   it("lets createEnv({ vars: env }) hand out the runtime's bindings", () => {

@@ -161,3 +161,11 @@ export class SqliteError extends OpngwError {
 export class ConfigurationError extends OpngwError {
   override readonly name = "ConfigurationError"
 }
+
+/**
+ * A value Durable Object RPC and storage cannot carry (`unsupported_value`, opngw ADR-0121 §4):
+ * functions, symbols, stubs, streams, instances of classes; refused by the SDK or the proxy.
+ */
+export class UnsupportedError extends OpngwError {
+  override readonly name = "UnsupportedError"
+}

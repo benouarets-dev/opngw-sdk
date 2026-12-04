@@ -97,8 +97,11 @@ export {
   type InstanceStatus,
   type InstanceStatusName,
 } from "./workflow-binding.js"
+export { DurableObjectClient, ObjectId } from "./durable-objects.js"
+export { encodeValue, decodeValue, type WireValue } from "./rpc-value.js"
 export type {
   AlarmInvocationInfo,
+  DurableObjectConfig,
   DurableObjectBinding,
   DurableObjectId,
   DurableObjectJurisdiction,
@@ -139,6 +142,7 @@ export {
   TimeoutError,
   SqliteError,
   ConfigurationError,
+  UnsupportedError,
 } from "./errors.js"
 export { splitStatements } from "./split.js"
 export {
@@ -153,6 +157,7 @@ export {
   EMAIL_PATH,
   TOKEN_VARIABLE,
   MAX_INVOCATION_BODY,
+  OBJECTS_PATH,
   type ScheduledController,
   type ScheduledHandler,
   type ExecutionContext,

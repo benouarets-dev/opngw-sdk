@@ -9,7 +9,7 @@ The client for the bindings of an application on [opngw](https://opngw.com), mod
 - KV like Workers KV, queues like Cloudflare Queues
 - service bindings, cron triggers and durable workflows like Workers, workflow bindings to start
   them from code
-- Durable Objects in isolates, typed like Cloudflare's
+- Durable Objects in isolates, typed like Cloudflare's, and in containers (`@opngw/sdk/objects`)
 
 It is ESM, has no runtime dependencies and runs on Node 22.12+, Bun and workerd.
 
@@ -129,6 +129,11 @@ After `info()`, or with `await loadEnv()` at startup, the synchronous getters wo
 `OPNGW_BINDINGS` describes the database (host, port, database, user) and
 `OPNGW_BINDING_<NAME>_PASSWORD` is set, as the runner does, the application role is ready
 without a call; that's also the only way to reach an application's own instance.
+
+In an isolate (ADR-0121 §11) `env.db` also has Hyperdrive's `connectionString`, `host`, `port`,
+`user`, `password`, `database` and `connect()` for the application role, and `await
+env.db.owner()` gives the same values for the owner role: drivers that use `cloudflare:sockets`
+(`pg`, `postgres`) connect through the environment's socket and the proxy's pool.
 
 The proxy pools per transaction. Don't use session state: `SET` without `LOCAL`, `LISTEN`, and
 advisory locks held across transactions.
@@ -406,8 +411,8 @@ expect(instance.status).toBe("complete")
 
 ## Durable Objects
 
-A `kind: durable_object` resource is a namespace of a class that a `kind: isolate` component
-exports (opngw ADR-0091). workerd runs the objects, with SQLite storage per object, alarms, JS
+A `kind: durable_object` resource is a namespace of a class of a component (opngw ADR-0091,
+ADR-0121). For a `kind: isolate` component: workerd runs the objects, with SQLite storage per object, alarms, JS
 RPC and hibernatable WebSockets, and every isolate of the environment gets workerd's own
 namespace binding as `env.<name>`:
 
@@ -489,10 +494,48 @@ export default {
   example takes `WebSocketPair` and `webSocket` in `ResponseInit` from `@cloudflare/workers-types`.
 - Location hints and jurisdictions are accepted and ignored: an environment's objects live on one
   runner.
-- **Containers** see the entry in `OPNGW_BINDINGS`, but `env.rooms` there only tells `kind`,
-  `name`, `className` and `component`; every other use throws `ConfigurationError` with code
-  `unsupported_in_containers`. Reach the objects through an isolate of the environment, over its
-  route or a service binding.
+- **Everywhere else** (containers, and isolates calling a class of a container component)
+  `env.rooms` is a `DurableObjectClient` (ADR-0121): `idFromName` computes workerd's ids from the
+  namespace's `unique_key`, and stubs call `fetch` and RPC methods through the bindings proxy.
+  RPC arguments and results are JSON with tagged values (`bigint`, bytes, `Date`, `undefined`,
+  `Map`, `Set`, `Error`; functions, stubs and streams throw `UnsupportedError`); a method that
+  threw rejects with an `Error` carrying the remote `name` and `message`.
+
+### Classes in containers (`@opngw/sdk/objects`, Node ≥ 22.13)
+
+A namespace whose `component` is a container (`kind: api`, `application`, `worker`) runs in a
+class host: the component's program, run once more with `OPNGW_OBJECT_HOST=1`. Classes extend
+`DurableObject` of `@opngw/sdk/objects` and are registered where invocations are answered:
+
+```ts
+import { opngwMiddleware } from "@opngw/sdk"
+import { DurableObject, forwardWebSocket } from "@opngw/sdk/objects"
+
+export class Counter extends DurableObject {
+  async increment(by: number): Promise<number> {
+    const n = ((await this.ctx.storage.get<number>("count")) ?? 0) + by // settled at once
+    await this.ctx.storage.put("count", n)
+    return n
+  }
+  override async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("upgrade") === "websocket") {
+      this.ctx.acceptWebSocket(request, ["room"]) // hibernation; the socket lives in the proxy
+      return new Response(null) // ignored: the event answers 101
+    }
+    return Response.json(this.ctx.storage.sql.exec("SELECT 1 AS one").one())
+  }
+}
+
+app.use(opngwMiddleware({ objects: { Counter } })) // or handleOpngw(request, { objects: { Counter } })
+server.on("upgrade", (req, socket, head) =>
+  forwardWebSocket(env.counters.getByName("lobby"), req, socket, head),
+)
+```
+
+Storage is workerd's shape on `node:sqlite`, one file per object in workerd's layout: the
+key-value calls return promises that are already settled, `sql.exec` and `transactionSync` are
+synchronous, `transaction(async fn)` spans awaits. The WebSocket handle's `send`, `close` and
+`serializeAttachment` and `ctx.getWebSockets()` call the proxy and return promises.
 
 ## Frameworks
 

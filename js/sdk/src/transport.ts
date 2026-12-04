@@ -20,6 +20,7 @@ import {
   TimeoutError,
   TooLargeError,
   UnavailableError,
+  UnsupportedError,
   UnknownCallError,
   WorkflowNotFoundError,
   WrongKindError,
@@ -245,7 +246,10 @@ export async function errorFromResponse(
     case "busy":
       return new InstanceBusyError(code, text, status)
     case "unavailable":
+    case "overloaded":
       return new UnavailableError(code, text, status)
+    case "unsupported_value":
+      return new UnsupportedError(code, text, status)
     case "timeout":
       return new TimeoutError(code, text, status)
   }
@@ -626,6 +630,73 @@ export class BindingsRpc {
     return serviceCall(this.fetch, this.baseUrl, name, pathAndQuery, init)
   }
 
+  // --- Durable Objects (ADR-0121 §6) -------------------------------------------------------
+
+  /** The proxy's URL of one object: `/v1/objects/{binding}/{id}`. */
+  durableObjectUrl(name: string, id: string): string {
+    return `${this.baseUrl}/v1/objects/${encodeURIComponent(name)}/${id}`
+  }
+
+  /** `POST /v1/objects/{name}/{id}/rpc/{method}`: the answer's `result` or `exception`. */
+  async objectRpc(
+    name: string,
+    id: string,
+    method: string,
+    args: unknown[],
+    headers: Record<string, string>,
+  ): Promise<{ result?: unknown; exception?: { name?: unknown; message?: unknown } }> {
+    const ctx = `durable_object ${name}`
+    const url = `${this.durableObjectUrl(name, id)}/rpc/${encodeURIComponent(method)}`
+    const init: RequestInit = {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ args }),
+    }
+    const res = await this.expectOk(await this.call(url, init, ctx), ctx)
+    return (await res.json()) as {
+      result?: unknown
+      exception?: { name?: unknown; message?: unknown }
+    }
+  }
+
+  /**
+   * `ANY /v1/objects/{name}/{id}/fetch/{rest}`: the proxy's own failures (with `x-opngw-error`)
+   * are thrown, every other answer is the object's and returned unchanged.
+   */
+  async objectFetch(
+    name: string,
+    id: string,
+    pathAndQuery: string,
+    init: RequestInit,
+  ): Promise<Response> {
+    const ctx = `durable_object ${name}`
+    const path = pathAndQuery.startsWith("/") ? pathAndQuery : `/${pathAndQuery}`
+    let response: Response
+    try {
+      response = await this.fetch(`${this.durableObjectUrl(name, id)}/fetch${path}`, init)
+    } catch (cause) {
+      if (init.signal?.aborted) throw cause
+      throw networkError(ctx, cause)
+    }
+    const code = response.headers.get(ERROR_HEADER)
+    if (code && OBJECT_FAILURES.has(code)) throw await errorFromResponse(response, ctx)
+    return response
+  }
+
+  /** A class host's call for its own object's WebSockets (`/v1/objects/{name}/{id}/{rest}`). */
+  async objectCallback(
+    name: string,
+    id: string,
+    rest: string,
+    init: RequestInit,
+  ): Promise<Response> {
+    const ctx = `durable_object ${name}`
+    return this.expectOk(
+      await this.call(`${this.durableObjectUrl(name, id)}${rest}`, init, ctx),
+      ctx,
+    )
+  }
+
   // --- PostgreSQL ---------------------------------------------------------------------------
 
   /** `GET /v1/postgres/{name}?role=app|owner`. */
@@ -651,6 +722,17 @@ export class BindingsRpc {
     }
   }
 }
+
+/** Codes only the proxy answers on an object's fetch; anything else is the object's answer. */
+const OBJECT_FAILURES = new Set([
+  "binding_not_found",
+  "wrong_kind",
+  "unknown_call",
+  "invalid",
+  "unavailable",
+  "timeout",
+  "overloaded",
+])
 
 /** Codes only the proxy answers on a service call; anything else is the target's answer. */
 const SERVICE_FAILURES = new Set([

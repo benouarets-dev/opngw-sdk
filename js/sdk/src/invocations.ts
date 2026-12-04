@@ -23,6 +23,8 @@ export const WORKFLOW_PATH = "/.opngw/v1/workflow"
 /** Path of a queue batch (ADR-0090). */
 export const QUEUE_PATH = "/.opngw/v1/queue"
 export { EMAIL_PATH }
+/** The root of the object protocol a class host serves (ADR-0121 §4). */
+export const OBJECTS_PATH = "/.opngw/v1/objects"
 /** The variable that holds the invocation token. */
 export const TOKEN_VARIABLE = "OPNGW_INVOCATION_TOKEN"
 /** The largest body of an invocation, in each direction. */
@@ -111,6 +113,13 @@ export interface InvocationOptions<E = unknown> {
   queue?: QueueHandler<E> | undefined
   /** Called for received mail (`triggers.email: true`, ADR-0111 §6). */
   email?: EmailHandler<E> | undefined
+  /**
+   * Durable Object classes this component hosts (ADR-0121): `{ Counter }`, classes extending
+   * `DurableObject` of `@opngw/sdk/objects` (Node only; import it so the host is available). The
+   * object protocol under `/.opngw/v1/objects` is answered with the token; without the token
+   * those paths are the application's.
+   */
+  objects?: Record<string, new (ctx: never, env: never) => object> | undefined
   /** The `env` handlers get; default the SDK's `env` (the environment's bindings). */
   env?: E
   /** The expected token; default `process.env.OPNGW_INVOCATION_TOKEN` at the time of the call. */
@@ -158,6 +167,49 @@ export function invocationKind(
   if (path === QUEUE_PATH) return "queue"
   if (path === EMAIL_PATH) return "email"
   return null
+}
+
+/** Whether a path is under the object protocol's root. */
+function isObjectsPath(path: string): boolean {
+  return path === OBJECTS_PATH || path.startsWith(`${OBJECTS_PATH}/`)
+}
+
+function validToken(request: Request, expected: string | undefined): boolean {
+  const token = expected ?? processToken()
+  const given = request.headers.get("authorization") ?? ""
+  return !!token && sameToken(given, `Bearer ${token}`)
+}
+
+interface ObjectHostLike {
+  handle(request: Request): Promise<Response>
+}
+
+const hosts = new WeakMap<object, ObjectHostLike>()
+
+/** The class host of a set of classes, built by `@opngw/sdk/objects` (which registers itself). */
+function objectHostOf(classes: Record<string, unknown>, env: unknown): ObjectHostLike {
+  let host = hosts.get(classes)
+  if (!host) {
+    const factory = (globalThis as Record<symbol, unknown>)[Symbol.for("opngw.objectHost")]
+    if (typeof factory !== "function") {
+      return {
+        handle: () =>
+          Promise.resolve(
+            problem(
+              500,
+              "not_configured",
+              "Durable Object classes need @opngw/sdk/objects (import DurableObject from it)",
+            ),
+          ),
+      }
+    }
+    host = (factory as (c: unknown, o: unknown) => ObjectHostLike)(
+      classes,
+      env === undefined ? {} : { env },
+    )
+    hosts.set(classes, host)
+  }
+  return host
 }
 
 /** An execution context whose promises are awaited before the invocation answers. */
@@ -223,11 +275,13 @@ export async function handleOpngw<E = typeof defaultEnv>(
   request: Request,
   options: InvocationOptions<E> = {},
 ): Promise<Response | null> {
+  if (options.objects && isObjectsPath(new URL(request.url).pathname)) {
+    if (!validToken(request, options.token)) return null
+    return objectHostOf(options.objects, options.env).handle(request)
+  }
   const kind = invocationKind(request)
   if (!kind) return null
-  const token = options.token ?? processToken()
-  const given = request.headers.get("authorization") ?? ""
-  if (!token || !sameToken(given, `Bearer ${token}`)) {
+  if (!validToken(request, options.token)) {
     return problem(401, "unauthorized", "the invocation token is missing or wrong")
   }
   const body = await readBody(request)
@@ -333,7 +387,28 @@ export function opngwMiddleware<E = typeof defaultEnv>(
   options: InvocationOptions<E> = {},
 ): (req: IncomingMessage, res: ServerResponse, next?: (error?: unknown) => void) => void {
   return (req, res, next) => {
-    const path = (req.url ?? "/").split("?")[0]
+    const path = (req.url ?? "/").split("?")[0] ?? "/"
+    if (options.objects && isObjectsPath(path)) {
+      void answerObjects(req, res, options).then(
+        (answered) => {
+          if (!answered) {
+            if (next) next()
+            else {
+              res.statusCode = 404
+              res.end()
+            }
+          }
+        },
+        (error: unknown) => {
+          if (next) next(error)
+          else {
+            res.statusCode = 500
+            res.end()
+          }
+        },
+      )
+      return
+    }
     if (
       req.method !== "POST" ||
       (path !== SCHEDULED_PATH &&
@@ -356,6 +431,43 @@ export function opngwMiddleware<E = typeof defaultEnv>(
       }
     })
   }
+}
+
+/** The object protocol on `node:http`: the request streams in, the answer streams out. */
+async function answerObjects<E>(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: InvocationOptions<E>,
+): Promise<boolean> {
+  const headers = new Headers()
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value === undefined) continue
+    for (const v of Array.isArray(value) ? value : [value]) headers.append(name, v)
+  }
+  const method = req.method ?? "GET"
+  const init: RequestInit & { duplex?: "half" } = { method, headers }
+  if (method !== "GET" && method !== "HEAD") {
+    init.body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        req.on("data", (chunk: Uint8Array | string) =>
+          controller.enqueue(typeof chunk === "string" ? encoder.encode(chunk) : chunk),
+        )
+        req.on("end", () => controller.close())
+        req.on("error", (error) => controller.error(error))
+      },
+    })
+    init.duplex = "half"
+  }
+  const request = new Request(new URL(req.url ?? "/", "http://localhost"), init)
+  const answer = await handleOpngw(request, options)
+  if (!answer) return false
+  res.statusCode = answer.status
+  answer.headers.forEach((value, name) => res.setHeader(name, value))
+  if (answer.body) {
+    for await (const chunk of answer.body as unknown as AsyncIterable<Uint8Array>) res.write(chunk)
+  }
+  res.end()
+  return true
 }
 
 async function answerNode<E>(

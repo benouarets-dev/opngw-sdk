@@ -1,6 +1,6 @@
 import { BucketBinding, rpcBucketBackend } from "./bucket.js"
 import {
-  containerDurableObject,
+  DurableObjectClient,
   isDurableObjectNamespace,
   type DurableObjectNamespace,
 } from "./durable-objects.js"
@@ -67,10 +67,17 @@ export type BindingConfig =
   /** A workflow of the same application and environment over the bindings RPC (ADR-0091). */
   | { kind: "workflow"; url?: string }
   /**
-   * A Durable Object namespace (ADR-0091): in isolates workerd's own binding, handed out
-   * unchanged; containers get a description whose use throws `unsupported_in_containers`.
+   * A Durable Object namespace (ADR-0091, ADR-0121): in isolates workerd's own binding for its
+   * classes, handed out unchanged; elsewhere a {@link DurableObjectClient} over the bindings RPC.
    */
-  | { kind: "durable_object"; class_name?: string; component?: string }
+  | {
+      kind: "durable_object"
+      class_name?: string
+      component?: string
+      runtime?: string
+      unique_key?: string
+      url?: string
+    }
 
 export type Binding =
   | SqliteBinding
@@ -333,7 +340,7 @@ class EnvState {
         })
       }
       case "durable_object":
-        return containerDurableObject(name, config)
+        return new DurableObjectClient(name, config, () => this.rpc(name, config.url))
       case "service": {
         if ("target" in config) {
           const base = config.target.replace(/\/+$/, "")
@@ -499,11 +506,11 @@ export function workflow<P = unknown>(name: string, e: Env = env): WorkflowBindi
 }
 
 /**
- * The Durable Object namespace of that name (ADR-0091); type it with the class for its RPC
- * methods: `durableObject<ChatRoom>("rooms", env)`. In isolates it is workerd's own binding; in
- * containers every use but `kind`, `name`, `className` and `component` throws
- * `unsupported_in_containers` (a `ConfigurationError`). Throws when the binding is missing or of
- * another kind.
+ * The Durable Object namespace of that name (ADR-0091, ADR-0121); type it with the class for its
+ * RPC methods: `durableObject<ChatRoom>("rooms", env)`. In isolates it is workerd's own binding
+ * for isolate classes; everywhere else a {@link DurableObjectClient} that reaches the object's
+ * host through the bindings proxy. Throws when the binding is missing or of another kind, and a
+ * `ConfigurationError` when `OPNGW_BINDINGS` has no `unique_key` for it.
  */
 export function durableObject<T = undefined>(
   name: string,
