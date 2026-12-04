@@ -9,9 +9,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
-from ._errors import BindingNotFoundError, ConfigurationError, UnsupportedError, WrongKindError
+from ._errors import BindingNotFoundError, ConfigurationError, WrongKindError
 from ._http import Call, HTTPClient, decode_json, response_error
 from .bucket import Bucket
+from .durable_object import DurableObjectNamespace
 from .kv import KV
 from .postgres import Postgres, password_variable
 from .queue import Queue
@@ -77,9 +78,12 @@ class BindingConfig:
     token: str | None = field(default=None, repr=False)
     #: A service binding to a server reached directly (``http://localhost:8081``).
     target: str | None = None
-    # A Durable Object namespace: its class and the isolate component that exports it.
+    # A Durable Object namespace: its class, its component, where it runs ("isolate" or
+    # "container") and its storage key, from which ids are computed (ADR-0121 §6).
     class_name: str | None = None
     component: str | None = None
+    runtime: str | None = None
+    unique_key: str | None = None
     #: The workflow component a workflow binding starts instances of.
     workflow: str | None = None
     # Local targets of the TypeScript SDK (a SQLite file, an in-memory bucket); refused here.
@@ -115,6 +119,8 @@ class BindingConfig:
             target=text("target"),
             class_name=text("class_name"),
             component=text("component"),
+            runtime=text("runtime"),
+            unique_key=text("unique_key"),
             workflow=text("workflow"),
             file=text("file"),
             memory=v.get("memory") is True,
@@ -295,29 +301,13 @@ class Env:
         """The service binding of that name (like a Workers service binding)."""
         return self._binding(name, "service", lambda c: Service(self, name, c))
 
-    def durable_object(self, name: str) -> None:
-        """Durable Objects live in isolates (opngw ADR-0091): always raises.
-
-        For a ``durable_object`` binding the error is :class:`UnsupportedError` with the code
-        ``unsupported_in_containers``; otherwise :class:`BindingNotFoundError` or
-        :class:`WrongKindError`. Reach the objects through an isolate component of the
-        environment, over its route or a service binding.
-        """
-
-        def refuse(config: BindingConfig) -> None:
-            via = (
-                f"the isolate component {config.component}"
-                if config.component
-                else "an isolate component of the environment"
-            )
-            raise UnsupportedError(
-                "Durable Objects are reached through the environment's isolates (opngw "
-                f"ADR-0091), not from containers; call {via} over its route or a service binding",
-                code="unsupported_in_containers",
-                binding=name,
-            )
-
-        self._binding(name, "durable_object", refuse)
+    def durable_object(self, name: str) -> DurableObjectNamespace:
+        """The Durable Object namespace of that name (ADR-0091, ADR-0121), whether its class
+        runs in an isolate or in a class host. Raises :class:`ConfigurationError` when
+        ``OPNGW_BINDINGS`` has no ``unique_key`` for it."""
+        return self._binding(
+            name, "durable_object", lambda c: DurableObjectNamespace(self, name, c)
+        )
 
     @property
     def aio(self) -> AsyncEnv:

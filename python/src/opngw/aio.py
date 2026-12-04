@@ -27,6 +27,7 @@ from . import _env
 from ._errors import KeyNotFoundError, invalid
 from ._http import Body, Headers
 from .bucket import Bucket, HTTPMetadata, Listing, Object, ObjectBody, PutBody, Range
+from .durable_object import DurableObjectId, DurableObjectNamespace, DurableObjectStub
 from .kv import KV, KVList, KVValue, Seconds
 from .postgres import ConnInfo, Postgres, Role
 from .queue import ContentType, Message, Queue, QueueMessage, Retry
@@ -37,6 +38,8 @@ from .workflow_binding import _NO_PARAMS, InstanceStatus, WorkflowBinding, Workf
 __all__ = [
     "AsyncBody",
     "AsyncBucket",
+    "AsyncDurableObjectNamespace",
+    "AsyncDurableObjectStub",
     "AsyncEnv",
     "AsyncKV",
     "AsyncObjectBody",
@@ -535,12 +538,59 @@ class AsyncEnv:
     def service(self, name: str) -> AsyncService:
         return AsyncService(self.sync.service(name))
 
-    def durable_object(self, name: str) -> None:
-        """Always raises, as :meth:`opngw.Env.durable_object`."""
-        self.sync.durable_object(name)
+    def durable_object(self, name: str) -> AsyncDurableObjectNamespace:
+        return AsyncDurableObjectNamespace(self.sync.durable_object(name))
 
     async def aclose(self) -> None:
         self.sync.close()
+
+
+class AsyncDurableObjectStub:
+    """A Durable Object stub with ``async`` calls; see :class:`opngw.DurableObjectStub`."""
+
+    def __init__(self, stub: DurableObjectStub) -> None:
+        self.sync = stub
+        self.id = stub.id
+        self.name = stub.name
+
+    async def call(self, method: str, *args: Any) -> Any:
+        return await asyncio.to_thread(self.sync.call, method, *args)
+
+    async def fetch(self, url: str, **kwargs: Any) -> AsyncServiceResponse:
+        response = await asyncio.to_thread(functools.partial(self.sync.fetch, url, **kwargs))
+        return AsyncServiceResponse(response)
+
+    def __getattr__(self, method: str) -> Any:
+        if method.startswith("__"):
+            raise AttributeError(method)
+
+        async def call(*args: Any) -> Any:
+            return await self.call(method, *args)
+
+        return call
+
+
+class AsyncDurableObjectNamespace:
+    """A Durable Object namespace whose stubs have ``async`` calls; ids are computed at once."""
+
+    def __init__(self, namespace: DurableObjectNamespace) -> None:
+        self.sync = namespace
+        self.name = namespace.name
+
+    def id_from_name(self, name: str) -> DurableObjectId:
+        return self.sync.id_from_name(name)
+
+    def new_unique_id(self, **options: Any) -> DurableObjectId:
+        return self.sync.new_unique_id(**options)
+
+    def id_from_string(self, hex_id: str) -> DurableObjectId:
+        return self.sync.id_from_string(hex_id)
+
+    def get(self, object_id: DurableObjectId, **options: Any) -> AsyncDurableObjectStub:
+        return AsyncDurableObjectStub(self.sync.get(object_id, **options))
+
+    def get_by_name(self, name: str, **options: Any) -> AsyncDurableObjectStub:
+        return AsyncDurableObjectStub(self.sync.get_by_name(name, **options))
 
 
 def from_env(*, timeout: float | None = None) -> AsyncEnv:

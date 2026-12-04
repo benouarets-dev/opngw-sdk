@@ -22,6 +22,7 @@ __all__ = [
     "MethodNotAllowedError",
     "NotFoundError",
     "NotModifiedError",
+    "ObjectError",
     "ObjectNotFoundError",
     "OpngwError",
     "PreconditionFailedError",
@@ -161,7 +162,19 @@ class SQLiteError(OpngwError):
 
 
 class UnsupportedError(OpngwError):
-    """The binding exists, this kind of component cannot use it (``unsupported_in_containers``)."""
+    """A value Durable Object RPC and storage cannot carry (``unsupported_value``, opngw
+    ADR-0121 §4: functions, arbitrary objects, …), refused by the SDK or the proxy."""
+
+
+class ObjectError(Exception):
+    """An exception a Durable Object's method raised (opngw ADR-0121 §6): the remote ``name``
+    (``Error``, ``TypeError``, a class of the application, …) and ``message``. It is also what an
+    error value decodes to; a method that raises one sends that name."""
+
+    def __init__(self, name: str, message: str) -> None:
+        super().__init__(f"{name}: {message}" if name else message)
+        self.name = name
+        self.message = message
 
 
 class ConfigurationError(OpngwError):
@@ -179,6 +192,8 @@ _BY_CODE: dict[str, type[OpngwError]] = {
     "range_not_satisfiable": RangeNotSatisfiableError,
     "too_large": TooLargeError,
     "unavailable": UnavailableError,
+    "overloaded": UnavailableError,
+    "unsupported_value": UnsupportedError,
     "timeout": TimeoutError,
     "unknown_call": UnknownCallError,
     "method_not_allowed": MethodNotAllowedError,
@@ -193,7 +208,6 @@ _BY_CODE_NOT_SQLITE: dict[str, type[OpngwError]] = {
     "instance_exists": InstanceExistsError,
     "instance_finished": InstanceFinishedError,
     "busy": BusyError,
-    "unsupported_in_containers": UnsupportedError,
 }
 
 

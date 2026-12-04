@@ -53,10 +53,9 @@ def test_accessors_check_name_and_kind() -> None:
         env.bucket("cache")
     with pytest.raises(opngw.ConfigurationError):
         env.sqlite("local")
-    with pytest.raises(opngw.UnsupportedError) as unsupported:
-        env.durable_object("rooms")
-    assert unsupported.value.code == "unsupported_in_containers"
-    assert "isolate component chat" in str(unsupported.value)
+    with pytest.raises(opngw.ConfigurationError) as no_key:
+        env.durable_object("rooms")  # no unique_key: a runner before agent 0.1.6
+    assert no_key.value.code == "not_configured"
     with pytest.raises(opngw.WrongKindError):
         env.durable_object("cache")
     with pytest.raises(opngw.BindingNotFoundError) as none:

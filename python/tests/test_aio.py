@@ -48,7 +48,7 @@ def test_async_bindings(proxy: FakeProxy) -> None:
             "checkout": {"kind": "workflow"},
             "payments": {"kind": "service"},
             "db": {"kind": "postgres", "host": "h", "database": "d", "user": "u"},
-            "rooms": {"kind": "durable_object"},
+            "rooms": {"kind": "durable_object", "unique_key": "app1-production-C"},
         }
     )
     aenv = env.aio
@@ -85,8 +85,8 @@ def test_async_bindings(proxy: FakeProxy) -> None:
         assert await res.read() == b"abc"
         with pytest.raises(opngw.UnknownCallError):  # no password: asks the proxy
             await aenv.postgres("db").info()
-        with pytest.raises(opngw.UnsupportedError):
-            aenv.durable_object("rooms")
+        rooms = aenv.durable_object("rooms")
+        assert str(rooms.id_from_name("lobby")).startswith("4dd2a4f6")
         # Calls run concurrently on worker threads.
         results = await asyncio.gather(*(db.prepare("select 1").all() for _ in range(8)))
         assert len(results) == 8

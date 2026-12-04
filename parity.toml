@@ -53,7 +53,7 @@ rs = { file = "rust/src/lib.rs", symbols = ["VERSION"] }
 description = "One category per RPC code (code, status, binding; size for 416, allow for 405)"
 ts = { file = "js/sdk/src/errors.ts", symbols = ["OpngwError", "NotFoundError", "BindingNotFoundError", "ObjectNotFoundError", "WrongKindError", "InvalidRequestError", "UnknownCallError", "MethodNotAllowedError", "PreconditionFailedError", "NotModifiedError", "RangeNotSatisfiableError", "TooLargeError", "FullError", "InstanceNotFoundError", "WorkflowNotFoundError", "InstanceExistsError", "InstanceFinishedError", "InstanceBusyError", "UnavailableError", "TimeoutError", "SqliteError", "ConfigurationError", "UnsupportedError"] }
 go = { file = "errors.go", symbols = ["Error", "Error.Is", "ErrBindingNotFound", "ErrObjectNotFound", "ErrKeyNotFound", "ErrWrongKind", "ErrInvalid", "ErrPreconditionFailed", "ErrNotModified", "ErrRangeNotSatisfiable", "ErrTooLarge", "ErrFull", "ErrInstanceNotFound", "ErrWorkflowNotFound", "ErrInstanceExists", "ErrInstanceFinished", "ErrBusy", "ErrUnavailable", "ErrTimeout", "ErrSQLite", "ErrUnsupported", "ErrConfiguration"] }
-py = { file = "python/src/opngw/_errors.py", symbols = ["OpngwError", "NotFoundError", "BindingNotFoundError", "ObjectNotFoundError", "KeyNotFoundError", "WrongKindError", "InvalidRequestError", "UnknownCallError", "MethodNotAllowedError", "PreconditionFailedError", "NotModifiedError", "RangeNotSatisfiableError", "TooLargeError", "FullError", "InstanceNotFoundError", "WorkflowNotFoundError", "InstanceExistsError", "InstanceFinishedError", "BusyError", "UnavailableError", "TimeoutError", "SQLiteError", "UnsupportedError", "ConfigurationError"] }
+py = { file = "python/src/opngw/_errors.py", symbols = ["OpngwError", "NotFoundError", "BindingNotFoundError", "ObjectNotFoundError", "KeyNotFoundError", "WrongKindError", "InvalidRequestError", "UnknownCallError", "MethodNotAllowedError", "PreconditionFailedError", "NotModifiedError", "RangeNotSatisfiableError", "TooLargeError", "FullError", "InstanceNotFoundError", "WorkflowNotFoundError", "InstanceExistsError", "InstanceFinishedError", "BusyError", "UnavailableError", "TimeoutError", "SQLiteError", "UnsupportedError", "ConfigurationError", "ObjectError"] }
 rs = { file = "rust/src/error.rs", symbols = ["Error", "Error.kind", "Error.size", "Error.allow", "ErrorKind.BindingNotFound", "ErrorKind.ObjectNotFound", "ErrorKind.KeyNotFound", "ErrorKind.WrongKind", "ErrorKind.Invalid", "ErrorKind.UnknownCall", "ErrorKind.MethodNotAllowed", "ErrorKind.PreconditionFailed", "ErrorKind.NotModified", "ErrorKind.RangeNotSatisfiable", "ErrorKind.TooLarge", "ErrorKind.Full", "ErrorKind.InstanceNotFound", "ErrorKind.WorkflowNotFound", "ErrorKind.InstanceExists", "ErrorKind.InstanceFinished", "ErrorKind.Busy", "ErrorKind.Unavailable", "ErrorKind.Timeout", "ErrorKind.Sqlite", "ErrorKind.Unsupported", "ErrorKind.Configuration", "BoxError", "Result", "OptionalExt"] }
 
 # --- SQLite -------------------------------------------------------------------------------------
@@ -269,49 +269,49 @@ rs = { file = "rust/src/service.rs", symbols = ["Service.fetch"] }
 description = "The namespace binding of OPNGW_BINDINGS (kind durable_object: class_name, component, runtime, unique_key)"
 ts = { file = "js/sdk/src/env.ts", symbols = ["durableObject"] }
 go = { file = "durable_object.go", symbols = ["DurableObjectNamespace", "DurableObjectNamespace.Name", "DurableObjectNamespace.ClassName", "DurableObjectNamespace.Component", "DurableObjectNamespace.Runtime", "DurableObjectNamespace.UniqueKey"] }
-py = { file = "python/src/opngw/_env.py", symbols = ["Env.durable_object", "BindingConfig.class_name"] }
+py = { files = ["python/src/opngw/_env.py", "python/src/opngw/durable_object.py"], symbols = ["Env.durable_object", "BindingConfig.class_name", "BindingConfig.runtime", "BindingConfig.unique_key", "DurableObjectNamespace"] }
 rs = { file = "rust/src/durable_object.rs", symbols = ["DurableObjectNamespace", "DurableObjectNamespace.class_name", "DurableObjectNamespace.component"] }
 
 [features.durable-object-ids]
 description = "Object ids computed locally as workerd does (opngw ADR-0121 §6, §18): idFromName, newUniqueId, idFromString with its check; the id's hex form and name"
 ts = { files = ["js/sdk/src/durable-objects.ts", "js/sdk/src/sha256.ts"], symbols = ["DurableObjectClient.idFromName", "DurableObjectClient.newUniqueId", "DurableObjectClient.idFromString", "ObjectId", "ObjectId.toString", "ObjectId.equals", "hmacSha256", "sha256"] }
 go = { file = "durable_object.go", symbols = ["DurableObjectNamespace.IDFromName", "DurableObjectNamespace.NewUniqueID", "DurableObjectNamespace.IDFromString", "DurableObjectID", "DurableObjectID.String", "DurableObjectID.Name", "DurableObjectID.Equals", "ObjectIDOf"] }
-py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+py = { file = "python/src/opngw/durable_object.py", symbols = ["DurableObjectNamespace.id_from_name", "DurableObjectNamespace.new_unique_id", "DurableObjectNamespace.id_from_string", "DurableObjectId", "DurableObjectId.equals"] }
 rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
 
 [features.durable-object-client]
 description = "Stubs from every runtime (opngw ADR-0121 §6): get/getByName, fetch and RPC through /v1/objects/{binding}/{id}/…, the object name and chain headers, remote exceptions with name and message, and the tagged JSON values of §4"
 ts = { files = ["js/sdk/src/durable-objects.ts", "js/sdk/src/rpc-value.ts", "js/sdk/src/transport.ts"], symbols = ["DurableObjectClient", "DurableObjectClient.get", "DurableObjectClient.getByName", "DurableObjectClient.call", "DurableObjectClient.fetchObject", "DurableObjectClient.endpoint", "DurableObjectClient.headers", "DurableObjectConfig", "encodeObjectName", "OBJECT_CHAIN", "encodeValue", "decodeValue", "WireValue", "BindingsRpc.objectRpc", "BindingsRpc.objectFetch"] }
 go = { files = ["durable_object.go", "rpcvalue.go"], symbols = ["DurableObjectNamespace.Get", "DurableObjectNamespace.GetByName", "DurableObjectNamespace.Endpoint", "DurableObjectNamespace.HTTPClient", "DurableObjectStub", "DurableObjectStub.ID", "DurableObjectStub.Name", "DurableObjectStub.Call", "DurableObjectStub.Fetch", "DurableObjectStub.RoundTrip", "RPCResult", "RPCResult.Decode", "RPCResult.Raw", "ObjectError", "EncodeValue", "DecodeValue", "Undefined", "Map", "MapEntry", "Set", "WithObjectChain", "ObjectChain"] }
-py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+py = { files = ["python/src/opngw/durable_object.py", "python/src/opngw/_rpcvalue.py", "python/src/opngw/_errors.py", "python/src/opngw/aio.py"], symbols = ["DurableObjectNamespace.get", "DurableObjectNamespace.get_by_name", "DurableObjectNamespace.call", "DurableObjectNamespace.fetch", "DurableObjectNamespace.endpoint", "DurableObjectNamespace.headers", "DurableObjectStub", "DurableObjectStub.call", "DurableObjectStub.fetch", "object_chain", "encode_object_name", "ObjectError", "encode_value", "decode_value", "Undefined", "UNDEFINED", "AsyncDurableObjectNamespace", "AsyncDurableObjectStub"] }
 rs = { file = "rust/src/durable_object.rs", symbols = ["DurableObjectId", "DurableObjectStub"], gap = "not yet: ADR-0121 lands language by language (Go first); the old API fails with unsupported_in_containers" }
 
 [features.durable-object-class]
 description = "Durable Object classes in a class host (opngw ADR-0121 §2, §4, §9): registration where invocations are answered, the registry and the events fetch, rpc and alarm with the token, one instance per id evicted 10 s after its last event, blockConcurrencyWhile, waitUntil"
 ts = { files = ["js/sdk/src/objects.ts", "js/sdk/src/invocations.ts"], symbols = ["DurableObject", "ObjectClass", "ObjectHost", "ObjectHost.handle", "ObjectHost.classNames", "ObjectHost.close", "objectHost", "ObjectState", "ObjectState.blockConcurrencyWhile", "ObjectState.waitUntil", "isObjectHost", "OBJECTS_PATH", "InvocationOptions.objects"] }
 go = { files = ["objects/objects.go", "objects/state.go", "objects/rpc.go", "invocations.go"], symbols = ["New", "Registry", "Registry.Register", "Registry.Classes", "Registry.ServeObject", "Registry.Close", "DurableObject", "Constructor", "Fetcher", "State", "State.ID", "State.Storage", "State.BlockConcurrencyWhile", "State.WaitUntil", "Invocations.Objects", "ObjectHost", "IsObjectHost", "ObjectsPath"] }
-py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+py = { files = ["python/src/opngw/objects.py", "python/src/opngw/invocations.py"], symbols = ["DurableObject", "ObjectHost", "ObjectHost.handle", "ObjectHost.handle_async", "ObjectHost.class_names", "ObjectHost.close", "State", "State.block_concurrency_while", "State.wait_until", "Request", "Response", "Response.json", "is_object_host", "OBJECTS_PATH", "Invocations.object_host", "Invocations.is_object_call"] }
 rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
 
 [features.durable-object-storage]
 description = "An object's SQLite storage in workerd's layout (opngw ADR-0121 §5): key-value get/put/delete (one and many), deleteAll, list with start/startAfter/end/prefix/reverse/limit; sql.exec with its cursor and databaseSize, _cf_ tables refused; transactions; sync"
 ts = { file = "js/sdk/src/objects.ts", symbols = ["ObjectStorage", "ObjectStorage.get", "ObjectStorage.put", "ObjectStorage.delete", "ObjectStorage.deleteAll", "ObjectStorage.list", "ObjectStorage.transactionSync", "ObjectStorage.transaction", "ObjectStorage.sync", "ObjectStorage.sql", "ObjectSql.exec", "ObjectSql.databaseSize", "ObjectSqlCursor", "ObjectSqlCursor.toArray", "ObjectSqlCursor.one", "ObjectSqlCursor.raw", "ObjectSqlCursor.columnNames", "ObjectSqlCursor.rowsRead", "ObjectSqlCursor.rowsWritten", "ObjectSqlCursor.next", "checkStatement"] }
 go = { file = "objects/storage.go", symbols = ["Storage", "Storage.Get", "Storage.GetMany", "Storage.Put", "Storage.PutMany", "Storage.Delete", "Storage.DeleteMany", "Storage.DeleteAll", "Storage.List", "ListOptions", "Entry", "Storage.Transaction", "Storage.Sync", "Storage.SQL", "SQL.Exec", "SQL.DatabaseSize", "Cursor", "Cursor.ToArray", "Cursor.One", "Cursor.Raw", "Cursor.ColumnNames", "Cursor.RowsRead", "Cursor.RowsWritten", "Cursor.Next", "Cursor.All"] }
-py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+py = { file = "python/src/opngw/objects.py", symbols = ["Storage", "Storage.get", "Storage.put", "Storage.delete", "Storage.delete_all", "Storage.list", "Storage.transaction", "Storage.sync", "SqlStorage", "SqlStorage.exec", "SqlStorage.database_size", "Cursor", "Cursor.to_array", "Cursor.one", "Cursor.raw", "check_statement"] }
 rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
 
 [features.durable-object-alarms]
 description = "Alarms (opngw ADR-0121 §8, §18): getAlarm/setAlarm/deleteAlarm in metadata.sqlite's _cf_ALARM (nanoseconds), the alarm handler with retryCount/isRetry, the row deleted after a successful run, x-opngw-alarm on every answer and the alarms list"
 ts = { file = "js/sdk/src/objects.ts", symbols = ["ObjectStorage.getAlarm", "ObjectStorage.setAlarm", "ObjectStorage.deleteAlarm", "DurableObject.alarm", "AlarmInfo"] }
 go = { files = ["objects/storage.go", "objects/objects.go"], symbols = ["Storage.GetAlarm", "Storage.SetAlarm", "Storage.DeleteAlarm", "Alarmer", "AlarmInfo"] }
-py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+py = { file = "python/src/opngw/objects.py", symbols = ["Storage.get_alarm", "Storage.set_alarm", "Storage.delete_alarm", "AlarmInfo"] }
 rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
 
 [features.durable-object-websockets]
 description = "Hibernating WebSockets in class hosts (opngw ADR-0121 §7, §18): acceptWebSocket with tags, the handle's send/close/attachments, getWebSockets, auto-responses, the message/close/error handlers, and passing a client's upgrade through a stub on the language's server stack"
 ts = { file = "js/sdk/src/objects.ts", symbols = ["ObjectState.acceptWebSocket", "ObjectState.getWebSockets", "ObjectState.getTags", "ObjectState.setWebSocketAutoResponse", "ObjectState.getWebSocketAutoResponseTimestamp", "ObjectWebSocket", "ObjectWebSocket.send", "ObjectWebSocket.close", "ObjectWebSocket.serializeAttachment", "ObjectWebSocket.deserializeAttachment", "DurableObject.webSocketMessage", "DurableObject.webSocketClose", "DurableObject.webSocketError", "forwardWebSocket"] }
 go = { files = ["objects/state.go", "objects/objects.go", "durable_object.go"], symbols = ["State.AcceptWebSocket", "State.GetWebSockets", "State.GetTags", "State.SetWebSocketAutoResponse", "State.GetWebSocketAutoResponseTimestamp", "WebSocketRequestResponsePair", "WebSocket", "WebSocket.ID", "WebSocket.Tags", "WebSocket.Send", "WebSocket.Close", "WebSocket.SerializeAttachment", "WebSocket.DeserializeAttachment", "WebSocketMessageHandler", "WebSocketCloseHandler", "WebSocketErrorHandler", "DurableObjectStub.ServeHTTP"] }
-py = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
+py = { files = ["python/src/opngw/objects.py", "python/src/opngw/_websocket.py"], symbols = ["State.accept_web_socket", "State.get_web_sockets", "State.get_tags", "State.set_web_socket_auto_response", "State.get_web_socket_auto_response_timestamp", "WebSocket", "WebSocket.send", "WebSocket.close", "WebSocket.serialize_attachment", "WebSocket.deserialize_attachment", "forward_websocket"] }
 rs = { gap = "not yet: ADR-0121 lands language by language (Go first)" }
 
 [features.workerd-objects-postgres]
@@ -388,6 +388,7 @@ SqliteBinding = "covered through its methods"
 [coverage.go.ignore]
 
 [coverage.py.ignore]
+objects = "module of the Durable Object classes (features durable-object-class, -storage, -alarms, -websockets)"
 aio = "async twin of every binding (opngw.aio); Rust and TypeScript are async, Go uses goroutines"
 workflows = "module of the workflow API (features workflow-*)"
 Body = "streamed answer body type (bucket-get-head, service)"

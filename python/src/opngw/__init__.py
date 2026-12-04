@@ -35,6 +35,7 @@ from ._errors import (
     MethodNotAllowedError,
     NotFoundError,
     NotModifiedError,
+    ObjectError,
     ObjectNotFoundError,
     OpngwError,
     PreconditionFailedError,
@@ -49,10 +50,14 @@ from ._errors import (
     WrongKindError,
 )
 from ._http import Body, Headers
+from ._rpcvalue import UNDEFINED, Undefined, decode_value, encode_value
+from ._websocket import forward_websocket
 from .bucket import Bucket, HTTPMetadata, Listing, Object, ObjectBody, ObjectRange, Range
+from .durable_object import DurableObjectId, DurableObjectNamespace, DurableObjectStub
 from .email import EmailAttachment, EmailAuth, EmailMessage
 from .invocations import (
     EMAIL_PATH,
+    OBJECTS_PATH,
     QUEUE_PATH,
     SCHEDULED_PATH,
     TOKEN_VARIABLE,
@@ -89,13 +94,17 @@ from .workflows import (
 
 __version__ = "0.1.0"
 
+from . import objects  # needs __version__
+
 __all__ = [
     "EMAIL_PATH",
     "KINDS",
     "KV",
+    "OBJECTS_PATH",
     "QUEUE_PATH",
     "SCHEDULED_PATH",
     "TOKEN_VARIABLE",
+    "UNDEFINED",
     "WORKFLOW_PATH",
     "AsyncStep",
     "BindingConfig",
@@ -105,6 +114,9 @@ __all__ = [
     "BusyError",
     "ConfigurationError",
     "ConnInfo",
+    "DurableObjectId",
+    "DurableObjectNamespace",
+    "DurableObjectStub",
     "EmailAttachment",
     "EmailAuth",
     "EmailMessage",
@@ -136,6 +148,7 @@ __all__ = [
     "NotModifiedError",
     "Object",
     "ObjectBody",
+    "ObjectError",
     "ObjectNotFoundError",
     "ObjectRange",
     "OpngwError",
@@ -162,6 +175,7 @@ __all__ = [
     "TimeoutError",
     "TooLargeError",
     "UnavailableError",
+    "Undefined",
     "UnknownCallError",
     "UnsupportedError",
     "WorkflowBinding",
@@ -173,8 +187,12 @@ __all__ = [
     "WrongKindError",
     "__version__",
     "aio",
+    "decode_value",
+    "encode_value",
+    "forward_websocket",
     "from_env",
     "is_invocation",
+    "objects",
     "parse_bindings",
     "parse_connection_string",
     "password_variable",

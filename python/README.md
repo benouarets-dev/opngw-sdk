@@ -129,7 +129,8 @@ is the category, as Go's `errors.Is` sentinels: `BindingNotFoundError`, `ObjectN
 `NotModifiedError`, `RangeNotSatisfiableError` (`size`), `TooLargeError`, `FullError`,
 `InstanceExistsError`, `InstanceFinishedError`, `BusyError`, `UnavailableError`,
 `TimeoutError` (also the built-in `TimeoutError`), `SQLiteError`, `UnknownCallError`,
-`MethodNotAllowedError`, `UnsupportedError`, `ConfigurationError`.
+`MethodNotAllowedError`, `UnsupportedError` (values Durable Object RPC cannot carry),
+`ConfigurationError`; `ObjectError` is a Durable Object's remote exception.
 
 - **SQLite values:** integers travel as exact 64-bit JSON numbers, floats as REAL, `bool` as
   1/0, `bytes` as blobs, `datetime` as ISO 8601 in UTC. Integers outside ±(2^53 − 1) come back
@@ -142,8 +143,17 @@ is the category, as Go's `errors.Is` sentinels: `BindingNotFoundError`, `ObjectN
 - **PostgreSQL:** for an application's own instance the connection string is built from
   `OPNGW_BINDINGS` and `OPNGW_BINDING_<NAME>_PASSWORD` without a call. The proxy pools by
   transaction: with psycopg 3, pass `prepare_threshold=None`.
-- **Durable Objects** live in isolates (opngw ADR-0091): `env.durable_object(name)` raises
-  `UnsupportedError` with the code `unsupported_in_containers`.
+- **Durable Objects** (opngw ADR-0121): `env.durable_object(name)` reaches a namespace whose
+  class runs in an isolate or a class host: `stub = ns.get_by_name("lobby")`,
+  `stub.call("increment", 1)` or `stub.increment(1)`, `stub.fetch(url, …)`; a remote exception
+  raises `opngw.ObjectError` (`name`, `message`). Values travel as ADR-0121 §4's tagged JSON
+  (`bytes`, `datetime`, big `int`, `set`, `opngw.UNDEFINED`, …). Classes of your own extend
+  `opngw.objects.DurableObject` and are registered with `Invocations(objects=[Counter])`; the
+  class host (the program run with `OPNGW_OBJECT_HOST=1`) serves them. Their storage
+  (`self.ctx.storage`: `get`/`put`/`delete`/`list`, `sql.exec`, `transaction()`, alarms) is
+  synchronous SQLite in workerd's layout; WebSockets use hibernation
+  (`self.ctx.accept_web_socket(request, tags=[…])`), and `opngw.forward_websocket(stub, scope,
+  receive, send)` hands an ASGI WebSocket to an object.
 - **Locally:** `opngw.Env(bindings={…})` or `OPNGW_BINDINGS` entries with `"connectionString"`
   (PostgreSQL), `"queryUrl"` and `"token"` (SQLite through a database node's query API) or
   `"target"` (a service binding to a local server).
