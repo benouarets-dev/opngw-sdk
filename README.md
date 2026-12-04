@@ -9,8 +9,9 @@ services of their environment. **Strata**, the opngw ORM, has its own repository
 | TypeScript / JavaScript | `@opngw/sdk` | [`js/sdk`](js/sdk) | 0.1 |
 | Go | `github.com/benouarets-dev/opngw-sdk` (package `opngw`) | repository root | 0.1 |
 | Python | `opngw-sdk` on PyPI (import `opngw`) | [`python`](python) | 0.1 |
+| Rust | `opngw-sdk` on crates.io (library `opngw`) | [`rust`](rust) | 0.1 |
 
-Rust, .NET and Java follow, organized like the other SDKs.
+.NET and Java follow, organized like the other SDKs.
 
 The runner injects `OPNGW_BINDINGS_URL` and `OPNGW_BINDINGS` into every component; the SDKs speak
 the bindings RPC (version 1) of opngw's ADR-0083 ([as the SDKs read it](docs/contract.md)) to
@@ -160,6 +161,32 @@ set and error categories as Go (one exception class per code), an `async` twin o
 workflows as ASGI or WSGI middleware. See [`python/README.md`](python/README.md) and the
 FastAPI and Flask examples in [`python/examples`](python/examples).
 
+## Rust
+
+```sh
+cargo add opngw-sdk   # the library is `opngw`
+```
+
+```rust
+let env = opngw::Env::from_env()?; // OPNGW_BINDINGS_URL, OPNGW_BINDINGS
+let carts: Vec<Cart> = env.sqlite("cache")?.prepare("select * from carts where id = ?").bind(7).all_as().await?;
+env.bucket("files")?.put("receipts/7.pdf", pdf, Default::default()).await?; // get/head/list with R2's conditions
+let dsn = env.postgres("db")?.connection_string(opngw::postgres::Role::App).await?; // tokio-postgres, sqlx
+env.kv("config")?.put("flags", "{}", Default::default()).await?;
+env.queue("jobs")?.send_json(&json!({"order": 7})).await?;
+env.workflow("checkout")?.create(CreateOptions::id("order-7")).await?;
+let res = env.service("payments")?.fetch(http::Request::post("http://payments/charges").body(body)?).await?;
+
+let app = axum::Router::new().route("/", get(home)).layer(invocations.layer()); // feature "tower"
+```
+
+Async on tokio with hyper's HTTP/1.1 client (no OpenSSL; https only for local development,
+behind the feature `rustls`), MSRV 1.85. The same feature set and error categories as Go
+(`opngw::Error` with `kind()`), rows into serde types with big integers read exactly, `first()`
+returning `Ok(None)` like D1, and `Invocations` for cron fires, queue consumers and durable
+workflows (`step.run` is `step.do`), framework-neutral and as a tower layer. See
+[`rust/README.md`](rust/README.md) and the axum example in [`rust/examples`](rust/examples).
+
 ### Strata in Go
 
 [Strata](https://github.com/benouarets-dev/opngw-strata), the opngw ORM, keeps its schema in
@@ -207,13 +234,14 @@ strata/        Go runtime of the code Strata generates (package strata, same mod
 docs/          the bindings RPC contract as the SDKs use it
 js/            pnpm workspace: sdk (@opngw/sdk)
 python/        the Python package opngw-sdk (uv project: src/opngw, tests, examples)
+rust/          the Rust crate opngw-sdk (library opngw: src, tests, examples)
 integration/   Go integration tests against real services (own module, pgx, modernc SQLite)
 scripts/       check.sh (the gate before every commit), publish.sh (release fallback),
                modzip (own Go module: builds the Go module zip like the Go proxy)
 ```
 
 The Go module is the repository root. Its zip (what `go get` downloads) holds only Go sources,
-`go.mod`, `README.md` and `LICENSE`: `js/`, `python/`, `docs/`, `integration/` and `scripts/`
+`go.mod`, `README.md` and `LICENSE`: `js/`, `python/`, `rust/`, `docs/`, `integration/` and `scripts/`
 carry a `go.mod` of their own, which leaves them out of the module; dotfiles are `export-ignore`
 in `.gitattributes`. `scripts/check.sh` builds the zip like the Go proxy, fails on anything else
 and checks that those directories keep their stub `go.mod`.
@@ -223,11 +251,13 @@ and checks that those directories keep their stub `go.mod`.
 ```sh
 scripts/check.sh            # Go: gofmt, vet, tests, staticcheck, integration, module zip;
                             # JS: install, prettier, eslint, typecheck, tests, build;
-                            # Python: ruff, mypy --strict, pytest (3.10 and newest), build; gitleaks
+                            # Python: ruff, mypy --strict, pytest (3.10 and newest), build;
+                            # Rust: fmt, clippy, tests, rustdoc, MSRV, package contents; gitleaks
 go test ./...               # Go tests only
 cd js && pnpm test          # JS tests only
 cd python && uv run pytest  # Python tests only
-scripts/contract-tests.sh <url>  # Go, TypeScript and Python against opngw-agent's RPC test server
+cd rust && cargo test --all-features  # Rust tests only (build output in rust/target)
+scripts/contract-tests.sh <url>  # Go, TypeScript, Python and Rust against opngw-agent's RPC test server
 ```
 
 The PostgreSQL integration tests run when `OPNGW_SDK_TEST_PG_URL` is set or
@@ -236,11 +266,12 @@ The PostgreSQL integration tests run when `OPNGW_SDK_TEST_PG_URL` is set or
 ## Release
 
 One tag `vX.Y.Z` releases all SDKs with the same version: `@opngw/sdk` on npm, `opngw-sdk` on
-PyPI and the Go module (whose version is the tag itself). `@opngw/strata` is released on its own.
+PyPI, `opngw-sdk` on crates.io and the Go module (whose version is the tag itself). `@opngw/strata` is released on its own.
 
 1. Raise `version` in `js/sdk/package.json` (`X.Y.Z`, or `X.Y.Z-beta.N` for a beta) and, in PEP
    440 form (`X.Y.Z`, `X.Y.ZbN`), `version` in `python/pyproject.toml` and `__version__` in
-   `python/src/opngw/__init__.py` (the gate refuses a mismatch), and commit.
+   `python/src/opngw/__init__.py`, and as it is `version` in `rust/Cargo.toml` (then
+   `cargo update -w` in `rust/` for its `Cargo.lock`); the gate refuses a mismatch. Commit.
 2. Run `scripts/check.sh`, then tag and push: `git tag -a vX.Y.Z -m "opngw SDK X.Y.Z"`,
    `git push origin vX.Y.Z`.
 3. The workflow `.github/workflows/release.yml` checks the tag against `js/sdk/package.json`, runs
@@ -248,7 +279,9 @@ PyPI and the Go module (whose version is the tag itself). `@opngw/strata` is rel
    under the dist-tag `latest`, or `beta` for a prerelease. It authenticates with npm trusted
    publishing (OIDC, no stored token); the secret `NPM_TOKEN` is only a fallback. Then it builds
    `python/` with `uv build` and uploads the sdist and wheel to PyPI with
-   `pypa/gh-action-pypi-publish` (trusted publishing, OIDC, with attestations). Last, it asks
+   `pypa/gh-action-pypi-publish` (trusted publishing, OIDC, with attestations), and runs
+   `cargo publish` in `rust/` (trusted publishing through `rust-lang/crates-io-auth-action`, or
+   the secret `CARGO_REGISTRY_TOKEN` while it exists). Last, it asks
    proxy.golang.org for the tag, so `go get …@vX.Y.Z` and pkg.go.dev see it right away (a
    prerelease tag `vX.Y.Z-beta.N` is a Go prerelease too: `@latest` skips it).
 
@@ -275,6 +308,22 @@ One-time setup on PyPI (no token is ever stored; the name `opngw-sdk` was free o
    still take it, so push the first tag soon after.
 2. Push the first tag: the workflow's upload creates the project and turns the pending publisher
    into a normal one. Optionally add co-maintainers on the project page afterwards.
+
+One-time setup on crates.io (the name `opngw-sdk` was free on 2026-12-04; crates.io has no
+pending publishers, so the first version needs a token):
+
+1. Sign in on [crates.io](https://crates.io) with the GitHub account, verify an e-mail address
+   (*Account Settings*), and create an API token (*Account Settings → API Tokens*) with the
+   scopes `publish-new` and `publish-update`, limited to the crate `opngw-sdk`, with a short
+   expiry.
+2. Add it to the repository as the Actions secret `CARGO_REGISTRY_TOKEN`
+   (`gh secret set CARGO_REGISTRY_TOKEN -R benouarets-dev/opngw-sdk`) and push the first tag:
+   the workflow publishes the crate with it. (Alternatively publish the first version from a
+   machine: `cd rust && cargo login && cargo publish`.)
+3. On the crate's page, *Settings → Trusted Publishing → Add*: GitHub, owner `benouarets-dev`,
+   repository `opngw-sdk`, workflow `release.yml`, environment left empty. Then delete the secret
+   (`gh secret delete CARGO_REGISTRY_TOKEN -R benouarets-dev/opngw-sdk`) and revoke the token;
+   later releases authenticate by OIDC only. Optionally switch on *Trusted Publishing only*.
 
 Fallback from a machine: `scripts/publish.sh` (gate, `npm publish`, local tag; no provenance).
 `OPNGW_PUBLISH_DRY_RUN=1 scripts/publish.sh` shows what would be published. Pushing the tag

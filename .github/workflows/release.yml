@@ -1,9 +1,11 @@
 # Release of the opngw SDKs: one tag v<version> releases @opngw/sdk (js/sdk, npm with provenance),
-# opngw-sdk on PyPI (python/, the same version in PEP 440 form: X.Y.Z-beta.N is X.Y.ZbN) and the
-# Go module github.com/benouarets-dev/opngw-sdk (the repository root, whose version is the tag
-# itself). The workflow checks the tag against js/sdk/package.json (the gate checks python/
-# against it), runs the Go checks and the gate (scripts/check.sh), publishes to npm and PyPI and
-# asks the Go proxy for the new version so it is fetchable and listed on pkg.go.dev right away.
+# opngw-sdk on PyPI (python/, the same version in PEP 440 form: X.Y.Z-beta.N is X.Y.ZbN), the
+# crate opngw-sdk on crates.io (rust/, the same version as npm) and the Go module
+# github.com/benouarets-dev/opngw-sdk (the repository root, whose version is the tag itself). The
+# workflow checks the tag against js/sdk/package.json (the gate checks python/ and rust/ against
+# it), runs the Go checks and the gate (scripts/check.sh, with the Rust MSRV installed), publishes
+# to npm, PyPI and crates.io and asks the Go proxy for the new version so it is fetchable and
+# listed on pkg.go.dev right away.
 # This is the only workflow; quality gates otherwise stay local.
 #
 # Channels: a tag vX.Y.Z publishes under the npm dist-tag `latest`; a tag with a prerelease suffix,
@@ -16,6 +18,11 @@
 # PyPI: trusted publishing (OIDC) as well, through a publisher registered once on pypi.org for
 # this repository and workflow file (README, "One-time setup on PyPI"); no token at all, and the
 # action uploads PEP 740 attestations.
+# crates.io: trusted publishing (OIDC, rust-lang/crates-io-auth-action mints a token for the job
+# and revokes it afterwards), configured on the crate's settings page once the crate exists. The
+# first version needs a token: the repository secret CARGO_REGISTRY_TOKEN (scopes publish-new and
+# publish-update, limited to opngw-sdk); while it is set, it is used instead of OIDC, so delete it
+# after setting up the trusted publisher (README, "One-time setup on crates.io").
 name: release
 
 on:
@@ -36,13 +43,16 @@ concurrency:
 
 env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: never
 
 jobs:
   publish:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      id-token: write # npm and PyPI trusted publishing, provenance and attestations
+      id-token: write # npm, PyPI and crates.io trusted publishing, provenance and attestations
+    env:
+      HAS_CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,6 +96,11 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: false
+      - name: Rust toolchains (stable with rustfmt and clippy, and the MSRV)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' rust/Cargo.toml)" --profile minimal
       - name: Gate (scripts/check.sh)
         run: scripts/check.sh
       - name: Publish to npm
@@ -100,6 +115,15 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: python/dist/
+      - name: crates.io token (trusted publishing)
+        id: crates_io
+        if: env.HAS_CARGO_REGISTRY_TOKEN != 'true'
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish to crates.io
+        working-directory: rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates_io.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked
       - name: Announce the Go module to the Go proxy
         # Not fatal: the proxy fetches the version on the first `go get` anyway.
         continue-on-error: true

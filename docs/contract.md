@@ -5,7 +5,8 @@ Decision) in the opngw repository. This page records how the SDKs read it and wh
 differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts` for TypeScript;
 `transport.go` (HTTP and errors) with `sqlite.go`, `bucket.go`, `postgres.go`, `service.go`,
 `kv.go`, `queue.go` and `workflow_binding.go` for Go; `python/src/opngw/_http.py` (HTTP and
-errors) with one module per binding (`sqlite.py`, `bucket.py`, …) for Python. KV and queues
+errors) with one module per binding (`sqlite.py`, `bucket.py`, …) for Python;
+`rust/src/rpc.rs` (HTTP and errors) with one module per binding for Rust. KV and queues
 are ADR-0090's additions within v1, workflow bindings ADR-0091's; Durable Objects (ADR-0091)
 are not part of it.
 
@@ -201,6 +202,11 @@ The runner builds workerd's native namespace binding (`idFromName`, `newUniqueId
   `Env.Discover` keep the entry, and `Env.DurableObject(name)` fails with an `*Error` of code
   `unsupported_in_containers` matching `ErrUnsupported` (`ErrBindingNotFound`/`ErrWrongKind`
   as usual).
+- Rust: `Env::durable_object(name)` returns a `DurableObjectNamespace` shaped like the TypeScript
+  binding (`name`, `class_name`, `component`, `id_from_name`, `id_from_string`, `new_unique_id`,
+  `get`, `get_by_name`, `DurableObjectStub::fetch`), like TypeScript's placeholder: every use
+  that needs an object fails with `ErrorKind::Unsupported` (`unsupported_in_containers`) until
+  the proxy routes calls to objects; the module is kept apart so a client can take its place.
 
 ## Invocations (cron and workflows)
 
@@ -223,6 +229,12 @@ opngw-agent's isolate entry module.
 
 `{"error": {"code", "message"}}`; the code is also in the header `x-opngw-error`, which is all a
 `HEAD` answer carries.
+
+Rust returns `opngw::Error` whose `kind()` is the category (`ErrorKind::ObjectNotFound`, …,
+named as Go's sentinels; `ErrorKind::Sqlite` for SQLite calls), with `code()`, `status()`,
+`binding()`, `size()` and `allow()`; like Go, bucket `get` fails for a missing object and failed
+conditions and KV `get` with `KeyNotFound`. A conditional bucket upload sends `Expect:
+100-continue` and `Connection: close` (as Go) and sends the body only after `100 Continue`.
 
 Python raises one class per category (`opngw.BindingNotFoundError`, `ObjectNotFoundError`,
 `KeyNotFoundError`, …, named as in TypeScript; `SQLiteError` for SQLite calls), with `code`,
@@ -267,7 +279,8 @@ missing object) and where `fetch` decides: it decodes bodies stored with `conten
 ## Contract tests
 
 `integration/contract_test.go` (Go), `js/sdk/test/contract.test.ts` (TypeScript) and
-`python/tests/test_contract.py` (Python, sync and async API) check the
+`python/tests/test_contract.py` (Python, sync and async API) and `rust/tests/contract.rs` (Rust)
+check the
 points above against a real proxy: opngw-agent's test-only RPC server
 (`scripts/bindings-rpc-test-server.sh` there; the server exists only in the agent's test binary)
 in front of a real storage node and database node. Set `OPNGW_SDK_TEST_RPC_URL` (or run
