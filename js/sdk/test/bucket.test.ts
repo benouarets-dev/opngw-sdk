@@ -107,8 +107,61 @@ describe.each(variants)("bucket binding over %s", (_label, makeEnv) => {
     expect(viaHeaders && "body" in viaHeaders).toBe(false)
     expect(await files.get("missing", { onlyIf: { etagMatches: "x" } })).toBeNull()
     await expect(
-      files.get("cond.txt", { onlyIf: { uploadedAfter: new Date(0) } }),
+      files.get("cond.txt", { onlyIf: { uploadedAfter: new Date("nonsense") } }),
     ).rejects.toBeInstanceOf(InvalidRequestError)
+  })
+
+  test("onlyIf: upload dates like R2, to the second", async () => {
+    const put = await files.put("dated.txt", "v1")
+    const uploaded = (await files.head("dated.txt"))!.uploaded
+    const second = Math.floor(uploaded.getTime() / 1000) * 1000
+    const body = async (onlyIf: Parameters<BucketBinding["get"]>[1]) => {
+      const o = await files.get("dated.txt", onlyIf)
+      return o !== null && "body" in o
+    }
+    expect(await body({ onlyIf: { uploadedBefore: new Date(second + 999) } })).toBe(true)
+    expect(await body({ onlyIf: { uploadedBefore: new Date(second - 1000) } })).toBe(false)
+    expect(await body({ onlyIf: { uploadedAfter: new Date(second - 1000) } })).toBe(true)
+    expect(await body({ onlyIf: { uploadedAfter: new Date(second) } })).toBe(false)
+    // An entity tag condition takes precedence over the date of its side.
+    expect(
+      await body({ onlyIf: { etagMatches: put.etag, uploadedBefore: new Date(second - 1000) } }),
+    ).toBe(true)
+    const headers = new Headers({ "if-modified-since": new Date(second).toUTCString() })
+    expect(await body({ onlyIf: headers })).toBe(false)
+  })
+
+  test("put with onlyIf: null when a condition does not hold, nothing stored", async () => {
+    const first = await files.put("p.txt", "v1", { onlyIf: { etagDoesNotMatch: "*" } })
+    expect(first?.size).toBe(2)
+    const etag = first!.etag
+    const at = Math.floor((await files.head("p.txt"))!.uploaded.getTime() / 1000) * 1000
+    for (const onlyIf of [
+      { etagDoesNotMatch: "*" },
+      { etagMatches: "other" },
+      { etagDoesNotMatch: etag },
+      { uploadedBefore: new Date(at - 1000) },
+      { uploadedAfter: new Date(at) },
+    ]) {
+      expect(await files.put("p.txt", "v2", { onlyIf })).toBeNull()
+    }
+    expect(await (await files.get("p.txt"))?.text()).toBe("v1")
+    expect(await files.put("none.txt", "x", { onlyIf: { etagMatches: "*" } })).toBeNull()
+    expect(await files.put("none.txt", "x", { onlyIf: { uploadedBefore: new Date() } })).toBeNull()
+    expect(await files.head("none.txt")).toBeNull()
+    const second = await files.put("p.txt", "v2", {
+      onlyIf: new Headers({ "if-match": `"${etag}"` }),
+    })
+    expect(second).not.toBeNull()
+    expect(await (await files.get("p.txt"))?.text()).toBe("v2")
+    // A stream body too.
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode("v3"))
+        c.close()
+      },
+    })
+    expect(await files.put("p.txt", stream, { onlyIf: { etagMatches: etag } })).toBeNull()
   })
 
   test("HTTP and custom metadata", async () => {
@@ -226,6 +279,18 @@ test("conditions and dot segments on the wire", async () => {
   await other.get("w.txt", { onlyIf: { etagMatches: "abc", etagDoesNotMatch: "*" } })
   const sent = server.requests.findLast((r) => r.headers["if-match"] === `"abc"`)
   expect(sent?.headers).toMatchObject({ "if-match": '"abc"', "if-none-match": "*" })
+  const when = new Date(Date.UTC(2026, 11, 3, 10, 0, 0, 250))
+  await other.get("w.txt", { onlyIf: { uploadedBefore: when, uploadedAfter: when } })
+  // The condition fails (the object is newer), so a HEAD follows the GET.
+  expect(server.requests.findLast((r) => r.method === "GET")?.headers).toMatchObject({
+    "if-unmodified-since": "Thu, 03 Dec 2026 10:00:00 GMT",
+    "if-modified-since": "Thu, 03 Dec 2026 10:00:00 GMT",
+  })
+  await other.put("w.txt", "y", { onlyIf: { etagMatches: "e", uploadedAfter: when } })
+  expect(server.requests.at(-1)).toMatchObject({
+    method: "PUT",
+    headers: { "if-match": '"e"', "if-modified-since": "Thu, 03 Dec 2026 10:00:00 GMT" },
+  })
   await other.put("a/../b", "x")
   expect(server.requests.at(-1)?.path).toBe("/v1/buckets/other/objects/a%2F..%2Fb")
   await other.put("(1)!*", "x")

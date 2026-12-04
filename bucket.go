@@ -77,6 +77,14 @@ type GetOptions struct {
 	IfMatch string
 	// IfNoneMatch makes Get fail with ErrNotModified when the object's entity tag is this one.
 	IfNoneMatch string
+	// UploadedBefore makes Get fail with ErrPreconditionFailed unless the object was uploaded at
+	// or before this time, to the second (R2's uploadedBefore, sent as If-Unmodified-Since).
+	// IfMatch takes precedence (RFC 9110).
+	UploadedBefore time.Time
+	// UploadedAfter makes Get fail with ErrNotModified unless the object was uploaded after this
+	// time, to the second (R2's uploadedAfter, sent as If-Modified-Since). IfNoneMatch takes
+	// precedence (RFC 9110).
+	UploadedAfter time.Time
 }
 
 // PutOptions are the options of Put.
@@ -89,6 +97,16 @@ type PutOptions struct {
 	// *bytes.Buffer and *strings.Reader and streams any other reader chunked: the proxy then
 	// stores a long body in parts of 8 MiB (a multipart upload). At most 5 GiB.
 	Size int64
+	// Conditions on the object the upload replaces (R2's onlyIf); when one does not hold, Put
+	// stores nothing and fails with ErrPreconditionFailed, also when the object changes while
+	// the upload runs. IfMatch: the current entity tag is this one ("*": an object exists).
+	// IfNoneMatch: it is not ("*": no object exists). UploadedBefore / UploadedAfter: the current
+	// object was uploaded at or before / after this time, to the second (no object: fails).
+	// IfMatch takes precedence over UploadedBefore, IfNoneMatch over UploadedAfter (RFC 9110).
+	IfMatch        string
+	IfNoneMatch    string
+	UploadedBefore time.Time
+	UploadedAfter  time.Time
 }
 
 // ListOptions are the options of List.
@@ -127,7 +145,8 @@ func (b *Bucket) Name() string { return b.name }
 
 // Get returns the object with a streamed body; close Object.Body when done. A missing object is
 // ErrObjectNotFound; an unsatisfiable range ErrRangeNotSatisfiable ([Error.Size] has the
-// object's size); failed conditions ErrPreconditionFailed or ErrNotModified.
+// object's size); failed conditions ErrPreconditionFailed (IfMatch, UploadedBefore) or
+// ErrNotModified (IfNoneMatch, UploadedAfter).
 func (b *Bucket) Get(ctx context.Context, key string, opts *GetOptions) (*Object, error) {
 	// Asked for explicitly, so no client decompresses an object stored with content-encoding.
 	header := http.Header{"Accept-Encoding": {"identity"}}
@@ -139,12 +158,7 @@ func (b *Bucket) Get(ctx context.Context, key string, opts *GetOptions) (*Object
 			}
 			header.Set("Range", r)
 		}
-		if opts.IfMatch != "" {
-			header.Set("If-Match", quoteETag(opts.IfMatch))
-		}
-		if opts.IfNoneMatch != "" {
-			header.Set("If-None-Match", quoteETag(opts.IfNoneMatch))
-		}
+		setConditions(header, opts.IfMatch, opts.IfNoneMatch, opts.UploadedBefore, opts.UploadedAfter)
 	}
 	res, err := b.object(ctx, http.MethodGet, key, header, nil, 0)
 	if err != nil {
@@ -165,7 +179,8 @@ func (b *Bucket) Head(ctx context.Context, key string) (*Object, error) {
 	return objectFromHeaders(key, res.Header, res.ContentLength), nil
 }
 
-// Put stores an object, streaming body as it is read (nil stores an empty object).
+// Put stores an object, streaming body as it is read (nil stores an empty object). A condition
+// of opts that does not hold is ErrPreconditionFailed, and nothing is stored.
 func (b *Bucket) Put(ctx context.Context, key string, body io.Reader, opts *PutOptions) (*Object, error) {
 	if opts == nil {
 		opts = &PutOptions{}
@@ -193,6 +208,7 @@ func (b *Bucket) Put(ctx context.Context, key string, body io.Reader, opts *PutO
 		header.Set(metaPrefix+name, value)
 		custom[strings.ToLower(name)] = value
 	}
+	setConditions(header, opts.IfMatch, opts.IfNoneMatch, opts.UploadedBefore, opts.UploadedAfter)
 	if body == nil {
 		body = http.NoBody
 	}
@@ -413,6 +429,23 @@ func rangeHeader(r Range) (string, error) {
 		return "bytes=" + strconv.FormatInt(r.Offset, 10) + "-", nil
 	}
 	return fmt.Sprintf("bytes=%d-%d", r.Offset, r.Offset+r.Length-1), nil
+}
+
+// setConditions sets the condition headers of RPC v1 (opngw ADR-0083's addendum): entity tags
+// in quotes, dates as IMF-fixdate.
+func setConditions(h http.Header, ifMatch, ifNoneMatch string, before, after time.Time) {
+	if ifMatch != "" {
+		h.Set("If-Match", quoteETag(ifMatch))
+	}
+	if ifNoneMatch != "" {
+		h.Set("If-None-Match", quoteETag(ifNoneMatch))
+	}
+	if !before.IsZero() {
+		h.Set("If-Unmodified-Since", before.UTC().Format(http.TimeFormat))
+	}
+	if !after.IsZero() {
+		h.Set("If-Modified-Since", after.UTC().Format(http.TimeFormat))
+	}
 }
 
 func quoteETag(etag string) string {

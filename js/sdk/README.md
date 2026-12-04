@@ -93,10 +93,12 @@ as they're read, up to 5 GiB.
 
 - `get` and `head` return `null` for a missing object. A missing binding throws
   `BindingNotFoundError`, also from `head`.
-- Conditions work like R2's for entity tags: `get(key, { onlyIf: { etagMatches } })` or
-  `{ etagDoesNotMatch }` (or `Headers` with `if-match` / `if-none-match`). When the condition
-  doesn't hold, `get` returns the object's metadata without a body: check `"body" in obj`.
-  `uploadedBefore` / `uploadedAfter` aren't part of the RPC and throw `InvalidRequestError`.
+- Conditions work like R2's `onlyIf` on `get` and `put`: `etagMatches`, `etagDoesNotMatch`,
+  `uploadedBefore` and `uploadedAfter` (to the second), or `Headers` with `if-match`,
+  `if-none-match`, `if-unmodified-since` and `if-modified-since`. When a condition doesn't
+  hold, `get` returns the object's metadata without a body (check `"body" in obj`) and `put`
+  returns `null` and stores nothing, also when the object changes during the upload. A date
+  condition on `put` doesn't hold without an object.
 - A range outside the object throws `RangeNotSatisfiableError`, whose `size` is the object's size.
 - `httpMetadata` holds `contentType`, `contentLanguage`, `contentDisposition`, `contentEncoding`
   and `cacheControl` (or pass `Headers`); `obj.writeHttpMetadata(headers)` copies them onto a

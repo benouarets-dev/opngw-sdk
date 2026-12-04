@@ -7,6 +7,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net"
 import { MAX_CUSTOM_METADATA_BYTES, MAX_KEY_BYTES, type BucketBackend } from "../bucket.js"
 import {
+  InvalidRequestError,
   NotModifiedError,
   OpngwError,
   PreconditionFailedError,
@@ -17,10 +18,12 @@ import { memoryBucketBackend } from "../memory-bucket.js"
 import { WireBigInt } from "../values.js"
 import { parseConnectionString } from "../postgres.js"
 import {
+  CONDITION_HEADERS,
   ERROR_HEADER,
   HTTP_METADATA_HEADERS,
   META_PREFIX,
   type HttpMetadata,
+  type WireConditions,
   type WireStatement,
 } from "../transport.js"
 
@@ -92,6 +95,16 @@ function fail(
 
 function methodNotAllowed(res: ServerResponse, allow: string) {
   fail(res, 405, "method_not_allowed", `use ${allow}`, { allow })
+}
+
+/** The condition headers of a request. */
+function conditionsOf(req: IncomingMessage): WireConditions {
+  const out: WireConditions = {}
+  for (const [field, name] of CONDITION_HEADERS) {
+    const value = header(req, name)
+    if (value) out[field] = value
+  }
+  return out
 }
 
 function header(req: IncomingMessage, name: string): string | undefined {
@@ -225,12 +238,10 @@ export async function startMockBindingsServer(
             found = await store.get(key, {
               head: req.method === "HEAD",
               ...(header(req, "range") ? { range: header(req, "range")! } : {}),
-              ...(header(req, "if-match") ? { ifMatch: header(req, "if-match")! } : {}),
-              ...(header(req, "if-none-match")
-                ? { ifNoneMatch: header(req, "if-none-match")! }
-                : {}),
+              ...conditionsOf(req),
             })
           } catch (err) {
+            if (err instanceof InvalidRequestError) return fail(res, 400, err.code, err.message)
             if (err instanceof RangeNotSatisfiableError)
               return fail(res, 416, err.code, err.message, {
                 "content-range": `bytes */${err.size ?? 0}`,
@@ -287,7 +298,18 @@ export async function startMockBindingsServer(
             if (value) httpMetadata[field] = value
           }
           const body = await readBody(req)
-          const stored = await store.put(key, body as BodyInit, { httpMetadata, customMetadata })
+          let stored
+          try {
+            const conditions = conditionsOf(req)
+            stored = await store.put(key, body as BodyInit, {
+              httpMetadata,
+              customMetadata,
+              ...(Object.keys(conditions).length ? { conditions } : {}),
+            })
+          } catch (err) {
+            if (err instanceof OpngwError) return fail(res, err.status, err.code, err.message)
+            throw err
+          }
           send(res, 200, stored)
           return
         }

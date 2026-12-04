@@ -43,11 +43,21 @@ differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts`
 - `GET` streams the body with `content-type`, `content-length`, `etag` (quoted), `last-modified`,
   `cache-control`, `content-encoding`, `content-disposition`, `content-language`. `Range` → `206`
   with `content-range`; an unsatisfiable range → `416 range_not_satisfiable` with
-  `content-range: bytes */<size>`. `if-match` → `412 precondition_failed`, `if-none-match` →
-  `304` (with `etag` and `last-modified` only). `HEAD`: the same headers, no body.
-- Conditions: Go fails with `ErrPreconditionFailed` / `ErrNotModified`. TypeScript follows R2:
-  `get(key, { onlyIf })` returns the object's metadata without a body (from a `HEAD` after the
-  412 or 304), `null` when the object is gone; `uploadedBefore` / `uploadedAfter` are refused.
+  `content-range: bytes */<size>`. `HEAD`: the same headers, no body.
+- Conditions (ADR-0083's addendum) on `GET`, `HEAD` and `PUT`: `if-match`, `if-none-match`
+  (entity tags in quotes, lists or `*`), `if-unmodified-since`, `if-modified-since`
+  (IMF-fixdate, to the second; anything else is `400 invalid`), in RFC 9110's order (a date
+  yields to the entity tag condition of its side). Reads: `if-match` / `if-unmodified-since` →
+  `412 precondition_failed`, `if-none-match` / `if-modified-since` → `304` (with `etag` and
+  `last-modified` only). Uploads: any condition that does not hold → `412`, nothing stored; the
+  proxy evaluates them against the current object (a date condition needs one) and pins it, so
+  an object that changes during the upload fails too.
+- SDK shape: R2's `onlyIf` with `etagMatches`, `etagDoesNotMatch`, `uploadedBefore`
+  (`if-unmodified-since`) and `uploadedAfter` (`if-modified-since`). TypeScript follows R2: `get`
+  returns the object's metadata without a body (from a `HEAD` after the 412 or 304), `null` when
+  the object is gone; `put` returns `null`. Go: `GetOptions` / `PutOptions` with `IfMatch`,
+  `IfNoneMatch`, `UploadedBefore`, `UploadedAfter`; `Get` fails with `ErrPreconditionFailed` /
+  `ErrNotModified`, `Put` with `ErrPreconditionFailed`.
 - `PUT` (≤ 5 GiB) with `content-type` and the other headers above → `{"key", "size", "etag"}`;
   with `content-length` in one request, without it (chunked) the proxy stores a long body in
   parts of 8 MiB.

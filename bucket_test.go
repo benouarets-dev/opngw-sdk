@@ -219,6 +219,61 @@ func TestBucketConditionalGet(t *testing.T) {
 	}
 }
 
+func TestBucketDateConditionsAndConditionalPut(t *testing.T) {
+	f, b := bucketEnv(t)
+	ctx := context.Background()
+	put, err := b.Put(ctx, "d", strings.NewReader("v1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC) // the fake's upload time
+	got, err := b.Get(ctx, "d", &GetOptions{UploadedBefore: at.Add(500 * time.Millisecond), UploadedAfter: at.Add(-time.Second)})
+	if err != nil || readAll(t, got) != "v1" {
+		t.Fatalf("conditions that hold: %v", err)
+	}
+	h := f.last().Header
+	if h.Get("If-Unmodified-Since") != "Thu, 03 Dec 2026 10:00:00 GMT" || h.Get("If-Modified-Since") != "Thu, 03 Dec 2026 09:59:59 GMT" {
+		t.Fatalf("date headers: %v", h)
+	}
+	if _, err := b.Get(ctx, "d", &GetOptions{UploadedBefore: at.Add(-time.Second)}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("uploaded before: %v", err)
+	}
+	if _, err := b.Get(ctx, "d", &GetOptions{UploadedAfter: at}); !errors.Is(err, ErrNotModified) {
+		t.Fatalf("uploaded after: %v", err)
+	}
+	// Uploads.
+	fails := []PutOptions{
+		{IfNoneMatch: "*"},
+		{IfMatch: "other"},
+		{IfNoneMatch: put.ETag},
+		{UploadedBefore: at.Add(-time.Second)},
+		{UploadedAfter: at},
+	}
+	for _, opts := range fails {
+		_, err := b.Put(ctx, "d", strings.NewReader("v2"), &opts)
+		var e *Error
+		if !errors.Is(err, ErrPreconditionFailed) || !errors.As(err, &e) || e.Status != 412 {
+			t.Fatalf("%+v: %v", opts, err)
+		}
+	}
+	if _, err := b.Put(ctx, "new", strings.NewReader("x"), &PutOptions{IfMatch: "*"}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("if-match * without an object: %v", err)
+	}
+	if _, err := b.Put(ctx, "new", strings.NewReader("x"), &PutOptions{IfNoneMatch: "*"}); err != nil {
+		t.Fatalf("if-none-match * without an object: %v", err)
+	}
+	if _, err := b.Put(ctx, "d", strings.NewReader("v2"), &PutOptions{IfMatch: put.ETag, UploadedAfter: at.Add(-time.Hour)}); err != nil {
+		t.Fatalf("conditions that hold: %v", err)
+	}
+	if h := f.last().Header; h.Get("If-Match") != put.HTTPETag || h.Get("If-Modified-Since") != "Thu, 03 Dec 2026 09:00:00 GMT" {
+		t.Fatalf("put headers: %v", h)
+	}
+	got, _ = b.Get(ctx, "d", nil)
+	if readAll(t, got) != "v2" {
+		t.Fatal("not replaced")
+	}
+}
+
 func TestBucketNotFoundObjectVersusBinding(t *testing.T) {
 	_, b := bucketEnv(t)
 	ctx := context.Background()

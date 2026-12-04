@@ -185,6 +185,60 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
     expect(await files.get(key("none"), { onlyIf: { etagMatches: "x" } })).toBeNull()
   })
 
+  test("buckets: upload dates and conditional uploads", async () => {
+    const put = await files.put(key("u.txt"), "v1", { onlyIf: { etagDoesNotMatch: "*" } })
+    expect(put).not.toBeNull()
+    const uploaded = (await files.head(key("u.txt")))!.uploaded
+    const at = uploaded.getTime()
+    const hasBody = async (onlyIf: Parameters<BucketBinding["get"]>[1]) => {
+      const o = await files.get(key("u.txt"), onlyIf)
+      if (o && "body" in o) {
+        await o.text()
+        return true
+      }
+      return false
+    }
+    expect(await hasBody({ onlyIf: { uploadedBefore: new Date(at) } })).toBe(true)
+    expect(await hasBody({ onlyIf: { uploadedBefore: new Date(at - 1000) } })).toBe(false)
+    expect(await hasBody({ onlyIf: { uploadedAfter: new Date(at - 1000) } })).toBe(true)
+    expect(await hasBody({ onlyIf: { uploadedAfter: new Date(at) } })).toBe(false)
+    const bad = await fetch(`${url}/v1/buckets/files/objects/${run}/u.txt`, {
+      headers: { "if-modified-since": "yesterday" },
+    })
+    expect(bad.status).toBe(400)
+
+    for (const onlyIf of [
+      { etagDoesNotMatch: "*" },
+      { etagMatches: "other" },
+      { etagDoesNotMatch: put!.etag },
+      { uploadedBefore: new Date(at - 1000) },
+      { uploadedAfter: new Date(at) },
+    ]) {
+      expect(await files.put(key("u.txt"), "v2", { onlyIf })).toBeNull()
+    }
+    expect(await (await files.get(key("u.txt")))?.text()).toBe("v1")
+    expect(await files.put(key("u-none"), "x", { onlyIf: { etagMatches: "*" } })).toBeNull()
+    expect(await files.head(key("u-none"))).toBeNull()
+    const replaced = await files.put(key("u.txt"), "v2", { onlyIf: { etagMatches: put!.etag } })
+    expect(replaced?.size).toBe(2)
+    // A body in parts: the condition holds or nothing is stored.
+    const parts = (n: number) => {
+      let sent = 0
+      return new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (sent++ < n) c.enqueue(new Uint8Array(1 << 20).fill(1))
+          else c.close()
+        },
+      })
+    }
+    expect(
+      await files.put(key("u.txt"), parts(9), { onlyIf: { etagMatches: put!.etag } }),
+    ).toBeNull()
+    const big = await files.put(key("u.txt"), parts(9), { onlyIf: { etagMatches: replaced!.etag } })
+    expect(big?.etag).toMatch(/-2$/)
+    expect((await files.head(key("u.txt")))?.size).toBe(9 << 20)
+  })
+
   test("buckets: metadata limits", async () => {
     const ok = { a: "x".repeat(1024), b: "y".repeat(1022) }
     await files.put(key("m1"), "x", { customMetadata: ok })

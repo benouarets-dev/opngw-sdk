@@ -209,6 +209,10 @@ func (b *fakeBucket) serve(w http.ResponseWriter, r *http.Request, rest string) 
 			fail(w, r, 400, "invalid", "the body broke off")
 			return
 		}
+		if status := conditions(r, b.objects[key], true); status != 0 {
+			fail(w, r, 412, "precondition_failed", "a condition of the upload does not hold")
+			return
+		}
 		b.lastPut.chunked = len(r.TransferEncoding) > 0 && r.TransferEncoding[0] == "chunked"
 		b.lastPut.length = r.ContentLength
 		header := http.Header{}
@@ -234,6 +238,45 @@ func (b *fakeBucket) serve(w http.ResponseWriter, r *http.Request, rest string) 
 	}
 }
 
+// conditions evaluates a request's conditions against o (nil: no object) like the proxy: 0 when
+// they hold, else 412 (or 304 for if-none-match / if-modified-since on a read). Dates to the
+// second; a date condition needs an object; each date yields to its entity tag condition.
+func conditions(r *http.Request, o *fakeObject, write bool) int {
+	listed := func(list string) bool {
+		for _, c := range strings.Split(list, ",") {
+			c = strings.Trim(strings.TrimPrefix(strings.TrimSpace(c), "W/"), `"`)
+			if c == "*" || (o != nil && c == o.etag) {
+				return o != nil
+			}
+		}
+		return false
+	}
+	date := func(name string) (time.Time, bool) {
+		t, err := http.ParseTime(r.Header.Get(name))
+		return t, err == nil
+	}
+	modified := func() time.Time { return o.modified.Truncate(time.Second) }
+	if m := r.Header.Get("If-Match"); m != "" {
+		if !listed(m) {
+			return 412
+		}
+	} else if t, ok := date("If-Unmodified-Since"); ok && (o == nil || modified().After(t)) {
+		return 412
+	}
+	notModified := 304
+	if write {
+		notModified = 412
+	}
+	if m := r.Header.Get("If-None-Match"); m != "" {
+		if listed(m) {
+			return notModified
+		}
+	} else if t, ok := date("If-Modified-Since"); ok && (o == nil || !modified().After(t)) {
+		return notModified
+	}
+	return 0
+}
+
 func (b *fakeBucket) get(w http.ResponseWriter, r *http.Request, key string) {
 	o, ok := b.objects[key]
 	if !ok {
@@ -241,8 +284,9 @@ func (b *fakeBucket) get(w http.ResponseWriter, r *http.Request, key string) {
 		return
 	}
 	quoted := `"` + o.etag + `"`
-	if m := r.Header.Get("If-Match"); m != "" && m != "*" && m != quoted {
-		fail(w, r, 412, "precondition_failed", "the entity tag does not match")
+	status := conditions(r, o, false)
+	if status == 412 {
+		fail(w, r, 412, "precondition_failed", "a condition does not hold")
 		return
 	}
 	h := w.Header()
@@ -251,7 +295,7 @@ func (b *fakeBucket) get(w http.ResponseWriter, r *http.Request, key string) {
 	}
 	h.Set("ETag", quoted)
 	h.Set("Last-Modified", o.modified.Format(http.TimeFormat))
-	if m := r.Header.Get("If-None-Match"); m != "" && (m == "*" || m == quoted) {
+	if status == 304 {
 		w.WriteHeader(304)
 		return
 	}

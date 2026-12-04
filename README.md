@@ -72,8 +72,10 @@ dsn, err := db.ConnectionString(ctx)             // or the string, e.g. for pgxp
   Integers outside ±(2^53 − 1) come back as decimal strings (ADR-0083); `Row.Scan` into an integer
   reads them exactly.
 - **Buckets:** `Put` streams any `io.Reader` (with a known length in one request, otherwise
-  chunked: the proxy stores long bodies in 8 MiB parts); `Get` supports ranges, `IfMatch` and
-  `IfNoneMatch`; `All` iterates over every page of a listing.
+  chunked: the proxy stores long bodies in 8 MiB parts); `Get` and `Put` take R2's conditions
+  (`IfMatch`, `IfNoneMatch`, `UploadedBefore`, `UploadedAfter`; a failed one is
+  `ErrPreconditionFailed` or, for reads, `ErrNotModified`); `Get` supports ranges; `All` iterates
+  over every page of a listing.
 - **PostgreSQL:** for an application's own instance the connection string is built from
   `OPNGW_BINDINGS` and `OPNGW_BINDING_<NAME>_PASSWORD` without a call; standalone databases and
   the owner role ask the proxy. The proxy pools by transaction: with pgx, add

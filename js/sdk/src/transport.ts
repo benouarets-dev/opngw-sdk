@@ -74,14 +74,30 @@ export interface WireObject {
   range: { offset: number; length: number } | undefined
 }
 
+/**
+ * Conditions of a read or an upload (opngw ADR-0083's addendum): `if-match` / `if-none-match`
+ * (entity tags in quotes, or `*`) and `if-unmodified-since` / `if-modified-since` (IMF-fixdate).
+ */
+export interface WireConditions {
+  ifMatch?: string
+  ifNoneMatch?: string
+  ifUnmodifiedSince?: string
+  ifModifiedSince?: string
+}
+
+/** Header names of {@link WireConditions}. */
+export const CONDITION_HEADERS: [keyof WireConditions, string][] = [
+  ["ifMatch", "if-match"],
+  ["ifNoneMatch", "if-none-match"],
+  ["ifUnmodifiedSince", "if-unmodified-since"],
+  ["ifModifiedSince", "if-modified-since"],
+]
+
 /** What a `GET`/`HEAD` of an object sends besides the key. */
-export interface WireGetOptions {
+export interface WireGetOptions extends WireConditions {
   head?: boolean
   /** A `Range` header value (`bytes=…`). */
   range?: string
-  /** `if-match` / `if-none-match` header values (entity tags in quotes, or `*`). */
-  ifMatch?: string
-  ifNoneMatch?: string
 }
 
 export interface WireListing {
@@ -296,8 +312,10 @@ export class BindingsRpc {
     const ctx = `bucket ${name}`
     const headers: Record<string, string> = {}
     if (options.range) headers.range = options.range
-    if (options.ifMatch) headers["if-match"] = options.ifMatch
-    if (options.ifNoneMatch) headers["if-none-match"] = options.ifNoneMatch
+    for (const [field, header] of CONDITION_HEADERS) {
+      const value = options[field]
+      if (value) headers[header] = value
+    }
     const res = await this.call(
       this.objectUrl(name, key),
       { method: options.head ? "HEAD" : "GET", headers },
@@ -311,15 +329,23 @@ export class BindingsRpc {
     return { object: objectFromHeaders(key, res.headers), body: options.head ? null : res.body }
   }
 
-  /** `PUT` of an object with a streamed or buffered body. */
+  /** `PUT` of an object; a condition that does not hold throws `PreconditionFailedError`. */
   async bucketPut(
     name: string,
     key: string,
     body: BodyInit | null,
-    options: { httpMetadata?: HttpMetadata; customMetadata?: Record<string, string> },
+    options: {
+      httpMetadata?: HttpMetadata
+      customMetadata?: Record<string, string>
+      conditions?: WireConditions
+    },
   ): Promise<{ key: string; size: number; etag: string }> {
     const ctx = `bucket ${name}`
     const headers: Record<string, string> = {}
+    for (const [field, header] of CONDITION_HEADERS) {
+      const value = options.conditions?.[field]
+      if (value) headers[header] = value
+    }
     for (const [field, header] of HTTP_METADATA_HEADERS) {
       const value = options.httpMetadata?.[field]
       if (value) headers[header] = value

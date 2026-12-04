@@ -220,6 +220,51 @@ func TestContractBucket(t *testing.T) {
 	}
 	ok.Body.Close()
 
+	// Upload dates (to the second) and conditional uploads.
+	at := head.Uploaded
+	for _, c := range []struct {
+		opts opngw.GetOptions
+		want error
+	}{
+		{opngw.GetOptions{UploadedBefore: at}, nil},
+		{opngw.GetOptions{UploadedBefore: at.Add(-time.Second)}, opngw.ErrPreconditionFailed},
+		{opngw.GetOptions{UploadedAfter: at.Add(-time.Second)}, nil},
+		{opngw.GetOptions{UploadedAfter: at}, opngw.ErrNotModified},
+	} {
+		got, err := files.Get(ctx, key("a.txt"), &c.opts)
+		if c.want == nil && err == nil {
+			got.Body.Close()
+			continue
+		}
+		if !errors.Is(err, c.want) {
+			t.Fatalf("%+v: %v, want %v", c.opts, err, c.want)
+		}
+	}
+	for _, opts := range []opngw.PutOptions{
+		{IfNoneMatch: "*"},
+		{IfMatch: "other"},
+		{IfNoneMatch: put.ETag},
+		{UploadedBefore: at.Add(-time.Second)},
+		{UploadedAfter: at},
+	} {
+		if _, err := files.Put(ctx, key("a.txt"), strings.NewReader("v2"), &opts); !errors.Is(err, opngw.ErrPreconditionFailed) {
+			t.Fatalf("put %+v: %v", opts, err)
+		}
+	}
+	if _, err := files.Put(ctx, key("none"), strings.NewReader("x"), &opngw.PutOptions{IfMatch: "*"}); !errors.Is(err, opngw.ErrPreconditionFailed) {
+		t.Fatalf("if-match * without an object: %v", err)
+	}
+	cond, err := files.Put(ctx, key("cond"), strings.NewReader("v1"), &opngw.PutOptions{IfNoneMatch: "*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := files.Put(ctx, key("cond"), io.LimitReader(repeat(1), 9<<20), &opngw.PutOptions{IfMatch: "stale"}); !errors.Is(err, opngw.ErrPreconditionFailed) {
+		t.Fatalf("streamed put with a stale etag: %v", err)
+	}
+	if big, err := files.Put(ctx, key("cond"), io.LimitReader(repeat(1), 9<<20), &opngw.PutOptions{IfMatch: cond.ETag}); err != nil || !strings.HasSuffix(big.ETag, "-2") {
+		t.Fatalf("streamed conditional put: %+v %v", big, err)
+	}
+
 	// Metadata limits: the proxy refuses what TypeScript refuses before sending.
 	big := map[string]string{"a": strings.Repeat("x", 1024), "b": strings.Repeat("y", 1022)}
 	if _, err := files.Put(ctx, key("m1"), strings.NewReader("x"), &opngw.PutOptions{CustomMetadata: big}); err != nil {

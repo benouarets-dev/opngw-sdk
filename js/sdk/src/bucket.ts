@@ -5,9 +5,11 @@ import {
   TooLargeError,
 } from "./errors.js"
 import {
+  CONDITION_HEADERS,
   HTTP_METADATA_HEADERS,
   type BindingsRpc,
   type HttpMetadata,
+  type WireConditions,
   type WireGetOptions,
   type WireListing,
   type WireObject,
@@ -45,24 +47,28 @@ export interface BucketObjectBody extends BucketObject {
 export type BucketRange = { offset: number; length?: number } | { suffix: number }
 
 /**
- * Conditions of a `get`, like R2's `R2Conditional`. RPC v1 carries entity tags only
- * (`if-match` / `if-none-match`); `uploadedBefore` / `uploadedAfter` throw `InvalidRequestError`.
+ * Conditions of a `get` or `put`, like R2's `R2Conditional`. Dates count to the second
+ * (`if-unmodified-since` / `if-modified-since`): `uploadedBefore` holds for an object uploaded at
+ * or before it, `uploadedAfter` for one uploaded after it. An entity tag condition takes
+ * precedence over the date condition of its side (RFC 9110).
  */
 export interface BucketConditional {
-  /** Read the body only if the object's etag is this one (or `*`). */
+  /** The object's etag is this one (`*`: any object). */
   etagMatches?: string
-  /** Read the body only if the object's etag is not this one (`*`: no object at all). */
+  /** The object's etag is not this one (`*`: no object at all). */
   etagDoesNotMatch?: string
   uploadedBefore?: Date
   uploadedAfter?: Date
+  /** Accepted for R2 compatibility; RPC v1 always compares to the second. */
+  secondsGranularity?: boolean
 }
 
 export interface BucketGetOptions {
   range?: BucketRange
   /**
-   * Conditions, or request headers with `if-match` / `if-none-match`. When a condition does not
-   * hold, `get` returns the object's metadata without a body (as R2 does); test with
-   * `"body" in object`.
+   * Conditions, or request headers with `if-match`, `if-none-match`, `if-unmodified-since` and
+   * `if-modified-since`. When a condition does not hold, `get` returns the object's metadata
+   * without a body (as R2 does); test with `"body" in object`.
    */
   onlyIf?: BucketConditional | Headers
 }
@@ -79,6 +85,12 @@ export interface BucketPutOptions {
    * at most 2 KiB (`TooLargeError` otherwise).
    */
   customMetadata?: Record<string, string>
+  /**
+   * Conditions on the object the upload replaces (R2's `onlyIf`). When one does not hold, `put`
+   * stores nothing and returns `null`, also when the object changes while the upload runs. A
+   * date condition does not hold without an object.
+   */
+  onlyIf?: BucketConditional | Headers
 }
 
 export interface BucketListOptions {
@@ -106,10 +118,15 @@ export interface BucketBackend {
     key: string,
     options: WireGetOptions,
   ): Promise<{ object: WireObject; body: ReadableStream<Uint8Array> | null } | null>
+  /** A condition that does not hold throws `PreconditionFailedError` and stores nothing. */
   put(
     key: string,
     body: BodyInit | null,
-    options: { httpMetadata?: HttpMetadata; customMetadata?: Record<string, string> },
+    options: {
+      httpMetadata?: HttpMetadata
+      customMetadata?: Record<string, string>
+      conditions?: WireConditions
+    },
   ): Promise<{ key: string; size: number; etag: string }>
   delete(key: string): Promise<void>
   list(options: BucketListOptions): Promise<WireListing>
@@ -147,30 +164,29 @@ function quoteEtag(etag: string): string {
   return t === "*" || t.startsWith('"') || t.startsWith('W/"') ? t : `"${t}"`
 }
 
-function conditions(onlyIf: BucketConditional | Headers | undefined): WireGetOptions {
-  const out: WireGetOptions = {}
+function httpDate(date: Date, what: string): string {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    throw new InvalidRequestError("invalid", `onlyIf: ${what} is not a valid Date`)
+  }
+  return date.toUTCString()
+}
+
+function conditions(onlyIf: BucketConditional | Headers | undefined): WireConditions {
+  const out: WireConditions = {}
   if (!onlyIf) return out
   if (onlyIf instanceof Headers) {
-    if (onlyIf.has("if-modified-since") || onlyIf.has("if-unmodified-since")) {
-      throw new InvalidRequestError(
-        "invalid",
-        "onlyIf: bindings RPC v1 has entity tag conditions only (if-match, if-none-match)",
-      )
+    for (const [field, header] of CONDITION_HEADERS) {
+      const value = onlyIf.get(header)
+      if (value) out[field] = value
     }
-    const match = onlyIf.get("if-match")
-    const noneMatch = onlyIf.get("if-none-match")
-    if (match) out.ifMatch = match
-    if (noneMatch) out.ifNoneMatch = noneMatch
     return out
-  }
-  if (onlyIf.uploadedBefore !== undefined || onlyIf.uploadedAfter !== undefined) {
-    throw new InvalidRequestError(
-      "invalid",
-      "onlyIf: uploadedBefore/uploadedAfter are not part of bindings RPC v1; use etagMatches or etagDoesNotMatch",
-    )
   }
   if (onlyIf.etagMatches) out.ifMatch = quoteEtag(onlyIf.etagMatches)
   if (onlyIf.etagDoesNotMatch) out.ifNoneMatch = quoteEtag(onlyIf.etagDoesNotMatch)
+  if (onlyIf.uploadedBefore !== undefined)
+    out.ifUnmodifiedSince = httpDate(onlyIf.uploadedBefore, "uploadedBefore")
+  if (onlyIf.uploadedAfter !== undefined)
+    out.ifModifiedSince = httpDate(onlyIf.uploadedAfter, "uploadedAfter")
   return out
 }
 
@@ -318,7 +334,7 @@ export class BucketBinding {
     options: BucketGetOptions = {},
   ): Promise<BucketObjectBody | BucketObject | null> {
     validateKey(key)
-    const request = conditions(options.onlyIf)
+    const request: WireGetOptions = conditions(options.onlyIf)
     if (options.range) request.range = rangeHeader(options.range)
     let found
     try {
@@ -340,15 +356,30 @@ export class BucketBinding {
     return found ? makeObject(found.object) : null
   }
 
-  /** Stores an object; streams are sent as they are read (≤ 5 GiB). */
+  /**
+   * Stores an object; streams are sent as they are read (≤ 5 GiB). With `onlyIf`, a condition
+   * that does not hold stores nothing and returns `null` (as R2 does).
+   */
+  put(
+    key: string,
+    value: BucketPutValue,
+    options: BucketPutOptions & { onlyIf: BucketConditional | Headers },
+  ): Promise<BucketObject | null>
+  put(
+    key: string,
+    value: BucketPutValue,
+    options?: Omit<BucketPutOptions, "onlyIf"> & { onlyIf?: undefined },
+  ): Promise<BucketObject>
+  put(key: string, value: BucketPutValue, options?: BucketPutOptions): Promise<BucketObject | null>
   async put(
     key: string,
     value: BucketPutValue,
     options: BucketPutOptions = {},
-  ): Promise<BucketObject> {
+  ): Promise<BucketObject | null> {
     validateKey(key)
     const customMetadata = normalizeCustomMetadata(options.customMetadata)
     const httpMetadata = httpMetadataOf(options.httpMetadata)
+    const wire = conditions(options.onlyIf)
     let body: BodyInit | null
     if (value === null || typeof value === "string" || value instanceof ReadableStream) {
       body = value
@@ -360,7 +391,17 @@ export class BucketBinding {
     } else {
       body = new Uint8Array(value.buffer, value.byteOffset, value.byteLength) as BodyInit
     }
-    const stored = await this.backend.put(key, body, { httpMetadata, customMetadata })
+    let stored
+    try {
+      stored = await this.backend.put(key, body, {
+        httpMetadata,
+        customMetadata,
+        ...(Object.keys(wire).length ? { conditions: wire } : {}),
+      })
+    } catch (err) {
+      if (err instanceof PreconditionFailedError && options.onlyIf) return null
+      throw err
+    }
     return makeObject({ ...stored, uploaded: new Date(), httpMetadata, customMetadata })
   }
 
