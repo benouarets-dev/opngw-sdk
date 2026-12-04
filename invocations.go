@@ -1,0 +1,175 @@
+package opngw
+
+// The calls opngw makes to a component (opngw ADR-0087): cron fires (POST /.opngw/v1/scheduled)
+// and workflow calls (POST /.opngw/v1/workflow). The runner sends them to the component's own
+// port, never through a route, with authorization: Bearer $OPNGW_INVOCATION_TOKEN.
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+)
+
+// Paths and limits of invocations.
+const (
+	ScheduledPath = "/.opngw/v1/scheduled"
+	WorkflowPath  = "/.opngw/v1/workflow"
+	// TokenVariable holds the token the runner sends.
+	TokenVariable = "OPNGW_INVOCATION_TOKEN"
+	// MaxInvocationBody is the largest body of an invocation, in each direction.
+	MaxInvocationBody = 1 << 20
+)
+
+// ScheduledController describes a cron fire, like ScheduledController on Workers.
+type ScheduledController struct {
+	// Cron is the trigger's expression, e.g. "*/15 * * * *".
+	Cron string
+	// ScheduledTime is the minute the fire was due.
+	ScheduledTime time.Time
+}
+
+// Invocations answers opngw's invocations and passes every other request to Next:
+//
+//	mux := http.NewServeMux() // the application
+//	http.ListenAndServe(":8080", &opngw.Invocations{
+//		Scheduled: func(ctx context.Context, c opngw.ScheduledController) error { return cleanUp(ctx) },
+//		Workflow:  opngw.WorkflowFunc(checkout),
+//		Next:      mux,
+//	})
+//
+// The bearer token is compared in constant time with Token (default OPNGW_INVOCATION_TOKEN, read
+// per request); a missing or wrong token, or none configured, is 401. A fire answers
+// 200 {"ok": true} when Scheduled returns nil and 500 with the error otherwise (a failed fire is
+// not retried; the next fire is the next attempt); a missing handler is 501.
+type Invocations struct {
+	// Scheduled is called for cron fires.
+	Scheduled func(ctx context.Context, c ScheduledController) error
+	// Workflow runs the component's workflow (a kind: workflow component has one).
+	Workflow Workflow
+	// Workflows run workflows by name, when one handler serves several; Workflow wins.
+	Workflows map[string]Workflow
+	// Token is the expected token; default the variable OPNGW_INVOCATION_TOKEN.
+	Token string
+	// Next answers every request that is not an invocation; nil answers 404.
+	Next http.Handler
+}
+
+// IsInvocation reports whether r is one of opngw's invocations (by method and path only).
+func IsInvocation(r *http.Request) bool {
+	return r.Method == http.MethodPost && (r.URL.Path == ScheduledPath || r.URL.Path == WorkflowPath)
+}
+
+func problem(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("content-type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
+}
+
+// errorText cuts an error's text to 4 KiB, as the runner keeps it.
+func errorText(err error) string {
+	text := err.Error()
+	if len(text) > 4096 {
+		text = text[:4096]
+	}
+	return text
+}
+
+// ServeHTTP implements [http.Handler].
+func (h *Invocations) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !IsInvocation(r) {
+		if h.Next != nil {
+			h.Next.ServeHTTP(w, r)
+		} else {
+			http.NotFound(w, r)
+		}
+		return
+	}
+	token := h.Token
+	if token == "" {
+		token = os.Getenv(TokenVariable)
+	}
+	given := r.Header.Get("authorization")
+	if token == "" || subtle.ConstantTimeCompare([]byte(given), []byte("Bearer "+token)) != 1 {
+		problem(w, http.StatusUnauthorized, "unauthorized", "the invocation token is missing or wrong")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxInvocationBody+1))
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad_request", "the body could not be read")
+		return
+	}
+	if len(body) > MaxInvocationBody {
+		problem(w, http.StatusRequestEntityTooLarge, "too_large", "the body is larger than 1 MiB")
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+		problem(w, http.StatusBadRequest, "bad_request", "the body is not a JSON object")
+		return
+	}
+	if r.URL.Path == ScheduledPath {
+		h.scheduled(w, r, fields)
+		return
+	}
+	h.workflow(w, r, body, fields)
+}
+
+func (h *Invocations) scheduled(w http.ResponseWriter, r *http.Request, fields map[string]json.RawMessage) {
+	if h.Scheduled == nil {
+		problem(w, http.StatusNotImplemented, "no_handler", "this component has no scheduled handler")
+		return
+	}
+	var c ScheduledController
+	_ = json.Unmarshal(fields["cron"], &c.Cron)
+	var ms int64
+	if json.Unmarshal(fields["scheduled_time"], &ms) == nil && ms > 0 {
+		c.ScheduledTime = time.UnixMilli(ms).UTC()
+	} else {
+		c.ScheduledTime = time.Now().UTC()
+	}
+	if err := safely(func() error { return h.Scheduled(r.Context(), c) }); err != nil {
+		problem(w, http.StatusInternalServerError, "failed", errorText(err))
+		return
+	}
+	w.Header().Set("content-type", "application/json")
+	_, _ = io.WriteString(w, `{"ok":true}`)
+}
+
+func (h *Invocations) workflow(w http.ResponseWriter, r *http.Request, body []byte, fields map[string]json.RawMessage) {
+	wf := h.Workflow
+	if wf == nil {
+		var name string
+		_ = json.Unmarshal(fields["workflow"], &name)
+		wf = h.Workflows[name]
+		if wf == nil && len(h.Workflows) > 0 {
+			problem(w, http.StatusInternalServerError, "failed", fmt.Sprintf("no workflow named %s in this component", name))
+			return
+		}
+	}
+	if wf == nil {
+		problem(w, http.StatusNotImplemented, "no_handler", "this component has no workflow handler")
+		return
+	}
+	answer, err := RunWorkflow(r.Context(), wf, body)
+	if err != nil {
+		problem(w, http.StatusInternalServerError, "failed", errorText(err))
+		return
+	}
+	w.Header().Set("content-type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+// safely runs fn and turns a panic into an error.
+func safely(fn func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v", p)
+		}
+	}()
+	return fn()
+}

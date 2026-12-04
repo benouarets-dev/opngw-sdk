@@ -3,10 +3,13 @@ package opngw_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	opngw "github.com/benouarets-dev/opngw-sdk"
 )
@@ -135,4 +138,42 @@ func ExamplePostgres_Open() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+}
+
+func ExampleInvocations() {
+	type order struct {
+		Order int `json:"order"`
+	}
+	checkout := opngw.WorkflowFunc(func(ctx context.Context, event opngw.WorkflowEvent, step *opngw.Step) (any, error) {
+		var params order
+		if err := event.Decode(&params); err != nil {
+			return nil, opngw.NonRetryable(err)
+		}
+		id, err := opngw.Do(step, "reserve", func(ctx context.Context) (int, error) {
+			return params.Order * 10, nil // a call to the stock service
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := step.Sleep("cool-off", 10*time.Minute); err != nil {
+			return nil, err
+		}
+		approval, err := opngw.WaitForEvent[struct{ By string }](step, "approval", "approved", 24*time.Hour)
+		if err != nil {
+			return nil, err // errors.Is(err, opngw.ErrWaitTimeout) after a day
+		}
+		return opngw.Do(step, "pay", func(ctx context.Context) (string, error) {
+			return fmt.Sprintf("order %d paid, approved by %s", id, approval.By), nil
+		}, opngw.WithRetries(5, 30*time.Second, opngw.BackoffExponential))
+	})
+	app := http.NewServeMux()
+	server := &opngw.Invocations{
+		Scheduled: func(ctx context.Context, c opngw.ScheduledController) error {
+			log.Printf("cron %s due at %s", c.Cron, c.ScheduledTime)
+			return nil
+		},
+		Workflow: checkout,
+		Next:     app, // every other request
+	}
+	_ = http.ListenAndServe(":8080", server)
 }

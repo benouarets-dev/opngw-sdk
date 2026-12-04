@@ -64,6 +64,22 @@ dsn, err := db.ConnectionString(ctx)             // or the string, e.g. for pgxp
 payments, err := env.Service("payments") // like a Workers service binding
 req, _ := http.NewRequestWithContext(ctx, "POST", "http://payments/charges", body)
 res, err := payments.Do(req)               // or payments.Client(), or as an http.RoundTripper
+
+// Cron fires and durable workflows (POST /.opngw/v1/…, token-checked), the rest to the app:
+http.ListenAndServe(":8080", &opngw.Invocations{
+	Scheduled: func(ctx context.Context, c opngw.ScheduledController) error { return cleanUp(ctx) },
+	Workflow: opngw.WorkflowFunc(func(ctx context.Context, ev opngw.WorkflowEvent, step *opngw.Step) (any, error) {
+		id, err := opngw.Do(step, "reserve", reserve) // runs once, replayed afterwards
+		if err != nil {
+			return nil, err
+		}
+		if err := step.Sleep("cool-off", 10*time.Minute); err != nil {
+			return nil, err
+		}
+		return opngw.WaitForEvent[Approval](step, "approval", "approved", 24*time.Hour)
+	}),
+	Next: app,
+})
 ```
 
 - **Go-only, stdlib-only.** The module has no dependencies; no PostgreSQL driver is bundled.
@@ -88,6 +104,12 @@ res, err := payments.Do(req)               // or payments.Client(), or as an htt
   another application's component of the tenant and returns its answer unchanged (redirects not
   followed); only failures of the binding are errors (`ErrBindingNotFound`, `ErrWrongKind`,
   `ErrUnavailable` when no instance of the target became ready within 30 s).
+- **Cron and workflows** (opngw ADR-0087): `Invocations` checks `OPNGW_INVOCATION_TOKEN` in
+  constant time and answers like the TypeScript SDK. Workflows follow Cloudflare Workflows:
+  `Do` runs a step once (retries by the engine; `WithRetries`, `WithTimeout`, `NonRetryable`),
+  a step out of retries returns `*StepError` at its place, an error from `Run` fails the
+  instance. A suspended step ends its goroutine with `runtime.Goexit` (deferred calls run), so
+  steps in goroutines need `defer wg.Done()`. Keep side effects inside steps.
 - **Locally:** `opngw.New(opngw.Options{Bindings: …})`, or `OPNGW_BINDINGS` entries with
   `"connectionString"` (PostgreSQL), `"queryUrl"` and `"token"` (SQLite through a database
   node's query API) or `"target"` (a service binding to a local server).

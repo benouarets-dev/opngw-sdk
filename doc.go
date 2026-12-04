@@ -10,7 +10,13 @@
 //   - [Env.Bucket]: an object bucket, like Cloudflare R2 (Get with ranges and conditions, Head,
 //     Put from an io.Reader, Delete, List);
 //   - [Env.Postgres]: a PostgreSQL database, like Hyperdrive: the connection values for a native
-//     driver, through the host's pooling proxy.
+//     driver, through the host's pooling proxy;
+//   - [Env.Service]: another application's component, like a Workers service binding
+//     ([Service.Do], an http.RoundTripper).
+//
+// [Invocations] answers the calls opngw makes to a component (opngw ADR-0087): cron fires
+// (Scheduled) and durable workflows ([Workflow], with [Do], [Step.Sleep], [Step.SleepUntil] and
+// [WaitForEvent], like Cloudflare Workflows), checking OPNGW_INVOCATION_TOKEN.
 //
 // Every call takes a context. Errors are *[Error] values with the RPC code and HTTP status;
 // match their category with errors.Is and the Err… sentinels (ErrObjectNotFound, ErrSQLite, …).
