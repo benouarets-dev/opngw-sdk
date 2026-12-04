@@ -212,6 +212,17 @@ func (b *Bucket) Put(ctx context.Context, key string, body io.Reader, opts *PutO
 	if body == nil {
 		body = http.NoBody
 	}
+	if body != http.NoBody && len(header.Values("If-Match"))+len(header.Values("If-None-Match"))+
+		len(header.Values("If-Unmodified-Since"))+len(header.Values("If-Modified-Since")) > 0 {
+		// A failed condition is answered before the body is read, and the proxy closes the
+		// connection. Without Expect, net/http may still be writing the body and report the
+		// broken pipe instead of the answer; with it, the transport waits for "100 Continue" (or
+		// the final answer) before it sends the body (ExpectContinueTimeout of the client). The
+		// connection is not reused afterwards: after an early answer the proxy closes it, and a
+		// PUT on a pooled connection that was closed is not retried.
+		header.Set("Expect", "100-continue")
+		header.Set("Connection", "close")
+	}
 	res, err := b.object(ctx, http.MethodPut, key, header, body, opts.Size)
 	if err != nil {
 		return nil, err

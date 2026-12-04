@@ -32,6 +32,9 @@ var defaultClient = func() *http.Client {
 	t.Proxy = nil
 	t.DisableCompression = true
 	t.MaxIdleConnsPerHost = 64
+	// Conditional PUTs send Expect: 100-continue; wait this long for the proxy's answer before
+	// sending the body anyway.
+	t.ExpectContinueTimeout = time.Second
 	return &http.Client{Transport: t}
 }()
 
