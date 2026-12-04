@@ -61,6 +61,13 @@ db, err := env.Postgres("db") // like Hyperdrive: hands your driver the pooled c
 conn, err := db.Open(ctx, "pgx", opngw.RoleApp) // any registered database/sql driver
 dsn, err := db.ConnectionString(ctx)             // or the string, e.g. for pgxpool
 
+config, err := env.KV("config") // like Workers KV (ADR-0090)
+err = config.Put(ctx, "flags", []byte(`{"beta":true}`), &opngw.KVPutOptions{ExpirationTTL: time.Hour})
+v, err := config.Get(ctx, "flags", nil) // errors.Is(err, opngw.ErrKeyNotFound) when missing
+
+jobs, err := env.Queue("jobs") // like Cloudflare Queues
+id, err := jobs.Send(ctx, map[string]int{"order": 7}, nil)
+
 payments, err := env.Service("payments") // like a Workers service binding
 req, _ := http.NewRequestWithContext(ctx, "POST", "http://payments/charges", body)
 res, err := payments.Do(req)               // or payments.Client(), or as an http.RoundTripper
@@ -68,6 +75,7 @@ res, err := payments.Do(req)               // or payments.Client(), or as an htt
 // Cron fires and durable workflows (POST /.opngw/v1/…, token-checked), the rest to the app:
 http.ListenAndServe(":8080", &opngw.Invocations{
 	Scheduled: func(ctx context.Context, c opngw.ScheduledController) error { return cleanUp(ctx) },
+	Queue: func(ctx context.Context, b *opngw.MessageBatch) error { return ship(ctx, b) }, // triggers.queues
 	Workflow: opngw.WorkflowFunc(func(ctx context.Context, ev opngw.WorkflowEvent, step *opngw.Step) (any, error) {
 		id, err := opngw.Do(step, "reserve", reserve) // runs once, replayed afterwards
 		if err != nil {

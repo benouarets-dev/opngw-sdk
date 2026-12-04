@@ -8,6 +8,8 @@ import {
   passwordVariable,
   PostgresBinding,
 } from "./postgres.js"
+import { KvNamespace, memoryKvBackend } from "./kv.js"
+import { memoryQueueBackend, QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
 import { SqliteBinding, type SqliteExecutor } from "./sqlite.js"
 import { BindingsRpc, postSqliteQuery, type FetchLike, type PostgresRole } from "./transport.js"
@@ -48,8 +50,17 @@ export type BindingConfig =
   | { kind: "service"; url?: string }
   /** A service binding to a local server: the request's path and query are appended to `target`. */
   | { kind: "service"; target: string }
+  /** A KV namespace over the bindings RPC (ADR-0090). */
+  | { kind: "kv"; url?: string }
+  /** A KV namespace in memory. */
+  | { kind: "kv"; memory: true }
+  /** A queue over the bindings RPC (ADR-0090). */
+  | { kind: "queue"; url?: string }
+  /** A queue in memory (send and pull; nothing pushes to a consumer). */
+  | { kind: "queue"; memory: true }
 
-export type Binding = SqliteBinding | BucketBinding | PostgresBinding | ServiceBinding
+export type Binding =
+  SqliteBinding | BucketBinding | PostgresBinding | ServiceBinding | KvNamespace | QueueBinding
 
 /**
  * Augment this interface to type `env`:
@@ -80,7 +91,7 @@ export interface EnvOptions {
   fetch?: FetchLike
 }
 
-const KINDS = new Set(["sqlite", "bucket", "postgres", "service"])
+const KINDS = new Set(["sqlite", "bucket", "postgres", "service", "kv", "queue"])
 
 /** Whether a value is a binding object (from this SDK or another copy of it, e.g. workerd's). */
 function isBinding(value: unknown): value is Binding {
@@ -246,6 +257,25 @@ class EnvState {
           list: (o) => rpcFor().list(o),
         })
       }
+      case "kv": {
+        if ("memory" in config) return new KvNamespace(name, memoryKvBackend())
+        const rpcFor = () => this.rpc(name, config.url)
+        return new KvNamespace(name, {
+          get: (k, ttl) => rpcFor().kvGet(name, k, ttl),
+          put: (k, v, o) => rpcFor().kvPut(name, k, v, o),
+          delete: (k) => rpcFor().kvDelete(name, k),
+          list: (o) => rpcFor().kvList(name, o),
+        })
+      }
+      case "queue": {
+        if ("memory" in config) return new QueueBinding(name, memoryQueueBackend())
+        const rpcFor = () => this.rpc(name, config.url)
+        return new QueueBinding(name, {
+          send: (m) => rpcFor().queueSend(name, m),
+          pull: (o) => rpcFor().queuePull(name, o),
+          ack: (r) => rpcFor().queueAck(name, r),
+        })
+      }
       case "service": {
         if ("target" in config) {
           const base = config.target.replace(/\/+$/, "")
@@ -392,6 +422,16 @@ export function bucket(name: string, e: Env = env): BucketBinding {
 /** The service binding of that name; throws when it is missing or of another kind. */
 export function service(name: string, e: Env = env): ServiceBinding {
   return typed<ServiceBinding>(e, name, "service")
+}
+
+/** The KV namespace of that name (ADR-0090); throws when it is missing or of another kind. */
+export function kv(name: string, e: Env = env): KvNamespace {
+  return typed<KvNamespace>(e, name, "kv")
+}
+
+/** The queue of that name (ADR-0090); throws when it is missing or of another kind. */
+export function queue(name: string, e: Env = env): QueueBinding {
+  return typed<QueueBinding>(e, name, "queue")
 }
 
 /** The PostgreSQL binding of that name; throws when it is missing or of another kind. */

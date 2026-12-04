@@ -56,6 +56,10 @@ var (
 	ErrInvalid error = sentinel("opngw: invalid request")
 	// ErrObjectNotFound: a bucket object does not exist (404 object_not_found).
 	ErrObjectNotFound error = sentinel("opngw: object not found")
+	// ErrKeyNotFound: a KV key does not exist or expired (404 key_not_found, ADR-0090).
+	ErrKeyNotFound error = sentinel("opngw: key not found")
+	// ErrFull: a KV namespace's or queue's database reached its size limit (507 full).
+	ErrFull error = sentinel("opngw: full")
 	// ErrPreconditionFailed: an if-match condition did not hold (412 precondition_failed).
 	ErrPreconditionFailed error = sentinel("opngw: precondition failed")
 	// ErrNotModified: an if-none-match condition did not hold (304).
@@ -88,6 +92,8 @@ func kindOf(code string, sqlite bool) error {
 		return ErrBindingNotFound
 	case "object_not_found":
 		return ErrObjectNotFound
+	case "key_not_found":
+		return ErrKeyNotFound
 	case "wrong_kind":
 		return ErrWrongKind
 	case "invalid":
@@ -109,6 +115,9 @@ func kindOf(code string, sqlite bool) error {
 	}
 	if sqlite {
 		return ErrSQLite
+	}
+	if code == "full" {
+		return ErrFull
 	}
 	return nil
 }

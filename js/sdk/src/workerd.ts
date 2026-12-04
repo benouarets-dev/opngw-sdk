@@ -9,6 +9,8 @@
  */
 import { BucketBinding, rpcBucketBackend } from "./bucket.js"
 import { ConfigurationError } from "./errors.js"
+import { KvNamespace } from "./kv.js"
+import { QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
 import { SqliteBinding } from "./sqlite.js"
 import { BindingsRpc } from "./transport.js"
@@ -45,6 +47,27 @@ export function bucket(env: WrappedEnv): BucketBinding {
 export function service(env: WrappedEnv): ServiceBinding {
   const rpc = rpcOf(env)
   return new ServiceBinding(env.name, (path, init) => rpc.service(env.name, path, init))
+}
+
+/** `kind: kv` (opngw ADR-0090): `env.<name>.get(key)` like Workers KV. */
+export function kv(env: WrappedEnv): KvNamespace {
+  const rpc = rpcOf(env)
+  return new KvNamespace(env.name, {
+    get: (k, ttl) => rpc.kvGet(env.name, k, ttl),
+    put: (k, v, o) => rpc.kvPut(env.name, k, v, o),
+    delete: (k) => rpc.kvDelete(env.name, k),
+    list: (o) => rpc.kvList(env.name, o),
+  })
+}
+
+/** `kind: queue` (opngw ADR-0090): `env.<name>.send(body)` like Cloudflare Queues. */
+export function queue(env: WrappedEnv): QueueBinding {
+  const rpc = rpcOf(env)
+  return new QueueBinding(env.name, {
+    send: (m) => rpc.queueSend(env.name, m),
+    pull: (o) => rpc.queuePull(env.name, o),
+    ack: (r) => rpc.queueAck(env.name, r),
+  })
 }
 
 /**

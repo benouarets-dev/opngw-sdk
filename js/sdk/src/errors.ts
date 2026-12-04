@@ -103,6 +103,11 @@ export class TooLargeError extends OpngwError {
   override readonly name = "TooLargeError"
 }
 
+/** `507 full`: the KV namespace's or queue's database reached its size limit (ADR-0090). */
+export class FullError extends OpngwError {
+  override readonly name = "FullError"
+}
+
 /** The service behind the binding was not reached (`502 unavailable`), or the network failed. */
 export class UnavailableError extends OpngwError {
   override readonly name = "UnavailableError"

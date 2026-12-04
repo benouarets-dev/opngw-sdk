@@ -1,21 +1,26 @@
 /**
- * The calls opngw makes to a component (opngw ADR-0087): cron fires (`POST /.opngw/v1/scheduled`)
- * and workflow calls (`POST /.opngw/v1/workflow`). The runner sends them to the component's own
+ * The calls opngw makes to a component (opngw ADR-0087, ADR-0090): cron fires
+ * (`POST /.opngw/v1/scheduled`), workflow calls (`POST /.opngw/v1/workflow`) and queue batches
+ * (`POST /.opngw/v1/queue`). The runner sends them to the component's own
  * port, never through a route, with `authorization: Bearer $OPNGW_INVOCATION_TOKEN`; requests
  * through public routes never carry the token.
  *
  * In an isolate the runner's entry module answers these paths itself and calls the main
- * module's `scheduled(controller, env, ctx)` and `workflow(body, env, ctx)`, as on Workers. In a
+ * module's `scheduled(controller, env, ctx)`, `workflow(body, env, ctx)` and
+ * `queue(batch, env, ctx)`, as on Workers. In a
  * container, {@link handleOpngw}, {@link withOpngw} or {@link opngwMiddleware} answer them.
  */
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { env as defaultEnv } from "./env.js"
+import { messageBatch, type MessageBatch } from "./queue.js"
 import { workflowHandler, type WorkflowClass } from "./workflows.js"
 
 /** Path of a cron fire. */
 export const SCHEDULED_PATH = "/.opngw/v1/scheduled"
 /** Path of a workflow call. */
 export const WORKFLOW_PATH = "/.opngw/v1/workflow"
+/** Path of a queue batch (ADR-0090). */
+export const QUEUE_PATH = "/.opngw/v1/queue"
 /** The variable that holds the invocation token. */
 export const TOKEN_VARIABLE = "OPNGW_INVOCATION_TOKEN"
 /** The largest body of an invocation, in each direction. */
@@ -53,6 +58,13 @@ export type WorkflowCallHandler<E = unknown> = (
   ctx: ExecutionContext,
 ) => unknown
 
+/** A `queue` handler, as on Workers: acknowledge or retry messages of the batch. */
+export type QueueHandler<E = unknown, B = unknown> = (
+  batch: MessageBatch<B>,
+  env: E,
+  ctx: ExecutionContext,
+) => unknown
+
 /** A `fetch` handler, as on Workers. */
 export type FetchHandler<E = unknown> = (
   request: Request,
@@ -60,10 +72,11 @@ export type FetchHandler<E = unknown> = (
   ctx: ExecutionContext,
 ) => Response | Promise<Response>
 
-/** A module's default export, as on Workers: `export default { fetch, scheduled, workflow }`. */
+/** A module's default export, as on Workers: `export default { fetch, scheduled, queue, workflow }`. */
 export interface ExportedHandler<E = unknown> {
   fetch?: FetchHandler<E>
   scheduled?: ScheduledHandler<E>
+  queue?: QueueHandler<E>
   workflow?: WorkflowCallHandler<E>
 }
 
@@ -77,6 +90,8 @@ export interface InvocationOptions<E = unknown> {
   workflows?: WorkflowClass<E> | Record<string, WorkflowClass<E>> | undefined
   /** A lower-level workflow handler: gets the call's body, its result is the answer. */
   workflow?: WorkflowCallHandler<E> | undefined
+  /** Called for batches of the queues this component consumes (`triggers.queues`, ADR-0090). */
+  queue?: QueueHandler<E> | undefined
   /** The `env` handlers get; default the SDK's `env` (the environment's bindings). */
   env?: E
   /** The expected token; default `process.env.OPNGW_INVOCATION_TOKEN` at the time of the call. */
@@ -110,12 +125,13 @@ export function errorText(error: unknown): string {
   return message.slice(0, 4096)
 }
 
-/** The invocation kind of a request (`scheduled`, `workflow`), or `null` for any other request. */
-export function invocationKind(request: Request): "scheduled" | "workflow" | null {
+/** The invocation kind of a request (`scheduled`, `workflow`, `queue`), or `null` for any other. */
+export function invocationKind(request: Request): "scheduled" | "workflow" | "queue" | null {
   if (request.method !== "POST") return null
   const path = new URL(request.url).pathname
   if (path === SCHEDULED_PATH) return "scheduled"
   if (path === WORKFLOW_PATH) return "workflow"
+  if (path === QUEUE_PATH) return "queue"
   return null
 }
 
@@ -205,6 +221,21 @@ export async function handleOpngw<E = typeof defaultEnv>(
       await settle()
       return Response.json({ ok: true })
     }
+    if (kind === "queue") {
+      const handler = options.queue
+      if (!handler) {
+        return problem(501, "no_handler", "this component has no queue handler")
+      }
+      // Messages acknowledged before a throw stay acknowledged; the rest is retried.
+      const { batch, answer } = messageBatch(body)
+      try {
+        await handler(batch, env, ctx)
+        await settle()
+      } catch (error) {
+        return Response.json({ ...answer(true), error: errorText(error) })
+      }
+      return Response.json(answer(false))
+    }
     const workflow =
       options.workflow ?? (options.workflows ? workflowHandler(options.workflows) : undefined)
     if (!workflow) {
@@ -219,8 +250,8 @@ export async function handleOpngw<E = typeof defaultEnv>(
 }
 
 /**
- * Serves a Workers-style module (`{ fetch, scheduled, workflow }`) in a container: the returned
- * function answers opngw's invocations with the module's `scheduled`/`workflow` and passes every
+ * Serves a Workers-style module (`{ fetch, scheduled, queue, workflow }`) in a container: the
+ * returned function answers opngw's invocations with the module's handlers and passes every
  * other request to its `fetch`. For `Bun.serve`, `Deno.serve` and other fetch-style servers.
  *
  * ```ts
@@ -230,13 +261,14 @@ export async function handleOpngw<E = typeof defaultEnv>(
  */
 export function withOpngw<E = typeof defaultEnv>(
   handler: ExportedHandler<E>,
-  options: Omit<InvocationOptions<E>, "scheduled" | "workflow"> = {},
+  options: Omit<InvocationOptions<E>, "scheduled" | "workflow" | "queue"> = {},
 ): (request: Request) => Promise<Response> {
   return async (request) => {
     const answer = await handleOpngw(request, {
       ...options,
       scheduled: handler.scheduled?.bind(handler),
       workflow: handler.workflow?.bind(handler),
+      queue: handler.queue?.bind(handler),
     })
     if (answer) return answer
     if (!handler.fetch) return problem(501, "no_handler", "this component has no fetch handler")
@@ -265,7 +297,10 @@ export function opngwMiddleware<E = typeof defaultEnv>(
 ): (req: IncomingMessage, res: ServerResponse, next?: (error?: unknown) => void) => void {
   return (req, res, next) => {
     const path = (req.url ?? "/").split("?")[0]
-    if (req.method !== "POST" || (path !== SCHEDULED_PATH && path !== WORKFLOW_PATH)) {
+    if (
+      req.method !== "POST" ||
+      (path !== SCHEDULED_PATH && path !== WORKFLOW_PATH && path !== QUEUE_PATH)
+    ) {
       if (next) next()
       else {
         res.statusCode = 404

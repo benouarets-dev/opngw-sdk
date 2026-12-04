@@ -3,12 +3,14 @@
 The authoritative contract is ADR-0083 ("SDK endpoint (bindings RPC, version 1)", section
 Decision) in the opngw repository. This page records how the SDKs read it and where they still
 differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts` for TypeScript;
-`transport.go` (HTTP and errors) with `sqlite.go`, `bucket.go` and `postgres.go` for Go.
+`transport.go` (HTTP and errors) with `sqlite.go`, `bucket.go`, `postgres.go`, `service.go`,
+`kv.go` and `queue.go` for Go. KV and queues are ADR-0090's additions within v1.
 
 ## Discovery
 
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
-  `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service"}}`). PostgreSQL entries
+  `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
+  "queue"}}`). PostgreSQL entries
   (bindings and the environment's own instances) also carry the application role's `host`,
   `port`, `database` and `user`; the password is in `OPNGW_BINDING_<NAME>_PASSWORD` (the name in
   upper case, `-` as `_`).
@@ -96,10 +98,57 @@ other answer is the target's. TypeScript: `ServiceBinding.fetch(input, init)` (`
 followed by `Do`). In isolates the runtime builds `env.<name>` from the bindings module's
 `service` entrypoint over the environment's socket.
 
+## KV namespaces
+
+ADR-0090, like Workers KV. `{key}` is percent-encoded (both SDKs encode `/` as `%2F` too; the
+proxy decodes the whole rest of the path); 1–512 bytes of UTF-8, no NUL.
+
+- `GET /v1/kv/{name}/values/{key}?cache_ttl=` → `200` with the value as the body,
+  `x-opngw-kv-metadata` (the metadata's JSON, percent-encoded UTF-8) and `x-opngw-kv-expiration`
+  (seconds since the epoch) when set; `404 key_not_found` for a missing or expired key.
+  `cache_ttl` (≥ 30 s) lets the proxy serve the value (or its absence) from its cache; its own
+  writes drop the entry. Without it reads are strongly consistent.
+- `PUT /v1/kv/{name}/values/{key}?expiration=&expiration_ttl=` with the value (≤ 2 MiB) as the
+  body and optional `x-opngw-kv-metadata` (JSON ≤ 1024 bytes) → `204`; an expiration less than
+  60 s ahead is `400 invalid`.
+- `DELETE /v1/kv/{name}/values/{key}` → `204`, also for a missing key.
+- `GET /v1/kv/{name}/keys?prefix=&cursor=&limit=` (1–1000, default 1000) → `{"keys": [{"name",
+  "expiration"?, "metadata"?}], "list_complete", "cursor"}`, keys in the order of their UTF-8
+  bytes; `cursor` is `null` when the list is complete.
+- SDK shape: TypeScript follows Workers KV (`get` with `"text" | "json" | "arrayBuffer" |
+  "stream"` or `{ type, cacheTtl }`, `null` for a missing key, `get([keys])` as a `Map`,
+  `getWithMetadata`, `put` with `expiration`, `expirationTtl`, `metadata`, `delete`, `list` with
+  `list_complete` and `cursor` only while incomplete, `cacheStatus: null`). Go: `KV.Get` fails
+  with `ErrKeyNotFound`, `KVPutOptions`, `KVListOptions`/`KVList`.
+
+## Queues
+
+ADR-0090, like Cloudflare Queues. All queues of an environment share one database; each binding
+sees only its own queue.
+
+- `POST /v1/queue/{name}/messages` with `{"messages": [{"body", "content_type": "json" | "text" |
+  "bytes", "delay_seconds"?}]}` (1–100 messages, each ≤ 128 KiB, together ≤ 256 KiB; delays ≤
+  43200 s) → `{"ids": […]}`. `body` is the JSON value, the text, or base64 for bytes. Workers'
+  `v8` is not a wire type: the SDKs send `v8` (and no content type) as `bytes` for binary bodies
+  and `json` otherwise.
+- `POST /v1/queue/{name}/pull` with `{"batch_size"? (1–100, default 10),
+  "visibility_timeout_ms"? (default 30000, ≤ 12 h)}` → `{"messages": [{"id", "lease_id",
+  "timestamp" (ms), "attempts", "content_type", "body"}]}`, in the order they were sent.
+- `POST /v1/queue/{name}/ack` with `{"acks": [lease_id], "retries": [{"lease_id",
+  "delay_seconds"?}]}` → `{"acked", "retried"}`; a lease that ran out settles nothing.
+- SDK shape: TypeScript `send(body, { contentType, delaySeconds })`, `sendBatch(messages, {
+  delaySeconds })`, `pull({ batchSize, visibilityTimeoutMs })`, `ack(leaseIds | { acks, retries
+  })`; Go `Queue.Send`, `SendBatch`, `Pull`, `Ack`.
+
 ## Invocations (cron and workflows)
 
-Not part of the bindings RPC, but the other contract the SDKs implement (ADR-0087): the runner
-sends `POST /.opngw/v1/scheduled` (`{"cron", "scheduled_time"}`) and `POST /.opngw/v1/workflow`
+Not part of the bindings RPC, but the other contract the SDKs implement (ADR-0087, ADR-0090): the
+runner sends `POST /.opngw/v1/scheduled` (`{"cron", "scheduled_time"}`), `POST /.opngw/v1/queue`
+(`{"version": 1, "queue", "messages": [{"id", "timestamp", "attempts", "content_type", "body"}]}`,
+answered `200 {"ack": [id], "retry": [{"id", "delay_seconds"?}], "error"?}`: undecided messages
+are acknowledged after the handler returns and retried after it throws, the first decision per
+message wins; a handler that throws still answers 200 so its explicit acks count) and
+`POST /.opngw/v1/workflow`
 (`{"version": 1, "workflow", "instance": {"id", "params", "created_at"}, "steps": {name:
 {"output"} | {"attempts"} | {"error", "attempts"}}}`) to the component with `authorization:
 Bearer $OPNGW_INVOCATION_TOKEN`. Answers: `401 unauthorized`, `400 bad_request`, `413 too_large`,
@@ -123,7 +172,9 @@ opngw-agent's isolate entry module.
 | `409 wrong_kind` | `WrongKindError` | `ErrWrongKind` |
 | `412 precondition_failed` | object without body from `get` (`PreconditionFailedError` below) | `ErrPreconditionFailed` |
 | `304` (if-none-match) | object without body from `get` (`NotModifiedError` below) | `ErrNotModified` |
+| `404 key_not_found` | `null` from `get` | `ErrKeyNotFound` |
 | `413 too_large` | `TooLargeError` | `ErrTooLarge` |
+| `507 full` | `FullError` | `ErrFull` |
 | `416 range_not_satisfiable` | `RangeNotSatisfiableError` (`size`) | `ErrRangeNotSatisfiable` (`Error.Size`) |
 | `502 unavailable`, network failure | `UnavailableError` | `ErrUnavailable` |
 | `504 timeout`, `408 timeout`, deadline | `TimeoutError` | `ErrTimeout` (and `context.DeadlineExceeded`) |

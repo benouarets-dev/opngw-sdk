@@ -20,6 +20,8 @@ const (
 	KindBucket   Kind = "bucket"
 	KindPostgres Kind = "postgres"
 	KindService  Kind = "service"
+	KindKV       Kind = "kv"
+	KindQueue    Kind = "queue"
 )
 
 // BindingConfig says how one binding is reached. An entry of OPNGW_BINDINGS decodes into it

@@ -10,6 +10,8 @@ export {
   bucket,
   postgres,
   service,
+  kv,
+  queue,
   type Env,
   type EnvOptions,
   type Bindings,
@@ -48,6 +50,36 @@ export {
   type PostgresConnectionInfo,
 } from "./postgres.js"
 export { ServiceBinding, type ServiceSender } from "./service.js"
+export {
+  KvNamespace,
+  memoryKvBackend,
+  type KvBackend,
+  type KvEntry,
+  type KvGetOptions,
+  type KvListKey,
+  type KvListOptions,
+  type KvListResult,
+  type KvPutOptions,
+  type KvPutValue,
+  type KvValueType,
+  type KvValueWithMetadata,
+} from "./kv.js"
+export {
+  QueueBinding,
+  memoryQueueBackend,
+  messageBatch,
+  type Message,
+  type MessageBatch,
+  type MessageSendRequest,
+  type PulledMessage,
+  type QueueAckRequest,
+  type QueueAnswer,
+  type QueueBackend,
+  type QueueContentType,
+  type QueuePullOptions,
+  type QueueSendBatchOptions,
+  type QueueSendOptions,
+} from "./queue.js"
 export type { BindingKind, FetchLike, PostgresRole } from "./transport.js"
 export {
   OpngwError,
@@ -62,6 +94,7 @@ export {
   NotModifiedError,
   RangeNotSatisfiableError,
   TooLargeError,
+  FullError,
   UnavailableError,
   TimeoutError,
   SqliteError,
@@ -76,6 +109,7 @@ export {
   sameToken,
   SCHEDULED_PATH,
   WORKFLOW_PATH,
+  QUEUE_PATH,
   TOKEN_VARIABLE,
   MAX_INVOCATION_BODY,
   type ScheduledController,
@@ -84,6 +118,7 @@ export {
   type ExportedHandler,
   type FetchHandler,
   type InvocationOptions,
+  type QueueHandler,
   type WorkflowCallHandler,
 } from "./invocations.js"
 export {

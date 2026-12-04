@@ -4,6 +4,7 @@
  */
 import {
   BindingNotFoundError,
+  FullError,
   InvalidRequestError,
   MethodNotAllowedError,
   NotModifiedError,
@@ -18,11 +19,13 @@ import {
   UnknownCallError,
   WrongKindError,
 } from "./errors.js"
+import type { KvEntry, KvListKey, KvListOptions, KvPutOptions } from "./kv.js"
+import type { QueueAckRequest, QueuePullOptions, WireMessage, WirePulled } from "./queue.js"
 import { toJson, type WireBigInt, type WireValue } from "./values.js"
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
-export type BindingKind = "sqlite" | "bucket" | "postgres" | "service"
+export type BindingKind = "sqlite" | "bucket" | "postgres" | "service" | "kv" | "queue"
 
 /** `GET /v1/bindings`. */
 export interface BindingsListing {
@@ -121,6 +124,10 @@ export interface WirePostgres {
 /** Custom object metadata travels as `x-opngw-meta-<name>` headers (RPC v1). */
 export const META_PREFIX = "x-opngw-meta-"
 
+/** KV metadata (percent-encoded JSON) and expiration (seconds) travel in headers (ADR-0090). */
+export const KV_METADATA_HEADER = "x-opngw-kv-metadata"
+export const KV_EXPIRATION_HEADER = "x-opngw-kv-expiration"
+
 /** The header that carries an error's code; all a `HEAD` answer has. */
 export const ERROR_HEADER = "x-opngw-error"
 
@@ -130,6 +137,8 @@ export interface CallKind {
   sqlite?: boolean
   /** A call on one bucket object: a bare `404` is the object, not the binding. */
   object?: boolean
+  /** A call on one KV key: a bare `404` is the key, not the binding. */
+  key?: boolean
 }
 
 /** The code of an answer that names none (a `HEAD` answer of an older proxy, a bare status). */
@@ -140,7 +149,7 @@ function codeOfStatus(status: number, kind: CallKind): string {
     case 400:
       return kind.sqlite ? "sql" : "invalid"
     case 404:
-      return kind.object ? "object_not_found" : "binding_not_found"
+      return kind.object ? "object_not_found" : kind.key ? "key_not_found" : "binding_not_found"
     case 405:
       return "method_not_allowed"
     case 409:
@@ -149,6 +158,8 @@ function codeOfStatus(status: number, kind: CallKind): string {
       return "precondition_failed"
     case 413:
       return "too_large"
+    case 507:
+      return "full"
     case 416:
       return "range_not_satisfiable"
     case 502:
@@ -215,6 +226,8 @@ export async function errorFromResponse(
       const m = /^bytes \*\/(\d+)$/.exec(response.headers.get("content-range") ?? "")
       return new RangeNotSatisfiableError(code, text, status, m ? { size: Number(m[1]) } : {})
     }
+    case "full":
+      return new FullError(code, text, status)
     case "unavailable":
       return new UnavailableError(code, text, status)
     case "timeout":
@@ -399,6 +412,143 @@ export class BindingsRpc {
       truncated: body.truncated,
       cursor: body.cursor ?? undefined,
     }
+  }
+
+  // --- KV (ADR-0090) ----------------------------------------------------------------------
+
+  private kvUrl(name: string, rest: string): string {
+    return `${this.baseUrl}/v1/kv/${encodeURIComponent(name)}/${rest}`
+  }
+
+  /** `GET /v1/kv/{name}/values/{key}`: the value and its metadata, `null` for a missing key. */
+  async kvGet(name: string, key: string, cacheTtl?: number): Promise<KvEntry | null> {
+    const ctx = `kv ${name}`
+    const query = cacheTtl !== undefined ? `?cache_ttl=${cacheTtl}` : ""
+    const res = await this.call(
+      this.kvUrl(name, `values/${encodeURIComponent(key)}${query}`),
+      {},
+      ctx,
+    )
+    if (res.status === 404) {
+      const error = await errorFromResponse(res, ctx, { key: true })
+      if (error.code === "key_not_found") return null
+      throw error
+    }
+    await this.expectOk(res, ctx, { key: true })
+    const metadata = res.headers.get(KV_METADATA_HEADER)
+    const expiration = res.headers.get(KV_EXPIRATION_HEADER)
+    return {
+      value: new Uint8Array(await res.arrayBuffer()),
+      metadata: metadata === null ? null : (JSON.parse(decodeURIComponent(metadata)) as unknown),
+      ...(expiration !== null ? { expiration: Number(expiration) } : {}),
+    }
+  }
+
+  /** `PUT /v1/kv/{name}/values/{key}`. */
+  async kvPut(name: string, key: string, value: Uint8Array, options: KvPutOptions): Promise<void> {
+    const ctx = `kv ${name}`
+    const params = new URLSearchParams()
+    if (options.expiration !== undefined) params.set("expiration", String(options.expiration))
+    if (options.expirationTtl !== undefined) {
+      params.set("expiration_ttl", String(options.expirationTtl))
+    }
+    const query = params.size ? `?${params.toString()}` : ""
+    const headers: Record<string, string> = { "content-type": "application/octet-stream" }
+    if (options.metadata !== undefined && options.metadata !== null) {
+      headers[KV_METADATA_HEADER] = encodeURIComponent(JSON.stringify(options.metadata))
+    }
+    const res = await this.call(
+      this.kvUrl(name, `values/${encodeURIComponent(key)}${query}`),
+      { method: "PUT", headers, body: value as BodyInit },
+      ctx,
+    )
+    await this.expectOk(res, ctx)
+  }
+
+  /** `DELETE /v1/kv/{name}/values/{key}`. */
+  async kvDelete(name: string, key: string): Promise<void> {
+    const ctx = `kv ${name}`
+    const res = await this.call(
+      this.kvUrl(name, `values/${encodeURIComponent(key)}`),
+      { method: "DELETE" },
+      ctx,
+    )
+    await this.expectOk(res, ctx)
+  }
+
+  /** `GET /v1/kv/{name}/keys?prefix=&cursor=&limit=`. */
+  async kvList(
+    name: string,
+    options: KvListOptions,
+  ): Promise<{ keys: KvListKey[]; complete: boolean; cursor?: string }> {
+    const ctx = `kv ${name}`
+    const params = new URLSearchParams()
+    if (options.prefix) params.set("prefix", options.prefix)
+    if (options.cursor) params.set("cursor", options.cursor)
+    if (options.limit !== undefined) params.set("limit", String(options.limit))
+    const query = params.size ? `?${params.toString()}` : ""
+    const res = await this.expectOk(await this.call(this.kvUrl(name, `keys${query}`), {}, ctx), ctx)
+    const body = (await res.json()) as {
+      keys: KvListKey[]
+      list_complete: boolean
+      cursor: string | null
+    }
+    return {
+      keys: body.keys,
+      complete: body.list_complete,
+      ...(body.cursor ? { cursor: body.cursor } : {}),
+    }
+  }
+
+  // --- Queues (ADR-0090) ------------------------------------------------------------------
+
+  private async queuePost(name: string, call: string, body: unknown): Promise<unknown> {
+    const ctx = `queue ${name}`
+    const res = await this.expectOk(
+      await this.call(
+        `${this.baseUrl}/v1/queue/${encodeURIComponent(name)}/${call}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        ctx,
+      ),
+      ctx,
+    )
+    return res.json()
+  }
+
+  /** `POST /v1/queue/{name}/messages` → the messages' ids. */
+  async queueSend(name: string, messages: WireMessage[]): Promise<string[]> {
+    const answer = (await this.queuePost(name, "messages", { messages })) as { ids: string[] }
+    return answer.ids
+  }
+
+  /** `POST /v1/queue/{name}/pull`. */
+  async queuePull(name: string, options: QueuePullOptions): Promise<WirePulled[]> {
+    const body: Record<string, number> = {}
+    if (options.batchSize !== undefined) body.batch_size = options.batchSize
+    if (options.visibilityTimeoutMs !== undefined) {
+      body.visibility_timeout_ms = options.visibilityTimeoutMs
+    }
+    const answer = (await this.queuePost(name, "pull", body)) as { messages: WirePulled[] }
+    return answer.messages
+  }
+
+  /** `POST /v1/queue/{name}/ack`. */
+  async queueAck(
+    name: string,
+    request: QueueAckRequest,
+  ): Promise<{ acked: number; retried: number }> {
+    return (await this.queuePost(name, "ack", {
+      acks: request.acks ?? [],
+      retries: (request.retries ?? []).map((r) =>
+        r.delaySeconds === undefined
+          ? { lease_id: r.leaseId }
+          : { lease_id: r.leaseId, delay_seconds: r.delaySeconds },
+      ),
+    })) as { acked: number; retried: number }
   }
 
   // --- Services -----------------------------------------------------------------------------

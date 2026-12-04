@@ -57,6 +57,7 @@ type call struct {
 	length  int64 // > 0: content-length; otherwise what net/http infers from body
 	sqlite  bool  // a SQLite call: unknown codes are SQLite errors
 	object  bool  // a call on a bucket object: a bare 404 means the object
+	key     bool  // a call on a KV key: a bare 404 means the key
 }
 
 // do sends the request and returns the answer, or the error of a failed call.
@@ -168,6 +169,9 @@ func codeOfStatus(status int, req call) string {
 		if req.object {
 			return "object_not_found"
 		}
+		if req.key {
+			return "key_not_found"
+		}
 		return "binding_not_found"
 	case http.StatusConflict:
 		return "wrong_kind"
@@ -175,6 +179,8 @@ func codeOfStatus(status int, req call) string {
 		return "precondition_failed"
 	case http.StatusRequestEntityTooLarge:
 		return "too_large"
+	case http.StatusInsufficientStorage:
+		return "full"
 	case http.StatusRequestedRangeNotSatisfiable:
 		return "range_not_satisfiable"
 	case http.StatusBadGateway, http.StatusServiceUnavailable:

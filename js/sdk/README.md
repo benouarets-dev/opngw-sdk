@@ -154,6 +154,55 @@ included. Failures of the binding throw: `BindingNotFoundError`, `WrongKindError
 built by the runtime; locally, point the binding at a server: `{ kind: "service", target:
 "http://localhost:8081" }`.
 
+## KV (Workers KV-like)
+
+A `kind: kv` resource is a KV namespace (opngw ADR-0090) with Workers KV's API. Reads are
+strongly consistent on opngw; `cacheTtl` (≥ 30 s) lets the runner's proxy serve a value from its
+cache for that long, as Workers does.
+
+```ts
+await env.config.put("flags", JSON.stringify({ beta: true }), {
+  expirationTtl: 3600,
+  metadata: { by: "deploy" },
+})
+const flags = await env.config.get<{ beta: boolean }>("flags", "json") // null when missing
+const { value, metadata } = await env.config.getWithMetadata("flags")
+const page = await env.config.list({ prefix: "user/", limit: 100 }) // keys, list_complete, cursor
+await env.config.delete("flags")
+```
+
+Keys have at most 512 bytes, values 2 MiB, metadata 1024 bytes of JSON; an expiration lies at
+least 60 s ahead. Locally: `{ kind: "kv", memory: true }`.
+
+## Queues (Cloudflare Queues-like)
+
+A `kind: queue` resource is a queue (opngw ADR-0090). Producers send; the component that lists
+the queue under `triggers.queues` gets batches pushed to its `queue(batch, env, ctx)` handler
+(in isolates as on Workers, in containers through `handleOpngw`/`withOpngw`/`opngwMiddleware`):
+
+```ts
+await env.jobs.send({ order: 7 })
+await env.jobs.sendBatch([
+  { body: "text", contentType: "text" },
+  { body: bytes, delaySeconds: 60 },
+])
+
+export default {
+  async queue(batch: MessageBatch<{ order: number }>, env: Env) {
+    for (const message of batch.messages) {
+      if (await ship(message.body.order)) message.ack()
+      else message.retry({ delaySeconds: 30 })
+    }
+  },
+}
+```
+
+Messages not acknowledged or retried are acknowledged when the handler returns and retried when
+it throws; after the consumer's `retries` a message goes to its dead-letter queue. Delivery is at
+least once. A worker can pull instead: `await env.jobs.pull({ batchSize: 10 })` and
+`await env.jobs.ack(messages.map((m) => m.leaseId))`. Messages have at most 128 KiB, a batch 100
+messages and 256 KiB. Locally: `{ kind: "queue", memory: true }` (send and pull).
+
 ## Local development and tests
 
 The same binding names can point at local resources, through `createEnv({ bindings })` or through

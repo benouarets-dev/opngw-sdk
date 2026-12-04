@@ -1,7 +1,8 @@
 package opngw
 
-// The calls opngw makes to a component (opngw ADR-0087): cron fires (POST /.opngw/v1/scheduled)
-// and workflow calls (POST /.opngw/v1/workflow). The runner sends them to the component's own
+// The calls opngw makes to a component (opngw ADR-0087, ADR-0090): cron fires
+// (POST /.opngw/v1/scheduled), workflow calls (POST /.opngw/v1/workflow) and queue batches
+// (POST /.opngw/v1/queue). The runner sends them to the component's own
 // port, never through a route, with authorization: Bearer $OPNGW_INVOCATION_TOKEN.
 
 import (
@@ -19,6 +20,7 @@ import (
 const (
 	ScheduledPath = "/.opngw/v1/scheduled"
 	WorkflowPath  = "/.opngw/v1/workflow"
+	QueuePath     = "/.opngw/v1/queue"
 	// TokenVariable holds the token the runner sends.
 	TokenVariable = "OPNGW_INVOCATION_TOKEN"
 	// MaxInvocationBody is the largest body of an invocation, in each direction.
@@ -53,6 +55,10 @@ type Invocations struct {
 	Workflow Workflow
 	// Workflows run workflows by name, when one handler serves several; Workflow wins.
 	Workflows map[string]Workflow
+	// Queue is called for batches of the queues the component consumes (triggers.queues,
+	// ADR-0090). Messages it neither acknowledged nor retried are acknowledged when it returns
+	// nil and retried when it returns an error.
+	Queue func(ctx context.Context, batch *MessageBatch) error
 	// Token is the expected token; default the variable OPNGW_INVOCATION_TOKEN.
 	Token string
 	// Next answers every request that is not an invocation; nil answers 404.
@@ -61,7 +67,8 @@ type Invocations struct {
 
 // IsInvocation reports whether r is one of opngw's invocations (by method and path only).
 func IsInvocation(r *http.Request) bool {
-	return r.Method == http.MethodPost && (r.URL.Path == ScheduledPath || r.URL.Path == WorkflowPath)
+	return r.Method == http.MethodPost &&
+		(r.URL.Path == ScheduledPath || r.URL.Path == WorkflowPath || r.URL.Path == QueuePath)
 }
 
 func problem(w http.ResponseWriter, status int, code, message string) {
@@ -112,11 +119,29 @@ func (h *Invocations) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad_request", "the body is not a JSON object")
 		return
 	}
-	if r.URL.Path == ScheduledPath {
+	switch r.URL.Path {
+	case ScheduledPath:
 		h.scheduled(w, r, fields)
+	case QueuePath:
+		h.queue(w, r, body)
+	default:
+		h.workflow(w, r, body, fields)
+	}
+}
+
+func (h *Invocations) queue(w http.ResponseWriter, r *http.Request, body []byte) {
+	if h.Queue == nil {
+		problem(w, http.StatusNotImplemented, "no_handler", "this component has no queue handler")
 		return
 	}
-	h.workflow(w, r, body, fields)
+	batch, err := NewMessageBatch(body)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad_request", "the body is not a queue batch")
+		return
+	}
+	err = safely(func() error { return h.Queue(r.Context(), batch) })
+	w.Header().Set("content-type", "application/json")
+	_ = json.NewEncoder(w).Encode(batch.Answer(err))
 }
 
 func (h *Invocations) scheduled(w http.ResponseWriter, r *http.Request, fields map[string]json.RawMessage) {

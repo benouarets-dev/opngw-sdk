@@ -3,7 +3,8 @@
  * (scripts/bindings-rpc-test-server.sh there) in front of a real storage node and database node.
  * Set OPNGW_SDK_TEST_RPC_URL (e.g. http://127.0.0.1:7787); skipped otherwise. The server's
  * bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db (PostgreSQL),
- * payments (a service binding to an echo server) and down (a service binding without a target).
+ * payments (a service binding to an echo server), down (a service binding without a target),
+ * config (a KV namespace), jobs and jobs-dlq (queues; nothing pushes to consumers there).
  */
 import { describe, expect, test } from "vitest"
 import {
@@ -11,7 +12,9 @@ import {
   bindingNames,
   bucket,
   InvalidRequestError,
+  kv,
   loadEnv,
+  queue,
   parseConnectionString,
   postgres,
   RangeNotSatisfiableError,
@@ -37,7 +40,17 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
   test("discovery", async () => {
     env = await loadEnv({ vars: { OPNGW_BINDINGS_URL: url } })
     files = bucket("files", env)
-    expect(bindingNames(env).sort()).toEqual(["cache", "db", "down", "files", "gone", "payments"])
+    expect(bindingNames(env).sort()).toEqual([
+      "cache",
+      "config",
+      "db",
+      "down",
+      "files",
+      "gone",
+      "jobs",
+      "jobs-dlq",
+      "payments",
+    ])
     const listing = (await (await fetch(`${url}/v1/bindings`)).json()) as {
       version: number
       bindings: Record<string, Record<string, unknown>>
@@ -384,5 +397,79 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
     expect(() => service("files", env)).toThrow(WrongKindError)
     const wrong = await fetch(`${url}/v1/service/files/`)
     expect(wrong.status).toBe(409)
+  })
+
+  test("KV namespaces (ADR-0090)", async () => {
+    const config = kv("config", env)
+    const k = (name: string) => key(name)
+    expect(await config.get(k("nothing"))).toBeNull()
+    await config.put(k("user/1 ä"), new Uint8Array([0, 1, 255]), {
+      expirationTtl: 3600,
+      metadata: { plan: "proé" },
+    })
+    const got = await config.getWithMetadata<{ plan: string }>(k("user/1 ä"), "arrayBuffer")
+    expect([...new Uint8Array(got.value ?? new ArrayBuffer(0))]).toEqual([0, 1, 255])
+    expect(got.metadata).toEqual({ plan: "proé" })
+    await config.put(k("user/2"), JSON.stringify({ n: 2 }))
+    await config.put(k("user/3"), "three")
+    expect(await config.get(k("user/2"), "json")).toEqual({ n: 2 })
+    const first = await config.list({ prefix: k("user/"), limit: 2 })
+    expect(first.keys.map((x) => x.name)).toEqual([k("user/1 ä"), k("user/2")])
+    expect(first.keys[0]?.metadata).toEqual({ plan: "proé" })
+    expect(first.keys[0]?.expiration).toBeGreaterThan(Date.now() / 1000)
+    if (first.list_complete) throw new Error("the first page is not complete")
+    const rest = await config.list({ prefix: k("user/"), cursor: first.cursor })
+    expect(rest).toEqual({ keys: [{ name: k("user/3") }], list_complete: true, cacheStatus: null })
+    expect(await config.get(k("user/3"), { cacheTtl: 30 })).toBe("three")
+    await config.put(k("user/3"), "drei")
+    expect(await config.get(k("user/3"), { cacheTtl: 30 })).toBe("drei")
+    await config.delete(k("user/3"))
+    expect(await config.get(k("user/3"))).toBeNull()
+    const short = await fetch(`${url}/v1/kv/config/values/x?expiration_ttl=5`, {
+      method: "PUT",
+      body: "v",
+    })
+    expect(short.status).toBe(400)
+    expect(() => kv("files", env)).toThrow(WrongKindError)
+  })
+
+  test("queues (ADR-0090)", async () => {
+    const jobs = queue("jobs-dlq", env)
+    // Leftovers of earlier runs against the same server.
+    for (let left = await jobs.pull({ batchSize: 100 }); left.length;) {
+      await jobs.ack(left.map((m) => m.leaseId))
+      left = await jobs.pull({ batchSize: 100 })
+    }
+    await jobs.send({ run, n: 1 })
+    await jobs.sendBatch([
+      { body: "zwei", contentType: "text" },
+      { body: new Uint8Array([0, 1]) },
+      { body: 4, delaySeconds: 3600 },
+    ])
+    const pulled = await jobs.pull({ batchSize: 10, visibilityTimeoutMs: 1 })
+    expect(pulled.map((m) => m.attempts)).toEqual([1, 1, 1])
+    expect(pulled[0]?.body).toEqual({ run, n: 1 })
+    expect(pulled[1]?.body).toBe("zwei")
+    expect([...new Uint8Array(pulled[2]?.body as ArrayBuffer)]).toEqual([0, 1])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const again = await jobs.pull({ batchSize: 10 })
+    expect(again.map((m) => m.attempts)).toEqual([2, 2, 2])
+    expect(
+      await jobs.ack({
+        acks: again.slice(0, 2).map((m) => m.leaseId),
+        retries: [{ leaseId: again[2]?.leaseId ?? "", delaySeconds: 0 }],
+      }),
+    ).toEqual({ acked: 2, retried: 1 })
+    expect(await jobs.ack([pulled[0]?.leaseId ?? ""])).toEqual({ acked: 0, retried: 0 })
+    const last = await jobs.pull()
+    expect(last.map((m) => m.attempts)).toEqual([3])
+    await jobs.ack(last.map((m) => m.leaseId))
+    await expect(jobs.send("x".repeat(140_000))).rejects.toBeInstanceOf(TooLargeError)
+    const tooBig = await fetch(`${url}/v1/queue/jobs-dlq/messages`, {
+      method: "POST",
+      body: JSON.stringify({ messages: [{ body: "x".repeat(140_000), content_type: "text" }] }),
+    })
+    expect(tooBig.status).toBe(413)
+    expect(() => queue("config", env)).toThrow(WrongKindError)
   })
 })

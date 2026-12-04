@@ -5,7 +5,8 @@ package integration
 // node. Set OPNGW_SDK_TEST_RPC_URL (e.g. http://127.0.0.1:7787); skipped otherwise. The
 // server's bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db
 // (PostgreSQL), payments (a service binding to an echo server), down (a service binding
-// without a target).
+// without a target), config (a KV namespace), jobs and jobs-dlq (queues; nothing pushes to
+// consumers there).
 
 import (
 	"bytes"
@@ -64,7 +65,7 @@ func codeOf(err error) string {
 func TestContractDiscoveryAndCalls(t *testing.T) {
 	env := contractEnv(t, nil)
 	names := env.Names()
-	if !slices.Equal(names, []string{"cache", "db", "down", "files", "gone", "payments"}) {
+	if !slices.Equal(names, []string{"cache", "config", "db", "down", "files", "gone", "jobs", "jobs-dlq", "payments"}) {
 		t.Fatalf("names = %v", names)
 	}
 	u := rpcURL(t)
@@ -466,5 +467,128 @@ func TestContractService(t *testing.T) {
 	}
 	if _, err := env.Service("files"); !errors.Is(err, opngw.ErrWrongKind) {
 		t.Errorf("files: %v", err)
+	}
+}
+
+func TestContractKV(t *testing.T) {
+	env := contractEnv(t, nil)
+	ctx := context.Background()
+	config, err := env.KV("config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := func(name string) string { return run + "/" + name }
+	if _, err := config.Get(ctx, k("nothing"), nil); !errors.Is(err, opngw.ErrKeyNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+	if err := config.Put(ctx, k("user/1 ä"), []byte{0, 1, 255}, &opngw.KVPutOptions{ExpirationTTL: time.Hour, Metadata: map[string]string{"plan": "proé"}}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := config.Get(ctx, k("user/1 ä"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(v.Value, []byte{0, 1, 255}) || string(v.Metadata) != `{"plan":"proé"}` || v.Expiration.Before(time.Now()) {
+		t.Fatalf("value = %+v", v)
+	}
+	for _, name := range []string{"user/2", "user/3"} {
+		if err := config.Put(ctx, k(name), []byte(name), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := config.List(ctx, &opngw.KVListOptions{Prefix: k("user/"), Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Complete || len(first.Keys) != 2 || first.Keys[0].Name != k("user/1 ä") || string(first.Keys[0].Metadata) != `{"plan":"proé"}` {
+		t.Fatalf("first = %+v", first)
+	}
+	rest, err := config.List(ctx, &opngw.KVListOptions{Prefix: k("user/"), Cursor: first.Cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rest.Complete || rest.Cursor != "" || len(rest.Keys) != 1 || rest.Keys[0].Name != k("user/3") {
+		t.Fatalf("rest = %+v", rest)
+	}
+	if err := config.Delete(ctx, k("user/3")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Get(ctx, k("user/3"), &opngw.KVGetOptions{CacheTTL: 30 * time.Second}); !errors.Is(err, opngw.ErrKeyNotFound) {
+		t.Fatalf("deleted: %v", err)
+	}
+	if err := config.Put(ctx, k("x"), []byte("v"), &opngw.KVPutOptions{ExpirationTTL: 5 * time.Second}); !errors.Is(err, opngw.ErrInvalid) {
+		t.Fatalf("short ttl: %v", err)
+	}
+}
+
+func TestContractQueue(t *testing.T) {
+	env := contractEnv(t, nil)
+	ctx := context.Background()
+	jobs, err := env.Queue("jobs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Leftovers of earlier runs against the same server.
+	for {
+		left, err := jobs.Pull(ctx, &opngw.PullOptions{BatchSize: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) == 0 {
+			break
+		}
+		ids := make([]string, 0, len(left))
+		for _, m := range left {
+			ids = append(ids, m.LeaseID)
+		}
+		if _, _, err := jobs.Ack(ctx, ids, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := jobs.Send(ctx, map[string]string{"run": run}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jobs.SendBatch(ctx, []opngw.QueueMessage{
+		{Body: "zwei", ContentType: opngw.ContentText},
+		{Body: []byte{0, 1}},
+		{Body: 4, Delay: time.Hour},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pulled, err := jobs.Pull(ctx, &opngw.PullOptions{BatchSize: 10, VisibilityTimeout: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pulled) != 3 || pulled[1].Text() != "zwei" || !bytes.Equal(pulled[2].Bytes(), []byte{0, 1}) || pulled[0].Attempts != 1 {
+		t.Fatalf("pulled = %+v", pulled)
+	}
+	var first map[string]string
+	if err := pulled[0].Decode(&first); err != nil || first["run"] != run {
+		t.Fatalf("first = %v %v", first, err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	again, err := jobs.Pull(ctx, nil)
+	if err != nil || len(again) != 3 || again[0].Attempts != 2 {
+		t.Fatalf("again = %+v %v", again, err)
+	}
+	acked, retried, err := jobs.Ack(ctx, []string{again[0].LeaseID, again[1].LeaseID}, []opngw.Retry{{LeaseID: again[2].LeaseID}})
+	if err != nil || acked != 2 || retried != 1 {
+		t.Fatalf("ack = %d %d %v", acked, retried, err)
+	}
+	if acked, _, _ := jobs.Ack(ctx, []string{pulled[0].LeaseID}, nil); acked != 0 {
+		t.Fatalf("stale lease acked %d", acked)
+	}
+	last, err := jobs.Pull(ctx, nil)
+	if err != nil || len(last) != 1 || last[0].Attempts != 3 {
+		t.Fatalf("last = %+v %v", last, err)
+	}
+	if _, _, err := jobs.Ack(ctx, []string{last[0].LeaseID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jobs.Send(ctx, strings.Repeat("x", 140_000), &opngw.SendOptions{ContentType: opngw.ContentText}); !errors.Is(err, opngw.ErrTooLarge) {
+		t.Fatalf("too large: %v", err)
+	}
+	if _, err := env.Queue("config"); !errors.Is(err, opngw.ErrWrongKind) {
+		t.Fatalf("kind: %v", err)
 	}
 }

@@ -75,7 +75,7 @@ test("configuration errors are explicit", async () => {
   expect(() => parseBindings("{")).toThrow(ConfigurationError)
   expect(() => parseBindings('{"x":{}}')).toThrow(/no kind/)
   const e = createEnv({
-    vars: { OPNGW_BINDINGS: '{"q":{"kind":"queue"},"cache":{"kind":"sqlite"}}' },
+    vars: { OPNGW_BINDINGS: '{"q":{"kind":"durable_object"},"cache":{"kind":"sqlite"}}' },
   })
   expect(() => e.q).toThrow(/does not support/)
   await expect(sqlite("cache", e).prepare("SELECT 1").all()).rejects.toThrow(
