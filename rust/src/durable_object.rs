@@ -634,7 +634,16 @@ pub async fn forward_upgrade<B: Send + 'static>(
         head.push_str(&format!("{k}: {}\r\n", v.to_str().unwrap_or_default()));
     }
     head.push_str("\r\n");
-    let mut upstream = tokio::net::TcpStream::connect(authority)
+    // `http://opngw-bindings` has no port: HTTP's.
+    let address = if authority
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+    {
+        authority.to_owned()
+    } else {
+        format!("{authority}:80")
+    };
+    let mut upstream = tokio::net::TcpStream::connect(address)
         .await
         .map_err(|e| Error::unavailable(b, format!("the bindings proxy was not reached: {e}")))?;
     upstream
