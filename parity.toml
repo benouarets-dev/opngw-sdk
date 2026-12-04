@@ -241,6 +241,13 @@ go = { file = "invocations.go", symbols = ["Invocations", "Invocations.Scheduled
 py = { file = "python/src/opngw/invocations.py", symbols = ["Invocations", "Invocations.handle", "Invocations.handle_async", "is_invocation", "ScheduledController", "InvocationResponse", "SCHEDULED_PATH", "QUEUE_PATH", "WORKFLOW_PATH", "TOKEN_VARIABLE"] }
 rs = { files = ["rust/src/invocations.rs", "rust/src/workflows.rs"], symbols = ["MAX_INVOCATION_BODY", "Invocations", "Invocations.handle", "Invocations.scheduled", "Invocations.queue", "Invocations.workflow", "Invocations.workflow_named", "Invocations.token", "is_invocation", "ScheduledController", "InvocationResponse", "SCHEDULED_PATH", "QUEUE_PATH", "WORKFLOW_PATH", "TOKEN_VARIABLE"] }
 
+[features.email]
+description = "email() handlers for received mail (opngw ADR-0111 §6): the message with headers, raw and parsed fields, setReject, forward and reply as the answer to POST /.opngw/v1/email"
+ts = { file = "js/sdk/src/email.ts", symbols = ["EmailMessage", "emailMessage", "EMAIL_PATH"] }
+go = { files = ["email.go", "invocations.go"], symbols = ["EmailMessage", "NewEmailMessage", "EmailMessage.SetReject", "EmailMessage.Forward", "EmailMessage.Reply", "EmailMessage.Answer", "EmailAnswer", "EmailAttachment", "EmailAuth", "EmailForward", "EmailReply", "Invocations.Email"] }
+py = { file = "python/src/opngw/email.py", symbols = ["EmailMessage", "EmailMessage.set_reject", "EmailMessage.forward", "EmailMessage.reply", "EmailAttachment", "EmailAuth", "EMAIL_PATH"] }
+rs = { files = ["rust/src/email.rs", "rust/src/invocations.rs"], symbols = ["EmailMessage", "EmailMessage.set_reject", "EmailMessage.forward", "EmailMessage.reply", "EmailMessage.answer", "EmailAttachment", "EmailAuth", "EmailReply", "EMAIL_PATH", "Invocations.email"] }
+
 [features.invocations-integration]
 description = "Invocations in front of an application of the language's usual server stack"
 ts = { file = "js/sdk/src/invocations.ts", symbols = ["withOpngw", "opngwMiddleware"] }
