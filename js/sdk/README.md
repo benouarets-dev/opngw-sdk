@@ -198,6 +198,67 @@ app.use(opngwMiddleware({ scheduled }))
 
 A failed fire (the handler throws: `500`) is not retried; the next fire is the next attempt.
 
+## Workflows
+
+A `kind: workflow` component is a durable workflow like Cloudflare Workflows (opngw ADR-0087).
+The control plane keeps every step's output, retry, sleep and event, and calls the component
+(`POST /.opngw/v1/workflow`) only when there is work; each call runs `run` from the start and
+returns recorded outputs without running the step again. Keep side effects and anything
+non-deterministic inside `step.do`.
+
+```ts
+import {
+  WorkflowEntrypoint,
+  NonRetryableError,
+  type WorkflowEvent,
+  type WorkflowStep,
+} from "@opngw/sdk"
+
+export class Checkout extends WorkflowEntrypoint<Env, { order: number }> {
+  async run(event: WorkflowEvent<{ order: number }>, step: WorkflowStep) {
+    const reservation = await step.do("reserve", () => reserve(event.payload.order))
+    await step.sleep("cool-off", "10 minutes")
+    const approval = await step.waitForEvent<{ by: string }>("approval", {
+      type: "approved",
+      timeout: "1 day",
+    })
+    return step.do(
+      "pay",
+      { retries: { limit: 5, delay: "30 seconds", backoff: "exponential" } },
+      async () => {
+        if (!reservation.valid) throw new NonRetryableError("reservation expired")
+        return pay(reservation, approval.payload.by)
+      },
+    )
+  }
+}
+```
+
+- In an isolate, `export default Checkout` (or `export default { fetch, workflow: workflowHandler(Checkout) }`)
+  is all it takes. In a container: `handleOpngw(request, { workflows: Checkout })`,
+  `withOpngw({ fetch, workflow: workflowHandler(Checkout) })` or `opngwMiddleware({ workflows: Checkout })`.
+- A step that throws is retried by the engine (its own `retries`, else the component's
+  `workflow.retries`, 10 s growing exponentially); after the limit the step throws
+  `WorkflowStepError` in `run`, which may catch it. `NonRetryableError` skips the retries. An
+  error out of `run` fails the instance. `timeout` bounds one attempt.
+- `step.waitForEvent` returns `{ type, payload }`; after its timeout it throws
+  `WorkflowStepError("timeout")`. Events come from `POST …/instances/{id}/events`.
+- Step outputs are JSON (a `Date` comes back as a string, also on the first run); at most
+  1 MiB each. Steps run in parallel with `Promise.all` keep their outputs.
+
+`@opngw/sdk/testing` has a local engine with a virtual clock for tests:
+
+```ts
+import { WorkflowTestEngine } from "@opngw/sdk/testing"
+
+const engine = new WorkflowTestEngine({ workflow: new Checkout(ctx, env) })
+const instance = engine.create({ order: 7 })
+await instance.run() // runs until it waits for "approved"; sleeps pass at once
+instance.sendEvent("approved", { by: "ada" })
+await instance.run()
+expect(instance.status).toBe("complete")
+```
+
 ## Frameworks
 
 **Next.js route handler** (`app/api/carts/[id]/route.ts`). Keep one `env` per process; route

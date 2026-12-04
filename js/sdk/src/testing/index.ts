@@ -373,3 +373,12 @@ export async function startMockBindingsServer(
     },
   }
 }
+
+export {
+  WorkflowTestEngine,
+  WorkflowTestInstance,
+  type TestWorkflowStep,
+  type WorkflowCaller,
+  type WorkflowInstanceStatus,
+  type WorkflowTestEngineOptions,
+} from "./workflow-engine.js"

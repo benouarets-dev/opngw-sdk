@@ -10,6 +10,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { env as defaultEnv } from "./env.js"
+import { workflowHandler, type WorkflowClass } from "./workflows.js"
 
 /** Path of a cron fire. */
 export const SCHEDULED_PATH = "/.opngw/v1/scheduled"
@@ -69,7 +70,12 @@ export interface ExportedHandler<E = unknown> {
 export interface InvocationOptions<E = unknown> {
   /** Called for cron fires. */
   scheduled?: ScheduledHandler<E> | undefined
-  /** Called for workflow calls with the call's body; its result is the answer. */
+  /**
+   * The component's workflow class (a `WorkflowEntrypoint`), or several by workflow name; the SDK
+   * replays and answers each call.
+   */
+  workflows?: WorkflowClass<E> | Record<string, WorkflowClass<E>> | undefined
+  /** A lower-level workflow handler: gets the call's body, its result is the answer. */
   workflow?: WorkflowCallHandler<E> | undefined
   /** The `env` handlers get; default the SDK's `env` (the environment's bindings). */
   env?: E
@@ -154,7 +160,7 @@ async function readBody(request: Request): Promise<Record<string, unknown> | Res
 
 /**
  * Answers opngw's invocations: `POST /.opngw/v1/scheduled` calls `options.scheduled`,
- * `POST /.opngw/v1/workflow` calls `options.workflow`. Returns `null` for every other request,
+ * `POST /.opngw/v1/workflow` runs `options.workflows` (or calls `options.workflow`). Returns `null` for every other request,
  * which the application answers itself.
  *
  * The bearer token is compared in constant time with `OPNGW_INVOCATION_TOKEN`; a missing or
@@ -199,10 +205,12 @@ export async function handleOpngw<E = typeof defaultEnv>(
       await settle()
       return Response.json({ ok: true })
     }
-    if (!options.workflow) {
+    const workflow =
+      options.workflow ?? (options.workflows ? workflowHandler(options.workflows) : undefined)
+    if (!workflow) {
       return problem(501, "no_handler", "this component has no workflow handler")
     }
-    const answer = await options.workflow(body, env, ctx)
+    const answer = await workflow(body, env, ctx)
     await settle()
     return Response.json(answer)
   } catch (error) {
