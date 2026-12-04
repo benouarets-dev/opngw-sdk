@@ -27,6 +27,7 @@ dsn = env.postgres("db").connection_string()
 config = env.kv("config")  # like Workers KV
 config.put("flags", '{"beta": true}', expiration_ttl=3600, metadata={"by": "ops"})
 flags = config.get("flags", cache_ttl=60).json()  # KeyNotFoundError when missing
+both = config.get_many(["flags", "limits"])  # up to 100 keys; None when missing
 
 env.queue("jobs").send({"order": 7})  # like Cloudflare Queues
 

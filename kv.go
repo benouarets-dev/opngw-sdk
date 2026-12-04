@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -172,6 +173,42 @@ func (k *KV) Get(ctx context.Context, key string, opts *KVGetOptions) (*KVValue,
 		if seconds, err := strconv.ParseInt(x, 10, 64); err == nil {
 			out.Expiration = time.Unix(seconds, 0).UTC()
 		}
+	}
+	return out, nil
+}
+
+// GetMany reads up to 100 keys at once (Workers KV's get with an array of keys), concurrently.
+// A missing or expired key maps to nil; any other error fails the call.
+func (k *KV) GetMany(ctx context.Context, keys []string, opts *KVGetOptions) (map[string]*KVValue, error) {
+	if len(keys) > 100 {
+		return nil, invalid(k.name, "GetMany takes at most 100 keys")
+	}
+	type got struct {
+		key   string
+		value *KVValue
+		err   error
+	}
+	results := make(chan got, len(keys))
+	for _, key := range keys {
+		go func() {
+			v, err := k.Get(ctx, key, opts)
+			if errors.Is(err, ErrKeyNotFound) {
+				v, err = nil, nil
+			}
+			results <- got{key, v, err}
+		}()
+	}
+	out := make(map[string]*KVValue, len(keys))
+	var first error
+	for range keys {
+		r := <-results
+		if r.err != nil && first == nil {
+			first = r.err
+		}
+		out[r.key] = r.value
+	}
+	if first != nil {
+		return nil, first
 	}
 	return out, nil
 }

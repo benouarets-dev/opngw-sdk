@@ -90,6 +90,7 @@ await env.files.put("a.txt", "hello", {
 })
 await env.files.delete(["a.txt", "b.txt"])
 const page = await env.files.list({ prefix: "receipts/", delimiter: "/", limit: 100 }) // { objects, delimitedPrefixes, truncated, cursor }
+for await (const object of env.files.listAll({ prefix: "receipts/" })) console.log(object.key) // every page
 ```
 
 `put` accepts strings, `ArrayBuffer`, typed arrays, `Blob` and `ReadableStream`. Streams are sent

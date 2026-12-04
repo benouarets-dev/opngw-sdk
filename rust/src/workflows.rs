@@ -231,6 +231,47 @@ impl Workflow {
     }
 }
 
+/// A workflow as a type of its own, like `WorkflowEntrypoint` in TypeScript and Python and
+/// the `Workflow` interface in Go; [`Workflow::from_entrypoint`] serves it.
+///
+/// ```no_run
+/// use opngw::workflows::{Step, Workflow, WorkflowEntrypoint, WorkflowEvent};
+///
+/// struct Checkout { shop: String }
+///
+/// impl WorkflowEntrypoint for Checkout {
+///     type Output = String;
+///     async fn run(&self, event: WorkflowEvent, step: Step) -> Result<String, opngw::BoxError> {
+///         let shop = self.shop.clone();
+///         let id: String = step.run("reserve", move || async move { Ok::<_, opngw::BoxError>(shop) }).await?;
+///         Ok(id)
+///     }
+/// }
+/// let workflow = Workflow::from_entrypoint(Checkout { shop: "berlin".into() });
+/// ```
+pub trait WorkflowEntrypoint: Send + Sync + 'static {
+    /// What completes the instance.
+    type Output: Serialize;
+
+    /// Runs the workflow; an error fails the instance.
+    fn run(
+        &self,
+        event: WorkflowEvent,
+        step: Step,
+    ) -> impl Future<Output = Result<Self::Output, BoxError>> + Send;
+}
+
+impl Workflow {
+    /// A workflow from a [`WorkflowEntrypoint`].
+    pub fn from_entrypoint<W: WorkflowEntrypoint>(entrypoint: W) -> Self {
+        let entrypoint = Arc::new(entrypoint);
+        Self::new(move |event, step| {
+            let entrypoint = entrypoint.clone();
+            async move { entrypoint.run(event, step).await }
+        })
+    }
+}
+
 /// The durable points of a workflow. Cheap to clone; steps may run concurrently
 /// (`tokio::join!`).
 #[derive(Clone)]

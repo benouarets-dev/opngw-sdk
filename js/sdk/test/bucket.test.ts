@@ -254,6 +254,9 @@ describe.each(variants)("bucket binding over %s", (_label, makeEnv) => {
       cursor = page.truncated ? page.cursor : undefined
     } while (cursor)
     expect(keys).toEqual(["l/a.txt", "l/b.txt", "l/c/d.txt", "l/c/e.txt", "l/f.txt"])
+    const all: string[] = []
+    for await (const o of files.listAll({ prefix: "l/", limit: 2 })) all.push(o.key)
+    expect(all).toEqual(keys)
     await expect(files.list({ limit: 0 })).rejects.toBeInstanceOf(InvalidRequestError)
   })
 })

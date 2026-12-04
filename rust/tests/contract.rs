@@ -817,6 +817,12 @@ async fn kv() {
             .await
             .unwrap();
     }
+    let many = config
+        .get_many(&[&k("user/2"), &k("nothing")], KvGet::default())
+        .await
+        .unwrap();
+    assert_eq!(&many[&k("user/2")].as_ref().unwrap().value[..], b"user/2");
+    assert!(many[&k("nothing")].is_none());
     let first = config
         .list(&KvList {
             prefix: Some(k("user/")),

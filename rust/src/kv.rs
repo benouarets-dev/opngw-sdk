@@ -25,7 +25,7 @@ use http::Method;
 use serde_json::Value as Json;
 
 use crate::env::{BindingConfig, Env};
-use crate::error::{Error, Result};
+use crate::error::{Error, OptionalExt, Result};
 use crate::rpc::{Call, decode_json, read_body, send_ok};
 use crate::util;
 
@@ -179,7 +179,7 @@ impl Kv {
     }
 
     /// Reads a value; a missing or expired key is [`ErrorKind::KeyNotFound`](crate::ErrorKind::KeyNotFound)
-    /// (use [`OptionalExt::optional`](crate::OptionalExt::optional) for an `Option`).
+    /// (use [`OptionalExt::optional`] for an `Option`).
     pub async fn get(&self, key: &str, options: GetOptions) -> Result<KvValue> {
         let path = self.key_path(key)?;
         let mut query = None;
@@ -215,6 +215,36 @@ impl Kv {
             metadata,
             expiration,
         })
+    }
+
+    /// Reads up to 100 keys at once (Workers KV's `get` with an array of keys), concurrently;
+    /// a missing or expired key maps to `None`, any other error fails the call.
+    pub async fn get_many(
+        &self,
+        keys: &[&str],
+        options: GetOptions,
+    ) -> Result<std::collections::HashMap<String, Option<KvValue>>> {
+        if keys.len() > 100 {
+            return Err(Error::invalid(self.b(), "get_many takes at most 100 keys"));
+        }
+        let tasks: Vec<_> = keys
+            .iter()
+            .map(|key| {
+                let (kv, key, options) = (self.clone(), key.to_string(), options.clone());
+                tokio::spawn(async move {
+                    let value = kv.get(&key, options).await.optional();
+                    (key, value)
+                })
+            })
+            .collect();
+        let mut out = std::collections::HashMap::with_capacity(keys.len());
+        for task in tasks {
+            let (key, value) = task
+                .await
+                .map_err(|e| Error::unavailable(self.b(), format!("a read failed: {e}")))?;
+            out.insert(key, value?);
+        }
+        Ok(out)
     }
 
     /// Stores `value` (at most 2 MiB) under `key`; the last write wins.

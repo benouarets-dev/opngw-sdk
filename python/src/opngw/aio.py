@@ -24,6 +24,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator, Ma
 from typing import Any, ParamSpec, TypeVar
 
 from . import _env
+from ._errors import KeyNotFoundError, invalid
 from ._http import Body, Headers
 from .bucket import Bucket, HTTPMetadata, Listing, Object, ObjectBody, PutBody, Range
 from .kv import KV, KVList, KVValue, Seconds
@@ -314,6 +315,22 @@ class AsyncKV:
 
     async def get(self, key: str, *, cache_ttl: Seconds | None = None) -> KVValue:
         return await _thread(functools.partial(self.sync.get, key, cache_ttl=cache_ttl))
+
+    async def get_many(
+        self, keys: Sequence[str], *, cache_ttl: Seconds | None = None
+    ) -> dict[str, KVValue | None]:
+        """Reads up to 100 keys concurrently; a missing key maps to ``None``."""
+        if len(keys) > 100:
+            raise invalid(self.name, "get_many takes at most 100 keys")
+
+        async def one(key: str) -> KVValue | None:
+            try:
+                return await self.get(key, cache_ttl=cache_ttl)
+            except KeyNotFoundError:
+                return None
+
+        values = await asyncio.gather(*(one(k) for k in keys))
+        return dict(zip(keys, values, strict=True))
 
     async def put(
         self,

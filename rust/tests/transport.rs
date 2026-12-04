@@ -256,6 +256,22 @@ async fn error_codes_from_body_header_and_status() {
         .await
         .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::KeyNotFound);
+    let many = env
+        .kv("config")
+        .unwrap()
+        .get_many(&["a", "b"], KvGet::default())
+        .await
+        .unwrap();
+    assert_eq!((many.len(), many["a"].is_none()), (2, true));
+    let keys: Vec<String> = (0..101).map(|i| i.to_string()).collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let e = env
+        .kv("config")
+        .unwrap()
+        .get_many(&keys, KvGet::default())
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid);
     let e = env
         .kv("config")
         .unwrap()

@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote, urlencode
 
-from ._errors import invalid, too_large
+from ._errors import KeyNotFoundError, invalid, too_large
 from ._http import Call, Response, decode_json, response_error
 
 if TYPE_CHECKING:
@@ -140,6 +141,21 @@ class KV:
             except ValueError:
                 metadata = None
         return KVValue(value, metadata, _from_epoch(response.headers.get(_EXPIRATION_HEADER)))
+
+    def get_many(
+        self, keys: Sequence[str], *, cache_ttl: Seconds | None = None
+    ) -> dict[str, KVValue | None]:
+        """Reads up to 100 keys at once (Workers KV's ``get`` with a list of keys); a missing or
+        expired key maps to ``None``."""
+        if len(keys) > 100:
+            raise invalid(self.name, "get_many takes at most 100 keys")
+        out: dict[str, KVValue | None] = {}
+        for key in keys:
+            try:
+                out[key] = self.get(key, cache_ttl=cache_ttl)
+            except KeyNotFoundError:
+                out[key] = None
+        return out
 
     def put(
         self,

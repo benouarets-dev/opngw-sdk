@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 
 import pytest
 from conftest import Answer, FakeProxy, Request, error
 
 import opngw
+
+
+def kv_env_async(proxy: FakeProxy) -> opngw.aio.AsyncKV:
+    return proxy.env({"config": {"kind": "kv"}}).aio.kv("config")
 
 
 def test_kv(proxy: FakeProxy) -> None:
@@ -61,6 +66,15 @@ def test_kv(proxy: FakeProxy) -> None:
         kv.get("missing")
     with pytest.raises(opngw.KeyNotFoundError):
         kv.get("bare")
+    many = kv.get_many(["k", "missing"])
+    assert many["missing"] is None
+    assert many["k"] is not None
+    assert many["k"].value == b"\x00\x01"
+    with pytest.raises(opngw.InvalidRequestError):
+        kv.get_many([str(i) for i in range(101)])
+    async_many = asyncio.run(kv_env_async(proxy).get_many(["missing", "k"]))
+    assert list(async_many) == ["missing", "k"]
+    assert async_many["missing"] is None
     with pytest.raises(opngw.InvalidRequestError):
         kv.get("k", cache_ttl=10)
     with pytest.raises(opngw.InvalidRequestError):

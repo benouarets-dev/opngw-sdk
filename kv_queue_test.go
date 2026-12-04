@@ -69,6 +69,13 @@ func TestKVCalls(t *testing.T) {
 	if string(v.Value) != "value" || string(v.Metadata) != `{"plan":"proé"}` || v.Expiration.Unix() != 1900000000 {
 		t.Fatalf("value = %+v", v)
 	}
+	many, err := config.GetMany(ctx, []string{"a", "missing"}, nil)
+	if err != nil || len(many) != 2 || many["missing"] != nil || string(many["a"].Value) != "value" {
+		t.Fatalf("GetMany = %+v, %v", many, err)
+	}
+	if _, err := config.GetMany(ctx, make([]string, 101), nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("GetMany(101) = %v", err)
+	}
 	if got := (*seen)[0]; got.RawPath != "/v1/kv/config/values/user%2F1%20%C3%A4" || got.Query.Get("cache_ttl") != "60" {
 		t.Fatalf("request = %+v", got)
 	}

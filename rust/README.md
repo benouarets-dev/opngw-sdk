@@ -52,6 +52,7 @@ async fn demo() -> opngw::Result<()> {
         ..Default::default()
     }).await?;
     let flags = config.get("flags", Default::default()).await.optional()?; // None when missing
+    let some = config.get_many(&["a", "b"], Default::default()).await?;  // up to 100 keys
 
     // Queues, like Cloudflare Queues.
     env.queue("jobs")?.send_json(&serde_json::json!({ "order": 7 })).await?;
@@ -100,7 +101,8 @@ in a task of its own and is replayed from its recorded output afterwards; `sleep
 no longer polled (the `.await` of the suspending step never returns), steps already running
 finish first, and the answer goes back to the engine. Keep side effects inside steps. A step out
 of retries returns `StepError` at its place (`is_timeout()` for a wait that ran out); return
-`NonRetryableError` from a step to fail it without retries. See
+`NonRetryableError` from a step to fail it without retries. A workflow can also be a type of its
+own (`impl WorkflowEntrypoint for Checkout`, served by `Workflow::from_entrypoint`). See
 [`examples/axum.rs`](examples/axum.rs).
 
 ## Notes

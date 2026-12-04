@@ -426,6 +426,20 @@ export class BucketBinding {
     if (page.cursor !== undefined) listing.cursor = page.cursor
     return listing
   }
+
+  /**
+   * Every object, page by page (`limit` per page), starting at `cursor`: `for await (const o of
+   * bucket.listAll({ prefix }))`. Like Go's `Bucket.All` and Python's `list_all`.
+   */
+  async *listAll(options: BucketListOptions = {}): AsyncGenerator<BucketObject, void, undefined> {
+    let cursor = options.cursor
+    for (;;) {
+      const page = await this.list({ ...options, ...(cursor !== undefined ? { cursor } : {}) })
+      yield* page.objects
+      if (!page.truncated || page.cursor === undefined) return
+      cursor = page.cursor
+    }
+  }
 }
 
 /** The bucket backend over the bindings RPC. */
