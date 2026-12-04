@@ -20,7 +20,8 @@
 // isolates; a container sees the entry, but [Env.DurableObject] fails with [ErrUnsupported].
 //
 // [Invocations] answers the calls opngw makes to a component (opngw ADR-0087): cron fires
-// (Scheduled) and durable workflows ([Workflow], with [Do], [Step.Sleep], [Step.SleepUntil] and
+// (Scheduled), queue batches ([MessageBatch]), received mail ([EmailMessage], ADR-0111) and
+// durable workflows ([Workflow], with [Do], [Step.Sleep], [Step.SleepUntil] and
 // [WaitForEvent], like Cloudflare Workflows), checking OPNGW_INVOCATION_TOKEN.
 //
 // Every call takes a context. Errors are *[Error] values with the RPC code and HTTP status;

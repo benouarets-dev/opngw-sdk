@@ -150,6 +150,7 @@ export {
   SCHEDULED_PATH,
   WORKFLOW_PATH,
   QUEUE_PATH,
+  EMAIL_PATH,
   TOKEN_VARIABLE,
   MAX_INVOCATION_BODY,
   type ScheduledController,
@@ -159,8 +160,22 @@ export {
   type FetchHandler,
   type InvocationOptions,
   type QueueHandler,
+  type EmailHandler,
   type WorkflowCallHandler,
 } from "./invocations.js"
+export {
+  EmailMessage,
+  emailMessage,
+  type EmailAnswer,
+  type EmailAttachment,
+  type EmailAuth,
+  type EmailForwardCall,
+  type EmailReply,
+  type EmailReplyCall,
+  type ForwardableEmailMessage,
+  type ParsedEmail,
+  type RawEmail,
+} from "./email.js"
 export {
   WorkflowEntrypoint,
   NonRetryableError,

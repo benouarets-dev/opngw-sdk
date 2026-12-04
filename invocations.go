@@ -1,8 +1,8 @@
 package opngw
 
-// The calls opngw makes to a component (opngw ADR-0087, ADR-0090): cron fires
-// (POST /.opngw/v1/scheduled), workflow calls (POST /.opngw/v1/workflow) and queue batches
-// (POST /.opngw/v1/queue). The runner sends them to the component's own
+// The calls opngw makes to a component (opngw ADR-0087, ADR-0090, ADR-0111): cron fires
+// (POST /.opngw/v1/scheduled), workflow calls (POST /.opngw/v1/workflow), queue batches
+// (POST /.opngw/v1/queue) and received mail (POST /.opngw/v1/email). The runner sends them to the component's own
 // port, never through a route, with authorization: Bearer $OPNGW_INVOCATION_TOKEN.
 
 import (
@@ -59,6 +59,10 @@ type Invocations struct {
 	// ADR-0090). Messages it neither acknowledged nor retried are acknowledged when it returns
 	// nil and retried when it returns an error.
 	Queue func(ctx context.Context, batch *MessageBatch) error
+	// Email is called for received mail (triggers.email: true, ADR-0111 §6). The message's
+	// SetReject, Forward and Reply calls become the answer when it returns nil; an error is a
+	// temporary failure (the sender delivers again, so a message may be handled more than once).
+	Email func(ctx context.Context, message *EmailMessage) error
 	// Token is the expected token; default the variable OPNGW_INVOCATION_TOKEN.
 	Token string
 	// Next answers every request that is not an invocation; nil answers 404.
@@ -68,7 +72,8 @@ type Invocations struct {
 // IsInvocation reports whether r is one of opngw's invocations (by method and path only).
 func IsInvocation(r *http.Request) bool {
 	return r.Method == http.MethodPost &&
-		(r.URL.Path == ScheduledPath || r.URL.Path == WorkflowPath || r.URL.Path == QueuePath)
+		(r.URL.Path == ScheduledPath || r.URL.Path == WorkflowPath || r.URL.Path == QueuePath ||
+			r.URL.Path == EmailPath)
 }
 
 func problem(w http.ResponseWriter, status int, code, message string) {
@@ -124,6 +129,8 @@ func (h *Invocations) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.scheduled(w, r, fields)
 	case QueuePath:
 		h.queue(w, r, body)
+	case EmailPath:
+		h.email(w, r, body)
 	default:
 		h.workflow(w, r, body, fields)
 	}
@@ -142,6 +149,26 @@ func (h *Invocations) queue(w http.ResponseWriter, r *http.Request, body []byte)
 	err = safely(func() error { return h.Queue(r.Context(), batch) })
 	w.Header().Set("content-type", "application/json")
 	_ = json.NewEncoder(w).Encode(batch.Answer(err))
+}
+
+func (h *Invocations) email(w http.ResponseWriter, r *http.Request, body []byte) {
+	if h.Email == nil {
+		problem(w, http.StatusNotImplemented, "no_handler", "this component has no email handler")
+		return
+	}
+	message, err := NewEmailMessage(body)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad_request", "the body is not a received message")
+		return
+	}
+	if err := safely(func() error { return h.Email(r.Context(), message) }); err != nil {
+		problem(w, http.StatusInternalServerError, "failed", errorText(err))
+		return
+	}
+	w.Header().Set("content-type", "application/json")
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(message.Answer())
 }
 
 func (h *Invocations) scheduled(w http.ResponseWriter, r *http.Request, fields map[string]json.RawMessage) {

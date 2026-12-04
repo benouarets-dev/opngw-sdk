@@ -1,11 +1,14 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { afterEach, describe, expect, it } from "vitest"
+import { EmailMessage } from "../src/email.js"
 import {
+  EMAIL_PATH,
   handleOpngw,
   opngwMiddleware,
   sameToken,
   withOpngw,
+  type EmailHandler,
   type ScheduledController,
 } from "../src/invocations.js"
 
@@ -200,5 +203,102 @@ describe("opngwMiddleware", () => {
       body: "{}",
     })
     expect(refused.status).toBe(401)
+  })
+})
+
+describe("email", () => {
+  const mail = (subject: string) => ({
+    version: 1,
+    id: "m1",
+    from: "alice@example.org",
+    to: "orders+42@example.com",
+    domain: "example.com",
+    received_at: "2026-12-04T10:00:00Z",
+    headers: [
+      ["Subject", subject],
+      ["Bad Name", "x"],
+    ],
+    subject,
+    message_id: "<abc@example.org>",
+    text: "hello",
+    attachments: [{ filename: "a.pdf", content_type: "application/pdf", size: 3 }],
+    raw: "U3ViamVjdDogT3JkZXIgNDINCg0KaGVsbG8=",
+    raw_size: 26,
+    truncated: false,
+    auth: { spf: "pass", dkim: "pass", dmarc: "pass", dmarc_policy: "none" },
+  })
+  const handler: EmailHandler<{ name: string }> = async (message, env) => {
+    const subject = message.headers.get("subject")
+    if (subject === "spam") return message.setReject("no spam")
+    if (subject === "boom") throw new Error("mail boom")
+    if (subject === "raw") {
+      return message.reply(
+        new EmailMessage(message.to, message.from, new Response("Subject: x\r\n\r\nhi").body!),
+      )
+    }
+    const raw = await new Response(message.raw).text()
+    await message.forward("me@example.net", { "X-Ticket": `${raw.length}` })
+    await expect(message.forward("x@example.net", { Subject: "no" })).rejects.toThrow(/X- headers/)
+    await message.reply({
+      subject: `Re: ${message.parsed.subject}`,
+      text: `${message.from}>${message.to}:${message.rawSize}:${message.parsed.auth.dmarc}:${env.name}`,
+      headers: { "X-Ref": message.parsed.messageId ?? "" },
+    })
+    await expect(message.reply({ text: "twice" })).rejects.toThrow(/once/)
+    expect(message.parsed.attachments).toEqual([
+      { filename: "a.pdf", contentType: "application/pdf", size: 3 },
+    ])
+    expect(message.parsed.receivedAt?.toISOString()).toBe("2026-12-04T10:00:00.000Z")
+  }
+  const call = (subject: string, token: string | null = TOKEN) =>
+    handleOpngw(fire(mail(subject), token, EMAIL_PATH), {
+      token: TOKEN,
+      env: { name: "jobs" },
+      email: handler,
+    })
+
+  it("answers with the handler's forwards and reply", async () => {
+    const answer = await call("Order 42")
+    expect(answer?.status).toBe(200)
+    expect(await answer?.json()).toEqual({
+      forward: [{ to: "me@example.net", headers: { "X-Ticket": "26" } }],
+      reply: [
+        {
+          subject: "Re: Order 42",
+          text: "alice@example.org>orders+42@example.com:26:pass:jobs",
+          headers: { "X-Ref": "<abc@example.org>" },
+        },
+      ],
+    })
+  })
+
+  it("answers a raw reply as base64, a reject alone and a throw as 500", async () => {
+    expect(await (await call("raw"))?.json()).toEqual({
+      reply: [{ raw: "U3ViamVjdDogeA0KDQpoaQ==" }],
+    })
+    expect(await (await call("spam"))?.json()).toEqual({ reject: "no spam" })
+    const failed = await call("boom")
+    expect(failed?.status).toBe(500)
+    expect(await failed?.text()).toContain("mail boom")
+    expect((await call("x", "nope"))?.status).toBe(401)
+  })
+
+  it("answers {} when the handler does nothing, 501 without one", async () => {
+    const quiet = await handleOpngw(fire(mail("x"), TOKEN, EMAIL_PATH), {
+      token: TOKEN,
+      email() {},
+    })
+    expect(await quiet?.json()).toEqual({})
+    const none = await handleOpngw(fire(mail("x"), TOKEN, EMAIL_PATH), { token: TOKEN })
+    expect(none?.status).toBe(501)
+  })
+
+  it("is served by withOpngw from the module's email export", async () => {
+    const worker = withOpngw<{ name: string }>(
+      { email: handler },
+      { token: TOKEN, env: { name: "w" } },
+    )
+    const answer = await worker(fire(mail("spam"), TOKEN, EMAIL_PATH))
+    expect(await answer.json()).toEqual({ reject: "no spam" })
   })
 })

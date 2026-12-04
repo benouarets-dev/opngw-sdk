@@ -222,3 +222,97 @@ def test_wsgi() -> None:
     assert call(inv.wsgi(), "GET", "/", b"")[0] == "404 Not Found"
     status, _ = call(opngw.Invocations(token="s3cret").wsgi(), "POST", opngw.SCHEDULED_PATH, b"{}")
     assert status == "501 Not Implemented"
+
+
+def mail(subject: str) -> bytes:
+    return body(
+        {
+            "version": 1,
+            "id": "m1",
+            "from": "alice@example.org",
+            "to": "orders+42@example.com",
+            "domain": "example.com",
+            "received_at": "2026-12-04T10:00:00Z",
+            "headers": [["Subject", subject]],
+            "subject": "Order 42",
+            "message_id": "<abc@example.org>",
+            "text": "hello",
+            "attachments": [{"filename": "a.pdf", "content_type": "application/pdf", "size": 3}],
+            "raw": "U3ViamVjdDogT3JkZXIgNDINCg0KaGVsbG8=",
+            "raw_size": 26,
+            "truncated": False,
+            "auth": {"spf": "pass", "dkim": "pass", "dmarc": "pass", "dmarc_policy": "none"},
+        }
+    )
+
+
+def on_mail(message: opngw.EmailMessage) -> None:
+    subject = message.header("subject")
+    if subject == "spam":
+        message.set_reject("no spam")
+        message.forward("me@example.net")
+        return
+    if subject == "boom":
+        raise RuntimeError("mail boom")
+    if subject == "raw":
+        message.reply(raw="Subject: x\r\n\r\nhi")
+        return
+    message.forward("me@example.net", {"X-Ticket": str(len(message.raw))})
+    with pytest.raises(ValueError, match="X- headers"):
+        message.forward("x@example.net", {"Subject": "no"})
+    message.reply(
+        subject=f"Re: {message.subject}",
+        text=f"{message.from_}>{message.to}:{message.raw_size}:{message.auth.dmarc}",
+        headers={"X-Ref": message.message_id or ""},
+    )
+    with pytest.raises(RuntimeError, match="once"):
+        message.reply(text="twice")
+    assert message.attachments == [opngw.EmailAttachment("application/pdf", 3, "a.pdf")]
+    assert message.received_at is not None
+    assert message.received_at.year == 2026
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_email(use_async: bool) -> None:
+    async def async_on_mail(message: opngw.EmailMessage) -> None:
+        on_mail(message)
+
+    inv = opngw.Invocations(email=async_on_mail if use_async else on_mail, token="s3cret")
+
+    def call(subject: str) -> opngw.InvocationResponse:
+        if use_async:
+            answer = asyncio.run(inv.handle_async("POST", opngw.EMAIL_PATH, AUTH, mail(subject)))
+        else:
+            answer = inv.handle("POST", opngw.EMAIL_PATH, AUTH, mail(subject))
+        assert answer is not None
+        return answer
+
+    answer = call("Order 42")
+    assert (answer.status, answer.json()) == (
+        200,
+        {
+            "forward": [{"to": "me@example.net", "headers": {"X-Ticket": "26"}}],
+            "reply": [
+                {
+                    "subject": "Re: Order 42",
+                    "text": "alice@example.org>orders+42@example.com:26:pass",
+                    "headers": {"X-Ref": "<abc@example.org>"},
+                }
+            ],
+        },
+    )
+    assert call("raw").json() == {"reply": [{"raw": "U3ViamVjdDogeA0KDQpoaQ=="}]}
+    assert call("spam").json() == {"reject": "no spam"}
+    failed = call("boom")
+    assert failed.status == 500
+    assert "mail boom" in failed.json()["error"]["message"]
+    quiet = opngw.Invocations(email=lambda m: None, token="s3cret")
+    nothing = quiet.handle("POST", opngw.EMAIL_PATH, AUTH, mail("x"))
+    assert nothing is not None
+    assert (nothing.status, nothing.json()) == (200, {})
+    none = opngw.Invocations(token="s3cret").handle("POST", opngw.EMAIL_PATH, AUTH, mail("x"))
+    assert none is not None
+    assert none.status == 501
+    broken = quiet.handle("POST", opngw.EMAIL_PATH, AUTH, body({"raw": "not base64!"}))
+    assert broken is not None
+    assert broken.status == 400

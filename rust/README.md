@@ -3,7 +3,7 @@
 Bindings to the data services of an application's environment on [opngw](https://opngw.com):
 SQLite (like D1), buckets (like R2), PostgreSQL (like Hyperdrive), KV (like Workers KV), queues
 (like Cloudflare Queues), workflows (like Cloudflare Workflows), service bindings, and the
-invocations opngw sends to a component (cron fires, queue batches, workflow calls).
+invocations opngw sends to a component (cron fires, queue batches, received mail, workflow calls).
 
 The crate is `opngw-sdk`, the library `opngw`. Async on tokio, typed rows through serde, the
 same feature set, error codes and version as the TypeScript, Go and Python SDKs of
@@ -70,16 +70,17 @@ async fn demo() -> opngw::Result<()> {
 }
 ```
 
-### Cron, queue consumers and workflows
+### Cron, queue consumers, received mail and workflows
 
-`Invocations` answers `POST /.opngw/v1/scheduled`, `/.opngw/v1/queue` and `/.opngw/v1/workflow`
+`Invocations` answers `POST /.opngw/v1/scheduled`, `/.opngw/v1/queue`, `/.opngw/v1/email` and
+`/.opngw/v1/workflow`
 (token-checked against `OPNGW_INVOCATION_TOKEN` in constant time). Use `handle` from any server,
 or the tower layer (feature `tower`) in axum, hyper or tonic:
 
 ```rust
 use std::time::Duration;
 use opngw::workflows::{Step, StepConfig, Workflow, WorkflowEvent};
-use opngw::{BoxError, Invocations, ScheduledController, queue::MessageBatch};
+use opngw::{BoxError, EmailMessage, EmailReply, Invocations, ScheduledController, queue::MessageBatch};
 
 let checkout = Workflow::new(|event: WorkflowEvent, step: Step| async move {
     let order: u64 = event.params()?;
@@ -91,9 +92,25 @@ let checkout = Workflow::new(|event: WorkflowEvent, step: Step| async move {
 let invocations = Invocations::new()
     .scheduled(|fire: ScheduledController| async move { clean_up(&fire.cron).await })
     .queue(|batch: MessageBatch| async move { ship(&batch).await }) // undecided: ack on Ok, retry on Err
+    .email(|message: EmailMessage| async move { // triggers.email: true (ADR-0111)
+        if message.auth.dmarc == "fail" {
+            message.set_reject("DMARC failed"); // 550 5.7.1 to the sender
+            return Ok::<_, BoxError>(());
+        }
+        message.forward("support@example.net", [("X-Ticket", "42")])?; // a verified destination
+        message.reply(EmailReply::text("Re: your order", "Thanks, got it."))?; // at most once
+        Ok(())
+    })
     .workflow(checkout);
 let app = axum::Router::new().route("/", get(home)).layer(invocations.layer());
 ```
+
+A received message (`EmailMessage`, like Workers' `ForwardableEmailMessage`) has `from` (the
+envelope sender, empty for a bounce), `to`, `headers` (pairs; `header(name)`), `raw`, `raw_size`
+and the parsed `subject`, `message_id`, `text`, `html`, `attachments`, `truncated` and `auth`.
+`forward` takes `X-` headers only, `reply` an `EmailReply` (structured, or `EmailReply::raw` with
+a whole MIME message). They are carried out after the handler returns; an `Err` is a temporary
+failure and the sender delivers again.
 
 `step.run` is `step.do` of the other SDKs (`do` is a keyword in Rust). A step's function runs once
 in a task of its own and is replayed from its recorded output afterwards; `sleep`,

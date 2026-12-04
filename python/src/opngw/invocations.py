@@ -1,8 +1,9 @@
-"""The calls opngw makes to a component (opngw ADR-0087, ADR-0090).
+"""The calls opngw makes to a component (opngw ADR-0087, ADR-0090, ADR-0111).
 
-Cron fires (``POST /.opngw/v1/scheduled``), queue batches (``POST /.opngw/v1/queue``) and
-workflow calls (``POST /.opngw/v1/workflow``). The runner sends them to the component's own port,
-never through a route, with ``authorization: Bearer $OPNGW_INVOCATION_TOKEN``.
+Cron fires (``POST /.opngw/v1/scheduled``), queue batches (``POST /.opngw/v1/queue``), received
+mail (``POST /.opngw/v1/email``) and workflow calls (``POST /.opngw/v1/workflow``). The runner
+sends them to the component's own port, never through a route, with
+``authorization: Bearer $OPNGW_INVOCATION_TOKEN``.
 
 :class:`Invocations` answers them framework-neutrally (:meth:`Invocations.handle`,
 :meth:`Invocations.handle_async`) and as ASGI or WSGI middleware in front of an application::
@@ -24,10 +25,12 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from .email import EMAIL_PATH, EmailMessage
 from .queue import MessageBatch
 from .workflows import is_async_workflow, run_workflow, run_workflow_async
 
 __all__ = [
+    "EMAIL_PATH",
     "MAX_INVOCATION_BODY",
     "QUEUE_PATH",
     "SCHEDULED_PATH",
@@ -47,7 +50,7 @@ TOKEN_VARIABLE = "OPNGW_INVOCATION_TOKEN"  # noqa: S105
 #: The largest body of an invocation, in each direction.
 MAX_INVOCATION_BODY = 1 << 20
 
-_PATHS = (SCHEDULED_PATH, WORKFLOW_PATH, QUEUE_PATH)
+_PATHS = (SCHEDULED_PATH, WORKFLOW_PATH, QUEUE_PATH, EMAIL_PATH)
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,7 @@ class InvocationResponse:
 
 ScheduledHandler = Callable[[ScheduledController], Awaitable[None] | None]
 QueueHandler = Callable[[MessageBatch], Awaitable[None] | None]
+EmailHandler = Callable[[EmailMessage], Awaitable[None] | None]
 
 
 def is_invocation(method: str, path: str) -> bool:
@@ -120,6 +124,7 @@ class Invocations:
         *,
         scheduled: ScheduledHandler | None = None,
         queue: QueueHandler | None = None,
+        email: EmailHandler | None = None,
         workflow: Any = None,
         workflows: Mapping[str, Any] | None = None,
         token: str | None = None,
@@ -128,12 +133,16 @@ class Invocations:
 
         ``queue`` gets a :class:`MessageBatch` for the queues the component consumes
         (``triggers.queues``); messages it neither acknowledged nor retried are acknowledged
-        when it returns and retried when it raises. ``workflow`` runs the component's workflow
+        when it returns and retried when it raises. ``email`` gets an :class:`EmailMessage` for
+        received mail (``triggers.email: true``, ADR-0111); its ``set_reject``, ``forward`` and
+        ``reply`` calls become the answer when it returns, an exception is a temporary failure
+        (the sender delivers again). ``workflow`` runs the component's workflow
         (a function ``run(event, step)`` or an object with ``run``; see :mod:`opngw.workflows`),
         ``workflows`` several by name (``workflow`` wins).
         """
         self.scheduled = scheduled
         self.queue = queue
+        self.email = email
         self.workflow = workflow
         self.workflows = dict(workflows or {})
         self.token = token
@@ -158,6 +167,14 @@ class Invocations:
         if not isinstance(fields, dict):
             return _problem(400, "bad_request", "the body is not a JSON object")
         return fields
+
+    def _email(self, fields: dict[str, Any]) -> EmailMessage | InvocationResponse:
+        if self.email is None:
+            return _problem(501, "no_handler", "this component has no email handler")
+        try:
+            return EmailMessage.from_json(fields)
+        except (ValueError, TypeError):
+            return _problem(400, "bad_request", "the body is not a received message")
 
     def _workflow(self, fields: dict[str, Any]) -> Any:
         if self.workflow is not None:
@@ -208,6 +225,16 @@ class Invocations:
             except Exception as error:
                 failure = error
             return _ok(batch.answer(failure))
+        if path == EMAIL_PATH:
+            message = self._email(fields)
+            if isinstance(message, InvocationResponse):
+                return message
+            assert self.email is not None
+            try:
+                _run_sync(self.email(message))
+            except Exception as error:
+                return _problem(500, "failed", _text(error))
+            return _ok(message.answer())
         workflow = self._workflow(fields)
         if isinstance(workflow, InvocationResponse):
             return workflow
@@ -251,6 +278,16 @@ class Invocations:
             except Exception as error:
                 failure = error
             return _ok(batch.answer(failure))
+        if path == EMAIL_PATH:
+            message = self._email(fields)
+            if isinstance(message, InvocationResponse):
+                return message
+            assert self.email is not None
+            try:
+                await _run_async(self.email, message)
+            except Exception as error:
+                return _problem(500, "failed", _text(error))
+            return _ok(message.answer())
         workflow = self._workflow(fields)
         if isinstance(workflow, InvocationResponse):
             return workflow

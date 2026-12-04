@@ -28,6 +28,7 @@
 pub mod body;
 pub mod bucket;
 pub mod durable_object;
+pub mod email;
 mod env;
 mod error;
 pub mod invocations;
@@ -45,6 +46,7 @@ pub mod workflows;
 
 pub use crate::body::{Body, RequestBody};
 pub use crate::durable_object::{DurableObjectId, DurableObjectNamespace, DurableObjectStub};
+pub use crate::email::{EmailAttachment, EmailAuth, EmailMessage, EmailReply};
 pub use crate::env::{BindingConfig, Env, EnvBuilder, KINDS, parse_bindings, password_variable};
 pub use crate::error::{BoxError, Error, ErrorKind, OptionalExt, Result};
 pub use crate::invocations::{InvocationResponse, Invocations, ScheduledController, is_invocation};

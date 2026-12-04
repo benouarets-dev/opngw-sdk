@@ -13,7 +13,8 @@ package speaks the bindings RPC (version 1) of opngw's ADR-0083 to the host's bi
     env.workflow("checkout").create(id="order-7", params={"order": 7})
 
 Every method has an ``async`` twin in :mod:`opngw.aio` (``opngw.aio.from_env()`` or
-``env.aio``). :class:`Invocations` answers cron fires, queue batches and workflow calls in
+``env.aio``). :class:`Invocations` answers cron fires, queue batches, received mail and
+workflow calls in
 ASGI and WSGI applications; :mod:`opngw.workflows` runs durable workflows.
 """
 
@@ -49,7 +50,9 @@ from ._errors import (
 )
 from ._http import Body, Headers
 from .bucket import Bucket, HTTPMetadata, Listing, Object, ObjectBody, ObjectRange, Range
+from .email import EmailAttachment, EmailAuth, EmailMessage
 from .invocations import (
+    EMAIL_PATH,
     QUEUE_PATH,
     SCHEDULED_PATH,
     TOKEN_VARIABLE,
@@ -87,6 +90,7 @@ from .workflows import (
 __version__ = "0.1.0"
 
 __all__ = [
+    "EMAIL_PATH",
     "KINDS",
     "KV",
     "QUEUE_PATH",
@@ -101,6 +105,9 @@ __all__ = [
     "BusyError",
     "ConfigurationError",
     "ConnInfo",
+    "EmailAttachment",
+    "EmailAuth",
+    "EmailMessage",
     "Env",
     "ExecResult",
     "FullError",

@@ -1,7 +1,8 @@
-//! The calls opngw makes to a component (opngw ADR-0087, ADR-0090).
+//! The calls opngw makes to a component (opngw ADR-0087, ADR-0090, ADR-0111).
 //!
-//! Cron fires (`POST /.opngw/v1/scheduled`), queue batches (`POST /.opngw/v1/queue`) and workflow
-//! calls (`POST /.opngw/v1/workflow`). The runner sends them to the component's own port, never
+//! Cron fires (`POST /.opngw/v1/scheduled`), queue batches (`POST /.opngw/v1/queue`), received
+//! mail (`POST /.opngw/v1/email`, see [`crate::email`]) and workflow calls
+//! (`POST /.opngw/v1/workflow`). The runner sends them to the component's own port, never
 //! through a route, with `authorization: Bearer $OPNGW_INVOCATION_TOKEN`.
 //!
 //! [`Invocations`] answers them framework-neutrally ([`Invocations::handle`]) and, with the
@@ -33,6 +34,8 @@ use bytes::Bytes;
 use http::{HeaderMap, Method};
 use serde_json::{Value as Json, json};
 
+pub use crate::email::EMAIL_PATH;
+use crate::email::EmailMessage;
 use crate::error::BoxError;
 use crate::queue::{MessageBatch, truncate};
 use crate::util;
@@ -99,7 +102,11 @@ impl InvocationResponse {
 
 /// Whether a request is one of opngw's invocations (by method and path only).
 pub fn is_invocation(method: &Method, path: &str) -> bool {
-    method == Method::POST && matches!(path, SCHEDULED_PATH | WORKFLOW_PATH | QUEUE_PATH)
+    method == Method::POST
+        && matches!(
+            path,
+            SCHEDULED_PATH | WORKFLOW_PATH | QUEUE_PATH | EMAIL_PATH
+        )
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -120,6 +127,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 pub struct Invocations {
     scheduled: Option<Handler<ScheduledController>>,
     queue: Option<Handler<MessageBatch>>,
+    email: Option<Handler<EmailMessage>>,
     workflow: Option<Workflow>,
     workflows: HashMap<String, Workflow>,
     token: Option<String>,
@@ -130,6 +138,7 @@ impl fmt::Debug for Invocations {
         f.debug_struct("Invocations")
             .field("scheduled", &self.scheduled.is_some())
             .field("queue", &self.queue.is_some())
+            .field("email", &self.email.is_some())
             .field("workflow", &self.workflow.is_some())
             .field("workflows", &self.workflows.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
@@ -175,6 +184,20 @@ impl Invocations {
         E: Into<BoxError>,
     {
         self.queue = Some(boxed(handler));
+        self
+    }
+
+    /// The handler of received mail (`triggers.email: true`, ADR-0111 §6). The message's
+    /// `set_reject`, `forward` and `reply` calls become the answer when it returns `Ok`; an error
+    /// is a temporary failure (the sender delivers again, so a message may be handled more than
+    /// once).
+    pub fn email<F, Fut, E>(mut self, handler: F) -> Self
+    where
+        F: Fn(EmailMessage) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), E>> + Send + 'static,
+        E: Into<BoxError>,
+    {
+        self.email = Some(boxed(handler));
         self
     }
 
@@ -282,6 +305,26 @@ impl Invocations {
                 };
                 let failure = run_isolated(handler(batch.clone())).await.err();
                 InvocationResponse::json(200, &batch.answer(failure.as_deref()))
+            }
+            EMAIL_PATH => {
+                let Some(handler) = self.email.clone() else {
+                    return InvocationResponse::problem(
+                        501,
+                        "no_handler",
+                        "this component has no email handler",
+                    );
+                };
+                let Ok(message) = EmailMessage::from_json(&fields) else {
+                    return InvocationResponse::problem(
+                        400,
+                        "bad_request",
+                        "the body is not a received message",
+                    );
+                };
+                match run_isolated(handler(message.clone())).await {
+                    Ok(()) => InvocationResponse::json(200, &message.answer()),
+                    Err(e) => InvocationResponse::problem(500, "failed", &e),
+                }
             }
             _ => {
                 let name = fields
@@ -450,6 +493,65 @@ mod tests {
                 401
             );
         }
+    }
+
+    #[tokio::test]
+    async fn email() {
+        let inv = Invocations::new()
+            .token("t")
+            .email(|m: EmailMessage| async move {
+                match m.header("subject") {
+                    Some("spam") => m.set_reject("no spam"),
+                    Some("boom") => return Err::<(), BoxError>("mail boom".into()),
+                    _ => {
+                        m.forward("me@example.net", [("X-Ticket", m.raw.len().to_string())])?;
+                        m.reply(crate::EmailReply::text(
+                            format!("Re: {}", m.subject.as_deref().unwrap_or_default()),
+                            format!("{}>{}:{}", m.from, m.to, m.auth.dmarc),
+                        ))?;
+                    }
+                }
+                Ok(())
+            });
+        let mail = |subject: &str| {
+            json!({
+                "version": 1, "id": "m1", "from": "alice@example.org",
+                "to": "orders+42@example.com", "headers": [["Subject", subject]],
+                "subject": "Order 42", "raw": "U3ViamVjdDogT3JkZXIgNDINCg0KaGVsbG8=",
+                "raw_size": 26, "auth": {"spf": "pass", "dkim": "pass", "dmarc": "pass"}
+            })
+            .to_string()
+        };
+        let post = Method::POST;
+        let call = async |inv: &Invocations, subject: &str| {
+            let r = inv
+                .handle(&post, EMAIL_PATH, &headers("t"), mail(subject).as_bytes())
+                .await
+                .unwrap();
+            (r.status, serde_json::from_slice::<Json>(&r.body).unwrap())
+        };
+        assert_eq!(
+            call(&inv, "Order 42").await,
+            (
+                200,
+                json!({
+                    "forward": [{"to": "me@example.net", "headers": {"X-Ticket": "26"}}],
+                    "reply": [{"subject": "Re: Order 42",
+                               "text": "alice@example.org>orders+42@example.com:pass"}]
+                })
+            )
+        );
+        assert_eq!(
+            call(&inv, "spam").await,
+            (200, json!({"reject": "no spam"}))
+        );
+        let (status, body) = call(&inv, "boom").await;
+        assert_eq!(
+            (status, body["error"]["message"].as_str()),
+            (500, Some("mail boom"))
+        );
+        let (status, _) = call(&Invocations::new().token("t"), "x").await;
+        assert_eq!(status, 501);
     }
 
     #[tokio::test]

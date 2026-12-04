@@ -277,6 +277,50 @@ app.use(opngwMiddleware({ scheduled }))
 
 A failed fire (the handler throws: `500`) is not retried; the next fire is the next attempt.
 
+## Receiving mail (Email Workers-like)
+
+A component with `triggers.email: true` can be the target of an email routing rule with
+`action: worker` (opngw ADR-0111). Each received message arrives as `POST /.opngw/v1/email`;
+in an isolate the module's `email(message, env, ctx)` is called as on Cloudflare Email Workers,
+in a container `handleOpngw`/`withOpngw`/`opngwMiddleware` call `email` the same way:
+
+```ts
+import { EmailMessage, type ForwardableEmailMessage } from "@opngw/sdk"
+
+export default {
+  async email(message: ForwardableEmailMessage, env: Env) {
+    if (message.parsed.auth.dmarc === "fail") return message.setReject("DMARC failed")
+    await env.tickets
+      .prepare("insert into tickets (sender, subject) values (?, ?)")
+      .bind(message.from, message.parsed.subject ?? "")
+      .run()
+    await message.forward("support@example.net", { "X-Ticket": "42" })
+    await message.reply({ subject: `Re: ${message.parsed.subject}`, text: "Thanks, got it." })
+  },
+}
+
+// A whole MIME reply instead: From must be the original recipient.
+await message.reply(new EmailMessage(message.to, message.from, mime))
+```
+
+`message` has `from` (the envelope sender, `""` for a bounce), `to` (the one recipient of this
+call), `headers` (a `Headers`), `raw` (a `ReadableStream` of the whole message), `rawSize` and
+opngw's `parsed` fields: `subject`, `messageId`, `text`, `html`, `attachments` (`filename`,
+`contentType`, `size`), `truncated` (text and HTML left out to fit the 1 MiB call), `auth`
+(`spf`, `dkim`, `dmarc`, `dmarcPolicy`), `domain`, `receivedAt` and `id`.
+
+- `setReject(reason)` answers the sender `550 5.7.1 <reason>`; forwards and the reply are dropped.
+- `forward(rcptTo, headers?)` goes to a **verified destination** of the tenant only, with `X-`
+  headers (not `X-Opngw-`).
+- `reply(message)` (at most once) goes to the envelope sender through opngw's send queue,
+  DKIM-signed, with `In-Reply-To`/`References` set; never to a bounce, an automatic message or a
+  sender whose domain failed DMARC.
+
+Unlike Workers, `forward()` and `reply()` resolve once recorded: opngw carries them out after the
+handler returns. A throw (or a timeout after 60 s) is a temporary failure: the sender delivers
+again, so a handler may see a message more than once. Messages up to about 768 KiB reach the
+handler; larger ones are refused with `552`.
+
 ## Workflows
 
 A `kind: workflow` component is a durable workflow like Cloudflare Workflows (opngw ADR-0087).

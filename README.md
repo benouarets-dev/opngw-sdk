@@ -83,10 +83,21 @@ payments, err := env.Service("payments") // like a Workers service binding
 req, _ := http.NewRequestWithContext(ctx, "POST", "http://payments/charges", body)
 res, err := payments.Do(req)               // or payments.Client(), or as an http.RoundTripper
 
-// Cron fires and durable workflows (POST /.opngw/v1/…, token-checked), the rest to the app:
+// Cron fires, queue batches, received mail and durable workflows (POST /.opngw/v1/…,
+// token-checked), the rest to the app:
 http.ListenAndServe(":8080", &opngw.Invocations{
 	Scheduled: func(ctx context.Context, c opngw.ScheduledController) error { return cleanUp(ctx) },
 	Queue: func(ctx context.Context, b *opngw.MessageBatch) error { return ship(ctx, b) }, // triggers.queues
+	Email: func(ctx context.Context, m *opngw.EmailMessage) error { // triggers.email (ADR-0111)
+		if m.Auth.DMARC == "fail" {
+			m.SetReject("DMARC failed")
+			return nil
+		}
+		if err := m.Forward("support@example.net", map[string]string{"X-Ticket": "42"}); err != nil {
+			return err
+		}
+		return m.Reply(opngw.EmailReply{Subject: "Re: " + m.Subject, Text: "Thanks, got it."})
+	},
 	Workflow: opngw.WorkflowFunc(func(ctx context.Context, ev opngw.WorkflowEvent, step *opngw.Step) (any, error) {
 		id, err := opngw.Do(step, "reserve", reserve) // runs once, replayed afterwards
 		if err != nil {
@@ -129,6 +140,13 @@ http.ListenAndServe(":8080", &opngw.Invocations{
   a step out of retries returns `*StepError` at its place, an error from `Run` fails the
   instance. A suspended step ends its goroutine with `runtime.Goexit` (deferred calls run), so
   steps in goroutines need `defer wg.Done()`. Keep side effects inside steps.
+- **Received mail** (opngw ADR-0111 §6): `Invocations.Email` gets an `*EmailMessage` like
+  Workers' `ForwardableEmailMessage` (`From`, `To`, `Headers`, `Raw`, `RawSize`, and opngw's
+  parsed `Subject`, `MessageID`, `Text`, `HTML`, `Attachments`, `Truncated`, `Auth`).
+  `SetReject(reason)` answers `550 5.7.1`, `Forward(rcptTo, headers)` goes to a verified
+  destination with `X-` headers only, `Reply(EmailReply{…})` (once; structured or `Raw` MIME)
+  goes to the envelope sender through the send queue. They are carried out after the handler
+  returns; an error is a temporary failure and the sender delivers again.
 - **Locally:** `opngw.New(opngw.Options{Bindings: …})`, or `OPNGW_BINDINGS` entries with
   `"connectionString"` (PostgreSQL), `"queryUrl"` and `"token"` (SQLite through a database
   node's query API) or `"target"` (a service binding to a local server).

@@ -59,17 +59,17 @@ loop never blocks, behaviour is identical, and the package stays free of depende
 `min(32, CPUs + 4)` calls run at once (the loop's default executor; raise it with
 `loop.set_default_executor`).
 
-## Cron, queue consumers and workflows
+## Cron, queue consumers, received mail and workflows
 
-opngw calls a component on `POST /.opngw/v1/scheduled`, `/.opngw/v1/queue` and
-`/.opngw/v1/workflow` with `authorization: Bearer $OPNGW_INVOCATION_TOKEN`.
+opngw calls a component on `POST /.opngw/v1/scheduled`, `/.opngw/v1/queue`, `/.opngw/v1/email`
+and `/.opngw/v1/workflow` with `authorization: Bearer $OPNGW_INVOCATION_TOKEN`.
 `opngw.Invocations` answers them, as ASGI or WSGI middleware in front of your application or
 framework-neutrally (`handle(method, path, headers, body)` / `handle_async`). Handlers may be
 `def` or `async def`.
 
 ```python
 import opngw
-from opngw import AsyncStep, MessageBatch, ScheduledController, WorkflowEvent
+from opngw import AsyncStep, EmailMessage, MessageBatch, ScheduledController, WorkflowEvent
 
 
 async def clean_up(controller: ScheduledController) -> None: ...
@@ -81,6 +81,14 @@ async def ship(batch: MessageBatch) -> None:
         message.ack()  # undecided messages: acknowledged on return, retried on an exception
 
 
+def on_mail(message: EmailMessage) -> None:  # triggers.email: true (ADR-0111)
+    if message.auth.dmarc == "fail":
+        message.set_reject("DMARC failed")  # 550 5.7.1 to the sender
+        return
+    message.forward("support@example.net", {"X-Ticket": "42"})  # a verified destination
+    message.reply(subject=f"Re: {message.subject}", text="Thanks, got it.")  # at most once
+
+
 async def checkout(event: WorkflowEvent, step: AsyncStep) -> object:
     reservation = await step.do("reserve", lambda: reserve(event.payload))  # runs once
     await step.sleep("cool-off", "10 minutes")
@@ -90,10 +98,17 @@ async def checkout(event: WorkflowEvent, step: AsyncStep) -> object:
     )
 
 
-invocations = opngw.Invocations(scheduled=clean_up, queue=ship, workflow=checkout)
+invocations = opngw.Invocations(scheduled=clean_up, queue=ship, email=on_mail, workflow=checkout)
 app = invocations.asgi(fastapi_app)  # FastAPI, Starlette, any ASGI app
 flask_app.wsgi_app = invocations.wsgi(flask_app.wsgi_app)  # Flask, any WSGI app
 ```
+
+A received message (`EmailMessage`, like Workers' `ForwardableEmailMessage`) has `from_` (the
+envelope sender, `""` for a bounce), `to`, `headers` (pairs; `header(name)`), `raw` (bytes),
+`raw_size` and the parsed `subject`, `message_id`, `text`, `html`, `attachments`, `truncated`
+and `auth` (SPF, DKIM, DMARC). `forward()` takes `X-` headers only, `reply()` takes `subject`,
+`text`, `html`, `headers` or a whole MIME message as `raw=`. The calls are carried out after the
+handler returns; an exception is a temporary failure and the sender delivers again.
 
 Workflows follow Cloudflare Workflows: `step.do` runs a step once (retries by the engine;
 `config={"retries": {"limit", "delay", "backoff"}, "timeout": …}`, `NonRetryableError` for no

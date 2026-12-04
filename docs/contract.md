@@ -208,14 +208,22 @@ The runner builds workerd's native namespace binding (`idFromName`, `newUniqueId
   that needs an object fails with `ErrorKind::Unsupported` (`unsupported_in_containers`) until
   the proxy routes calls to objects; the module is kept apart so a client can take its place.
 
-## Invocations (cron and workflows)
+## Invocations (cron, queues, mail and workflows)
 
-Not part of the bindings RPC, but the other contract the SDKs implement (ADR-0087, ADR-0090): the
+Not part of the bindings RPC, but the other contract the SDKs implement (ADR-0087, ADR-0090,
+ADR-0111): the
 runner sends `POST /.opngw/v1/scheduled` (`{"cron", "scheduled_time"}`), `POST /.opngw/v1/queue`
 (`{"version": 1, "queue", "messages": [{"id", "timestamp", "attempts", "content_type", "body"}]}`,
 answered `200 {"ack": [id], "retry": [{"id", "delay_seconds"?}], "error"?}`: undecided messages
 are acknowledged after the handler returns and retried after it throws, the first decision per
-message wins; a handler that throws still answers 200 so its explicit acks count) and
+message wins; a handler that throws still answers 200 so its explicit acks count),
+`POST /.opngw/v1/email` (ADR-0111 §6: `{"version": 1, "id", "from", "to", "domain",
+"received_at", "headers": [[name, value]], "subject"?, "message_id"?, "text"?, "html"?,
+"attachments": [{"filename"?, "content_type", "size"}], "raw" (base64), "raw_size", "truncated",
+"auth": {"spf", "dkim", "dmarc", "dmarc_policy"?}}`, answered `200 {"reject"?: reason,
+"forward"?: [{"to", "headers": {X-…}}], "reply"?: [{"subject"?, "text"?, "html"?, "headers"?} |
+{"raw": base64}]}`, `{}` for nothing; a reject leaves out the rest, a second reply and non-`X-`
+forward headers are refused in the SDK, a throw is `500` and the sender retries) and
 `POST /.opngw/v1/workflow`
 (`{"version": 1, "workflow", "instance": {"id", "params", "created_at"}, "steps": {name:
 {"output"} | {"attempts"} | {"error", "attempts"}}}`) to the component with `authorization:

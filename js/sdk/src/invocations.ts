@@ -1,16 +1,17 @@
 /**
- * The calls opngw makes to a component (opngw ADR-0087, ADR-0090): cron fires
- * (`POST /.opngw/v1/scheduled`), workflow calls (`POST /.opngw/v1/workflow`) and queue batches
- * (`POST /.opngw/v1/queue`). The runner sends them to the component's own
+ * The calls opngw makes to a component (opngw ADR-0087, ADR-0090, ADR-0111): cron fires
+ * (`POST /.opngw/v1/scheduled`), workflow calls (`POST /.opngw/v1/workflow`), queue batches
+ * (`POST /.opngw/v1/queue`) and received mail (`POST /.opngw/v1/email`). The runner sends them to the component's own
  * port, never through a route, with `authorization: Bearer $OPNGW_INVOCATION_TOKEN`; requests
  * through public routes never carry the token.
  *
  * In an isolate the runner's entry module answers these paths itself and calls the main
  * module's `scheduled(controller, env, ctx)`, `workflow(body, env, ctx)` and
- * `queue(batch, env, ctx)`, as on Workers. In a
+ * `queue(batch, env, ctx)` and `email(message, env, ctx)`, as on Workers. In a
  * container, {@link handleOpngw}, {@link withOpngw} or {@link opngwMiddleware} answer them.
  */
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { EMAIL_PATH, emailMessage, type ForwardableEmailMessage } from "./email.js"
 import { env as defaultEnv } from "./env.js"
 import { messageBatch, type MessageBatch } from "./queue.js"
 import { workflowHandler, type WorkflowClass } from "./workflows.js"
@@ -21,6 +22,7 @@ export const SCHEDULED_PATH = "/.opngw/v1/scheduled"
 export const WORKFLOW_PATH = "/.opngw/v1/workflow"
 /** Path of a queue batch (ADR-0090). */
 export const QUEUE_PATH = "/.opngw/v1/queue"
+export { EMAIL_PATH }
 /** The variable that holds the invocation token. */
 export const TOKEN_VARIABLE = "OPNGW_INVOCATION_TOKEN"
 /** The largest body of an invocation, in each direction. */
@@ -65,6 +67,17 @@ export type QueueHandler<E = unknown, B = unknown> = (
   ctx: ExecutionContext,
 ) => unknown
 
+/**
+ * An `email` handler, as on Workers (ADR-0111 §6): reject, forward or reply to a received
+ * message. A throw is a temporary failure (the sender delivers again, so a handler may see a
+ * message more than once).
+ */
+export type EmailHandler<E = unknown> = (
+  message: ForwardableEmailMessage,
+  env: E,
+  ctx: ExecutionContext,
+) => unknown
+
 /** A `fetch` handler, as on Workers. */
 export type FetchHandler<E = unknown> = (
   request: Request,
@@ -72,11 +85,15 @@ export type FetchHandler<E = unknown> = (
   ctx: ExecutionContext,
 ) => Response | Promise<Response>
 
-/** A module's default export, as on Workers: `export default { fetch, scheduled, queue, workflow }`. */
+/**
+ * A module's default export, as on Workers: `export default { fetch, scheduled, queue, email,
+ * workflow }`.
+ */
 export interface ExportedHandler<E = unknown> {
   fetch?: FetchHandler<E>
   scheduled?: ScheduledHandler<E>
   queue?: QueueHandler<E>
+  email?: EmailHandler<E>
   workflow?: WorkflowCallHandler<E>
 }
 
@@ -92,6 +109,8 @@ export interface InvocationOptions<E = unknown> {
   workflow?: WorkflowCallHandler<E> | undefined
   /** Called for batches of the queues this component consumes (`triggers.queues`, ADR-0090). */
   queue?: QueueHandler<E> | undefined
+  /** Called for received mail (`triggers.email: true`, ADR-0111 §6). */
+  email?: EmailHandler<E> | undefined
   /** The `env` handlers get; default the SDK's `env` (the environment's bindings). */
   env?: E
   /** The expected token; default `process.env.OPNGW_INVOCATION_TOKEN` at the time of the call. */
@@ -125,13 +144,19 @@ export function errorText(error: unknown): string {
   return message.slice(0, 4096)
 }
 
-/** The invocation kind of a request (`scheduled`, `workflow`, `queue`), or `null` for any other. */
-export function invocationKind(request: Request): "scheduled" | "workflow" | "queue" | null {
+/**
+ * The invocation kind of a request (`scheduled`, `workflow`, `queue`, `email`), or `null` for any
+ * other.
+ */
+export function invocationKind(
+  request: Request,
+): "scheduled" | "workflow" | "queue" | "email" | null {
   if (request.method !== "POST") return null
   const path = new URL(request.url).pathname
   if (path === SCHEDULED_PATH) return "scheduled"
   if (path === WORKFLOW_PATH) return "workflow"
   if (path === QUEUE_PATH) return "queue"
+  if (path === EMAIL_PATH) return "email"
   return null
 }
 
@@ -176,7 +201,9 @@ async function readBody(request: Request): Promise<Record<string, unknown> | Res
 
 /**
  * Answers opngw's invocations: `POST /.opngw/v1/scheduled` calls `options.scheduled`,
- * `POST /.opngw/v1/workflow` runs `options.workflows` (or calls `options.workflow`). Returns `null` for every other request,
+ * `POST /.opngw/v1/workflow` runs `options.workflows` (or calls `options.workflow`),
+ * `POST /.opngw/v1/queue` calls `options.queue` and `POST /.opngw/v1/email` calls
+ * `options.email` and answers with its reject, forwards and reply. Returns `null` for every other request,
  * which the application answers itself.
  *
  * The bearer token is compared in constant time with `OPNGW_INVOCATION_TOKEN`; a missing or
@@ -236,6 +263,15 @@ export async function handleOpngw<E = typeof defaultEnv>(
       }
       return Response.json(answer(false))
     }
+    if (kind === "email") {
+      if (!options.email) {
+        return problem(501, "no_handler", "this component has no email handler")
+      }
+      const { message, answer } = emailMessage(body)
+      await options.email(message, env, ctx)
+      await settle()
+      return Response.json(await answer())
+    }
     const workflow =
       options.workflow ?? (options.workflows ? workflowHandler(options.workflows) : undefined)
     if (!workflow) {
@@ -250,7 +286,7 @@ export async function handleOpngw<E = typeof defaultEnv>(
 }
 
 /**
- * Serves a Workers-style module (`{ fetch, scheduled, queue, workflow }`) in a container: the
+ * Serves a Workers-style module (`{ fetch, scheduled, queue, email, workflow }`) in a container: the
  * returned function answers opngw's invocations with the module's handlers and passes every
  * other request to its `fetch`. For `Bun.serve`, `Deno.serve` and other fetch-style servers.
  *
@@ -261,7 +297,7 @@ export async function handleOpngw<E = typeof defaultEnv>(
  */
 export function withOpngw<E = typeof defaultEnv>(
   handler: ExportedHandler<E>,
-  options: Omit<InvocationOptions<E>, "scheduled" | "workflow" | "queue"> = {},
+  options: Omit<InvocationOptions<E>, "scheduled" | "workflow" | "queue" | "email"> = {},
 ): (request: Request) => Promise<Response> {
   return async (request) => {
     const answer = await handleOpngw(request, {
@@ -269,6 +305,7 @@ export function withOpngw<E = typeof defaultEnv>(
       scheduled: handler.scheduled?.bind(handler),
       workflow: handler.workflow?.bind(handler),
       queue: handler.queue?.bind(handler),
+      email: handler.email?.bind(handler),
     })
     if (answer) return answer
     if (!handler.fetch) return problem(501, "no_handler", "this component has no fetch handler")
@@ -299,7 +336,10 @@ export function opngwMiddleware<E = typeof defaultEnv>(
     const path = (req.url ?? "/").split("?")[0]
     if (
       req.method !== "POST" ||
-      (path !== SCHEDULED_PATH && path !== WORKFLOW_PATH && path !== QUEUE_PATH)
+      (path !== SCHEDULED_PATH &&
+        path !== WORKFLOW_PATH &&
+        path !== QUEUE_PATH &&
+        path !== EMAIL_PATH)
     ) {
       if (next) next()
       else {
