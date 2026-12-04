@@ -93,6 +93,9 @@ var (
 	ErrSQLite error = sentinel("opngw: SQLite error")
 	// ErrNoRows: [Statement.First] found no row.
 	ErrNoRows error = sentinel("opngw: no rows")
+	// ErrUnsupported: the binding exists but this kind of component cannot use it
+	// (unsupported_in_containers: Durable Objects, which only isolates reach; ADR-0091).
+	ErrUnsupported error = sentinel("opngw: unsupported here")
 	// ErrConfiguration: the environment's configuration is missing or invalid
 	// (OPNGW_BINDINGS_URL not set, OPNGW_BINDINGS not valid JSON, …).
 	ErrConfiguration error = sentinel("opngw: configuration")

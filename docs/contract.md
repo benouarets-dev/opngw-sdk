@@ -5,14 +5,15 @@ Decision) in the opngw repository. This page records how the SDKs read it and wh
 differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts` for TypeScript;
 `transport.go` (HTTP and errors) with `sqlite.go`, `bucket.go`, `postgres.go`, `service.go`,
 `kv.go`, `queue.go` and `workflow_binding.go` for Go. KV and queues are ADR-0090's additions
-within v1, workflow bindings ADR-0091's.
+within v1, workflow bindings ADR-0091's; Durable Objects (ADR-0091) are not part of it.
 
 ## Discovery
 
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
   `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
   "queue" | "workflow"}}`; a workflow entry also names its component: `{"kind": "workflow",
-  "workflow": "<component>"}`). PostgreSQL entries
+  "workflow": "<component>"}`; a Durable Object namespace is `{"kind": "durable_object",
+  "class_name", "component"}`, see below). PostgreSQL entries
   (bindings and the environment's own instances) also carry the application role's `host`,
   `port`, `database` and `user`; the password is in `OPNGW_BINDING_<NAME>_PASSWORD` (the name in
   upper case, `-` as `_`).
@@ -174,6 +175,30 @@ event payloads and outputs are JSON of at most 1 MiB each.
   (`InstanceStatus{Status, Output json.RawMessage, Error *InstanceError}`), `Pause`, `Resume`,
   `Terminate`, `Restart`, `SendEvent(ctx, type, payload)`. In isolates the runtime builds
   `env.<name>` from the bindings module's `workflow` entrypoint.
+
+## Durable Objects
+
+ADR-0091: a `kind: durable_object` resource is a namespace of a class exported by a `kind:
+isolate` component. It is **not** a binding of the bindings proxy: there is no RPC call for it,
+`GET /v1/bindings` does not list it, and the isolates' bindings module has no entrypoint for it.
+The runner builds workerd's native namespace binding (`idFromName`, `newUniqueId`,
+`idFromString`, `get`, `getByName`, `jurisdiction`; stubs with `fetch` and JS RPC methods) as
+`env.<name>` in every isolate of the environment, and describes it in `OPNGW_BINDINGS` as
+`{"kind": "durable_object", "class_name", "component"}`, in isolates and containers alike.
+
+- TypeScript: `createEnv({ vars: env })` / `durableObject(name, env)` hand out workerd's object
+  unchanged (it has no `kind`; it is taken where `OPNGW_BINDINGS` says `durable_object` or where
+  its class is `DurableObjectNamespace`). In a container, `env.<name>` is a placeholder whose
+  `kind`, `name`, `className` and `component` are readable and whose every other use throws
+  `ConfigurationError` with code `unsupported_in_containers`. The typings
+  (`DurableObjectNamespace<T>`, `DurableObjectStub<T>`, `DurableObjectState`, …) are structural
+  and compatible with `@cloudflare/workers-types`; `@opngw/sdk/workers` re-exports workerd's
+  `DurableObject`, `WorkerEntrypoint` and `RpcTarget` from `cloudflare:workers` (not
+  `WorkflowEntrypoint`: opngw's engine calls the SDK's own).
+- Go: `KindDurableObject`, `BindingConfig.ClassName`/`Component`; `ParseBindings` and
+  `Env.Discover` keep the entry, and `Env.DurableObject(name)` fails with an `*Error` of code
+  `unsupported_in_containers` matching `ErrUnsupported` (`ErrBindingNotFound`/`ErrWrongKind`
+  as usual).
 
 ## Invocations (cron and workflows)
 

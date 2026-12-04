@@ -16,6 +16,9 @@
 //   - [Env.Workflow]: instances of a workflow of the same application, started and steered from
 //     code like a Cloudflare Workflows binding ([WorkflowBinding.Create], [WorkflowInstance]).
 //
+// Durable Object namespaces (kind durable_object, opngw ADR-0091) live in the environment's
+// isolates; a container sees the entry, but [Env.DurableObject] fails with [ErrUnsupported].
+//
 // [Invocations] answers the calls opngw makes to a component (opngw ADR-0087): cron fires
 // (Scheduled) and durable workflows ([Workflow], with [Do], [Step.Sleep], [Step.SleepUntil] and
 // [WaitForEvent], like Cloudflare Workflows), checking OPNGW_INVOCATION_TOKEN.

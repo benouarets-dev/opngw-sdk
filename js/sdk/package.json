@@ -23,6 +23,10 @@
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
     },
+    "./workers": {
+      "types": "./dist/workers.d.ts",
+      "default": "./dist/workers.js"
+    },
     "./package.json": "./package.json",
     "./workerd-bindings": "./dist/workerd-bindings.js"
   },
@@ -41,7 +45,8 @@
     "sqlite",
     "d1",
     "r2",
-    "hyperdrive"
+    "hyperdrive",
+    "durable-objects"
   ],
   "devDependencies": {
     "esbuild": "0.27.0"

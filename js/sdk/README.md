@@ -9,6 +9,7 @@ The client for the bindings of an application on [opngw](https://opngw.com), mod
 - KV like Workers KV, queues like Cloudflare Queues
 - service bindings, cron triggers and durable workflows like Workers, workflow bindings to start
   them from code
+- Durable Objects in isolates, typed like Cloudflare's
 
 It is ESM, has no runtime dependencies and runs on Node 22.12+, Bun and workerd.
 
@@ -355,6 +356,96 @@ instance.sendEvent("approved", { by: "ada" })
 await instance.run()
 expect(instance.status).toBe("complete")
 ```
+
+## Durable Objects
+
+A `kind: durable_object` resource is a namespace of a class that a `kind: isolate` component
+exports (opngw ADR-0091). workerd runs the objects, with SQLite storage per object, alarms, JS
+RPC and hibernatable WebSockets, and every isolate of the environment gets workerd's own
+namespace binding as `env.<name>`:
+
+```yaml
+resources:
+  rooms: { kind: durable_object, class_name: ChatRoom, component: chat }
+components:
+  chat:
+    kind: isolate
+    isolate: { main: index.js, compatibility_date: 2026-11-01 }
+```
+
+```ts
+import { createEnv, type DurableObjectNamespace, type DurableObjectState } from "@opngw/sdk"
+import { DurableObject } from "@opngw/sdk/workers"
+
+declare module "@opngw/sdk" {
+  interface Bindings {
+    rooms: DurableObjectNamespace<ChatRoom>
+  }
+}
+
+const DAY = 86_400_000
+
+export class ChatRoom extends DurableObject {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env)
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS messages (at INTEGER, text TEXT)")
+  }
+
+  // A JS RPC method: `await stub.post("hi")` in the Worker.
+  async post(text: string): Promise<number> {
+    this.ctx.storage.sql.exec("INSERT INTO messages VALUES (?, ?)", Date.now(), text)
+    for (const ws of this.ctx.getWebSockets()) ws.send(text)
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + DAY)
+    }
+    return this.ctx.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM messages").one().n
+  }
+
+  // Hibernatable WebSockets: the object may leave memory while clients stay connected.
+  override async fetch(_request: Request): Promise<Response> {
+    const pair = new WebSocketPair()
+    this.ctx.acceptWebSocket(pair[1])
+    return new Response(null, { status: 101, webSocket: pair[0] })
+  }
+
+  override async webSocketMessage(_ws: WebSocket, message: string | ArrayBuffer) {
+    await this.post(String(message))
+  }
+
+  // Runs when the alarm is due, also while the environment sleeps.
+  override async alarm() {
+    this.ctx.storage.sql.exec("DELETE FROM messages WHERE at < ?", Date.now() - DAY)
+  }
+}
+
+export default {
+  async fetch(request: Request, workerEnv: Record<string, unknown>) {
+    const env = createEnv({ vars: workerEnv })
+    const room = env.rooms.getByName(new URL(request.url).searchParams.get("room") ?? "lobby")
+    if (request.headers.get("upgrade") === "websocket") return room.fetch(request)
+    return Response.json({ messages: await room.post(await request.text()) })
+  },
+}
+```
+
+- `@opngw/sdk/workers` re-exports `DurableObject`, `WorkerEntrypoint` and `RpcTarget` from
+  workerd's `cloudflare:workers`, typed with this SDK's types. It loads only inside workerd or a
+  bundle that keeps `cloudflare:workers` external (esbuild `--external:cloudflare:workers`;
+  wrangler does that by itself); the main entry `@opngw/sdk` never imports it and keeps working
+  in Node. Cloudflare's `WorkflowEntrypoint` is not re-exported: opngw's workflow engine calls the
+  SDK's own `WorkflowEntrypoint`.
+- `createEnv({ vars: env })` and `durableObject<ChatRoom>("rooms", env)` hand out workerd's
+  namespace unchanged. `DurableObjectNamespace<T>` gives stubs `T`'s public methods as RPC
+  methods returning promises; the types (`DurableObjectStub`, `DurableObjectState`,
+  `DurableObjectStorage`, `SqlStorage`, …) are structural and small, and
+  `@cloudflare/workers-types` (with `cloudflare:workers` directly) works just as well. The
+  example takes `WebSocketPair` and `webSocket` in `ResponseInit` from `@cloudflare/workers-types`.
+- Location hints and jurisdictions are accepted and ignored: an environment's objects live on one
+  runner.
+- **Containers** see the entry in `OPNGW_BINDINGS`, but `env.rooms` there only tells `kind`,
+  `name`, `className` and `component`; every other use throws `ConfigurationError` with code
+  `unsupported_in_containers`. Reach the objects through an isolate of the environment, over its
+  route or a service binding.
 
 ## Frameworks
 

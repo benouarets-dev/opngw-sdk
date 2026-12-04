@@ -27,7 +27,9 @@ await env.files.put(`receipts/${id}.pdf`, body) // bucket, like R2
 const pool = new pg.Pool({ connectionString: (await env.db.info()).connectionString }) // PostgreSQL, like Hyperdrive
 ```
 
-See [`js/sdk`](js/sdk/README.md).
+Durable Objects (opngw ADR-0091) run in isolates: the SDK types workerd's namespace binding
+(`DurableObjectNamespace<ChatRoom>`) and `@opngw/sdk/workers` re-exports its `DurableObject`
+class; containers get `unsupported_in_containers`. See [`js/sdk`](js/sdk/README.md).
 
 ## Go
 
@@ -71,6 +73,8 @@ id, err := jobs.Send(ctx, map[string]int{"order": 7}, nil)
 checkout, err := env.Workflow("checkout") // like a Cloudflare Workflows binding (ADR-0091)
 instance, err := checkout.Create(ctx, &opngw.WorkflowCreateOptions{ID: "order-7", Params: order})
 status, err := instance.Status(ctx) // status.Status, status.Output; Pause/Resume/Terminate/Restart/SendEvent
+
+_, err = env.DurableObject("rooms") // errors.Is(err, opngw.ErrUnsupported): Durable Objects live in isolates (ADR-0091)
 
 payments, err := env.Service("payments") // like a Workers service binding
 req, _ := http.NewRequestWithContext(ctx, "POST", "http://payments/charges", body)

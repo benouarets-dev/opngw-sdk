@@ -1,4 +1,9 @@
 import { BucketBinding, rpcBucketBackend } from "./bucket.js"
+import {
+  containerDurableObject,
+  isDurableObjectNamespace,
+  type DurableObjectNamespace,
+} from "./durable-objects.js"
 import { BindingNotFoundError, ConfigurationError, WrongKindError } from "./errors.js"
 import { LocalSqliteExecutor } from "./local-sqlite.js"
 import { memoryBucketBackend } from "./memory-bucket.js"
@@ -61,6 +66,11 @@ export type BindingConfig =
   | { kind: "queue"; memory: true }
   /** A workflow of the same application and environment over the bindings RPC (ADR-0091). */
   | { kind: "workflow"; url?: string }
+  /**
+   * A Durable Object namespace (ADR-0091): in isolates workerd's own binding, handed out
+   * unchanged; containers get a description whose use throws `unsupported_in_containers`.
+   */
+  | { kind: "durable_object"; class_name?: string; component?: string }
 
 export type Binding =
   | SqliteBinding
@@ -70,6 +80,7 @@ export type Binding =
   | KvNamespace
   | QueueBinding
   | WorkflowBinding
+  | DurableObjectNamespace
 
 /**
  * Augment this interface to type `env`:
@@ -100,7 +111,16 @@ export interface EnvOptions {
   fetch?: FetchLike
 }
 
-const KINDS = new Set(["sqlite", "bucket", "postgres", "service", "kv", "queue", "workflow"])
+const KINDS = new Set([
+  "sqlite",
+  "bucket",
+  "postgres",
+  "service",
+  "kv",
+  "queue",
+  "workflow",
+  "durable_object",
+])
 
 /** Whether a value is a binding object (from this SDK or another copy of it, e.g. workerd's). */
 function isBinding(value: unknown): value is Binding {
@@ -111,6 +131,12 @@ function isBinding(value: unknown): value is Binding {
     KINDS.has(kind) &&
     typeof (value as { name?: unknown }).name === "string"
   )
+}
+
+/** A binding's kind; workerd's native Durable Object namespaces have no `kind` property. */
+function kindOf(binding: Binding): string {
+  if ("kind" in binding && typeof binding.kind === "string") return binding.kind
+  return "durable_object"
 }
 
 /** Whether a configuration points somewhere else than the runtime's own bindings. */
@@ -169,14 +195,23 @@ class EnvState {
   constructor(options: EnvOptions) {
     const vars = options.vars ?? processVars()
     this.vars = vars
-    for (const [name, value] of Object.entries(vars)) {
-      if (isBinding(value)) this.given.set(name, value)
-    }
     const fromVars =
       typeof vars.OPNGW_BINDINGS === "string" && vars.OPNGW_BINDINGS.trim()
         ? parseBindings(vars.OPNGW_BINDINGS)
         : {}
     this.configs = { ...fromVars, ...(options.bindings ?? {}) }
+    for (const [name, value] of Object.entries(vars)) {
+      if (isBinding(value)) this.given.set(name, value)
+      // workerd's Durable Object namespaces (ADR-0091) are its own objects without `kind`: taken
+      // as they are where OPNGW_BINDINGS says so, or where they look like one.
+      else if (
+        typeof value === "object" &&
+        value !== null &&
+        ((Object.hasOwn(this.configs, name) && this.configs[name]?.kind === "durable_object") ||
+          isDurableObjectNamespace(value))
+      )
+        this.given.set(name, value as DurableObjectNamespace)
+    }
     const url = options.url ?? vars.OPNGW_BINDINGS_URL
     this.url = typeof url === "string" && url ? url : undefined
     this.fetch = options.fetch
@@ -209,7 +244,10 @@ class EnvState {
     // memory, another endpoint).
     const built = this.given.get(name)
     const configured = Object.hasOwn(this.configs, name) ? this.configs[name] : undefined
-    if (built && (!configured || (configured.kind === built.kind && !hasLocalTarget(configured))))
+    if (
+      built &&
+      (!configured || (configured.kind === kindOf(built) && !hasLocalTarget(configured)))
+    )
       return built
     const config = Object.hasOwn(this.configs, name) ? this.configs[name] : undefined
     if (!config) {
@@ -294,6 +332,8 @@ class EnvState {
           event: (id, e) => rpcFor().workflowEvent(name, id, e),
         })
       }
+      case "durable_object":
+        return containerDurableObject(name, config)
       case "service": {
         if ("target" in config) {
           const base = config.target.replace(/\/+$/, "")
@@ -416,13 +456,11 @@ export function bindingNames(e: Env = env): string[] {
   return stateOf(e).names()
 }
 
-function typed<T extends Binding>(e: Env, name: string, kind: T["kind"]): T {
+function typed<T extends Binding>(e: Env, name: string, kind: string): T {
   const binding = stateOf(e).get(name)
-  if (binding.kind !== kind) {
-    throw new WrongKindError(
-      "wrong_kind",
-      `binding ${name} is a ${binding.kind} binding, not ${kind}`,
-    )
+  const actual = kindOf(binding)
+  if (actual !== kind) {
+    throw new WrongKindError("wrong_kind", `binding ${name} is a ${actual} binding, not ${kind}`)
   }
   return binding as T
 }
@@ -458,6 +496,20 @@ export function queue(name: string, e: Env = env): QueueBinding {
  */
 export function workflow<P = unknown>(name: string, e: Env = env): WorkflowBinding<P> {
   return typed<WorkflowBinding<P>>(e, name, "workflow")
+}
+
+/**
+ * The Durable Object namespace of that name (ADR-0091); type it with the class for its RPC
+ * methods: `durableObject<ChatRoom>("rooms", env)`. In isolates it is workerd's own binding; in
+ * containers every use but `kind`, `name`, `className` and `component` throws
+ * `unsupported_in_containers` (a `ConfigurationError`). Throws when the binding is missing or of
+ * another kind.
+ */
+export function durableObject<T = undefined>(
+  name: string,
+  e: Env = env,
+): DurableObjectNamespace<T> {
+  return typed<DurableObjectNamespace>(e, name, "durable_object") as DurableObjectNamespace<T>
 }
 
 /** The PostgreSQL binding of that name; throws when it is missing or of another kind. */

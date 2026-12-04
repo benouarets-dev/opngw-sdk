@@ -23,6 +23,9 @@ const (
 	KindKV       Kind = "kv"
 	KindQueue    Kind = "queue"
 	KindWorkflow Kind = "workflow"
+	// KindDurableObject is a Durable Object namespace (opngw ADR-0091). Only isolates use it;
+	// [Env.DurableObject] fails with ErrUnsupported.
+	KindDurableObject Kind = "durable_object"
 )
 
 // BindingConfig says how one binding is reached. An entry of OPNGW_BINDINGS decodes into it
@@ -55,6 +58,11 @@ type BindingConfig struct {
 	// application running locally (http://localhost:8081); the request's path and query are
 	// appended to it.
 	Target string `json:"target,omitempty"`
+
+	// ClassName and Component describe a Durable Object namespace (KindDurableObject): the class
+	// and the isolate component whose main module exports it.
+	ClassName string `json:"class_name,omitempty"`
+	Component string `json:"component,omitempty"`
 
 	// File and Memory are local targets of the TypeScript SDK (a SQLite file, an in-memory
 	// bucket); this SDK refuses them with ErrConfiguration.

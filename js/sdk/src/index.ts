@@ -13,6 +13,7 @@ export {
   kv,
   queue,
   workflow,
+  durableObject,
   type Env,
   type EnvOptions,
   type Bindings,
@@ -96,6 +97,24 @@ export {
   type InstanceStatus,
   type InstanceStatusName,
 } from "./workflow-binding.js"
+export type {
+  AlarmInvocationInfo,
+  DurableObjectBinding,
+  DurableObjectId,
+  DurableObjectJurisdiction,
+  DurableObjectListOptions,
+  DurableObjectLocationHint,
+  DurableObjectNamespace,
+  DurableObjectNamespaceGetDurableObjectOptions,
+  DurableObjectNamespaceNewUniqueIdOptions,
+  DurableObjectRpc,
+  DurableObjectState,
+  DurableObjectStorage,
+  DurableObjectStub,
+  SqlStorage,
+  SqlStorageCursor,
+  SqlStorageValue,
+} from "./durable-objects.js"
 export type { BindingKind, FetchLike, PostgresRole } from "./transport.js"
 export {
   OpngwError,
