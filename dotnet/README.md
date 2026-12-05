@@ -52,6 +52,58 @@ hold `null`, `long`, `double`, `string` or `byte[]`; `row.Get<T>(column)` conver
 `System.Text.Json` (integer properties read large integers exactly; pass
 `JsonNamingPolicy.SnakeCaseLower` options for snake_case columns).
 
+## Buckets, KV, queues, PostgreSQL, services
+
+```csharp
+var files = env.Bucket("files"); // like R2
+await files.PutAsync("receipts/1.pdf", stream, new BucketPutOptions
+{
+    HttpMetadata = new() { ContentType = "application/pdf" },
+    CustomMetadata = new Dictionary<string, string> { ["owner"] = "ada" },
+    IfNoneMatch = "*",                                   // R2's onlyIf: PreconditionFailedException
+});
+await using (var obj = await files.GetAsync("receipts/1.pdf", new BucketGetOptions { Range = new() { Offset = 0, Length = 1024 } }))
+{
+    await obj.Body.CopyToAsync(output);                  // streamed; obj.Size, obj.Etag, obj.Range, obj.VersionId
+}
+await foreach (var o in files.ListAllAsync(new BucketListOptions { Prefix = "receipts/" })) { /* page by page */ }
+await files.DeleteAsync(["a", "b"]);
+var versions = await files.ListVersionsAsync(new BucketListVersionsOptions { Prefix = "receipts/" }); // ADR-0107
+
+var config = env.Kv("config"); // like Workers KV
+await config.PutAsync("flags", """{"beta": true}""", new KvPutOptions { ExpirationTtl = TimeSpan.FromHours(1), Metadata = new { plan = "pro" } });
+var flags = (await config.GetAsync("flags")).Json<Flags>(); // .Text(), .Value (bytes), .OpenRead(); OpngwKeyNotFoundException when missing
+var several = await config.GetManyAsync(["a", "b"]);        // null for missing keys
+var keys = await config.ListAsync(new KvListOptions { Prefix = "user/" });
+
+var jobs = env.Queue("jobs"); // like Cloudflare Queues
+await jobs.SendAsync(new { order = 7 }, new QueueSendOptions { Delay = TimeSpan.FromSeconds(30) });
+await jobs.SendBatchAsync([new QueueMessage("zwei") { ContentType = QueueContentType.Text }, new QueueMessage(new byte[] { 0, 1 })]);
+var pulled = await jobs.PullAsync(new QueuePullOptions { BatchSize = 10 }); // pull consumers
+await jobs.AckAsync(pulled.Select(m => m.LeaseId!), [new QueueRetry(lease, TimeSpan.FromMinutes(1))]);
+var batch = MessageBatch.FromJson(body);  // push consumers: POST /.opngw/v1/queue
+batch.Messages[0].Retry(TimeSpan.FromSeconds(30)); batch.AckAll();
+byte[] answer = batch.Answer(error).ToJson();
+
+var db = env.Postgres("db"); // like Hyperdrive; no driver bundled
+await using var source = NpgsqlDataSource.Create((await db.InfoAsync()).NpgsqlConnectionString()); // PostgresRole.Owner for migrations
+
+var payments = env.Service("payments"); // like a Workers service binding
+using var response = await payments.SendAsync(new HttpRequestMessage(HttpMethod.Post, "http://payments/charges") { Content = JsonContent.Create(new { amount = 7 }) });
+using var client = payments.CreateClient(); // an HttpClient whose requests go through the binding
+```
+
+Limits are checked before a call, as in the other SDKs: bucket keys 1–1024 bytes of UTF-8,
+custom metadata 2 KiB, objects 5 GiB; KV keys 1–512 bytes without NUL, values 2 MiB, metadata
+1024 bytes of JSON, `CacheTtl` at least 30 s; queue messages 128 KiB, batches 100 messages and
+256 KiB, delays up to 12 hours. A bucket upload streams: with `Size` or a seekable stream in one
+request, otherwise chunked (the proxy stores a long body in parts of 8 MiB); a conditional upload
+sends its body only after `100 Continue`. Bodies stream (`BucketObjectBody.Body`, the service's
+`HttpResponseMessage`): dispose them. The PostgreSQL proxy pools by transaction, so leave Npgsql's
+automatic preparation off and keep session state inside transactions. A service binding's target
+answers come back as they are, error statuses included; only failures of the binding itself
+(`binding_not_found`, `wrong_kind`, `unavailable`, …) throw.
+
 ## Errors
 
 Every error of a call is an `OpngwException` with `Code`, `Status` (0 without an answer),

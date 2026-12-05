@@ -449,6 +449,28 @@ public sealed class Env : IDisposable
     /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
     public Sqlite Sqlite(string name) => Binding(name, BindingKind.Sqlite, config => new Sqlite(this, name, config));
 
+    /// <summary>The bucket binding of that name (like R2). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public Bucket Bucket(string name) => Binding(name, BindingKind.Bucket, config => new Bucket(this, name, config));
+
+    /// <summary>The PostgreSQL binding of that name (like Hyperdrive). Throws
+    /// <see cref="BindingNotFoundException"/>, <see cref="WrongKindException"/> or
+    /// <see cref="ConfigurationException"/> for a local connection string that does not parse.</summary>
+    public Postgres Postgres(string name) => Binding(name, BindingKind.Postgres, config => new Postgres(this, name, config));
+
+    /// <summary>The KV namespace of that name (like Workers KV). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public Kv Kv(string name) => Binding(name, BindingKind.Kv, config => new Kv(this, name, config));
+
+    /// <summary>The queue of that name (like Cloudflare Queues). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public QueueBinding Queue(string name) => Binding(name, BindingKind.Queue, config => new QueueBinding(this, name, config));
+
+    /// <summary>The service binding of that name (like a Workers service binding). Throws
+    /// <see cref="BindingNotFoundException"/>, <see cref="WrongKindException"/> or
+    /// <see cref="ConfigurationException"/> for a local target that is not an absolute URL.</summary>
+    public Service Service(string name) => Binding(name, BindingKind.Service, config => new Service(this, name, config));
+
     /// <summary>Closes the environment's connections. Bindings taken from it stop working.</summary>
     public void Dispose() => Transport.Dispose();
 

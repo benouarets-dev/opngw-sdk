@@ -17,6 +17,12 @@ internal sealed class FakeRequest
 
     public required byte[] Body { get; init; }
 
+    /// <summary>The body was sent without a length (chunked on the wire).</summary>
+    public bool Chunked { get; init; }
+
+    /// <summary>The path with the query, as sent.</summary>
+    public string Target => Query.Length > 0 ? Path + "?" + Query : Path;
+
     public string? Header(string name) => Headers.TryGetValue(name, out var value) ? value : null;
 
     public string Text() => Encoding.UTF8.GetString(Body);
@@ -66,6 +72,8 @@ internal sealed class FakeProxy : HttpMessageHandler
 
     public FakeRequest Last => Requests[^1];
 
+    /// <summary>Adds a route; <c>*</c> matches any method and a path ending in <c>/</c> every
+    /// path below it. The latest matching route answers.</summary>
     public void On(string method, string path, Func<FakeRequest, FakeAnswer> answer)
     {
         lock (_lock)
@@ -91,8 +99,10 @@ internal sealed class FakeProxy : HttpMessageHandler
             headers[h.Key] = string.Join(", ", h.Value);
         }
         var body = Array.Empty<byte>();
+        var chunked = false;
         if (request.Content is not null)
         {
+            chunked = request.Content.Headers.ContentLength is null;
             foreach (var h in request.Content.Headers)
             {
                 headers[h.Key] = string.Join(", ", h.Value);
@@ -107,12 +117,14 @@ internal sealed class FakeProxy : HttpMessageHandler
             Query = uri.Query.TrimStart('?'),
             Headers = headers,
             Body = body,
+            Chunked = chunked,
         };
         Func<FakeRequest, FakeAnswer>? route;
         lock (_lock)
         {
             _requests.Add(received);
-            route = _routes.LastOrDefault(r => r.Method == received.Method && r.Path == received.Path).Answer;
+            route = _routes.LastOrDefault(r => (r.Method == "*" || r.Method == received.Method)
+                && (r.Path == received.Path || (r.Path.EndsWith('/') && received.Path.StartsWith(r.Path, StringComparison.Ordinal)))).Answer;
         }
         var answer = route?.Invoke(received) ?? FakeAnswer.Error(404, "unknown_call", $"no route {received.Method} {received.Path}");
         var bytes = answer.Body switch

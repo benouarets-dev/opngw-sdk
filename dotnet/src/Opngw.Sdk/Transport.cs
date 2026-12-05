@@ -28,6 +28,11 @@ internal sealed class RpcCall(HttpMethod method, string url, string? binding = n
 
     /// <summary>A call on a KV key: a bare 404 is the key.</summary>
     public bool Key { get; init; }
+
+    /// <summary>Sends <c>Expect: 100-continue</c> and <c>Connection: close</c>: a conditional
+    /// upload's body goes out only after <c>100 Continue</c>, and the proxy may close the
+    /// connection after an early answer.</summary>
+    public bool ExpectContinue { get; init; }
 }
 
 /// <summary>HTTP/1.1 for the bindings RPC (docs/contract.md): one <see cref="HttpClient"/> per
@@ -70,6 +75,9 @@ internal sealed partial class Transport : IDisposable
 
     internal HttpClient Client => _client;
 
+    /// <summary>URIs whose path and query are sent exactly as written (already percent-encoded).</summary>
+    internal static readonly UriCreationOptions RawPath = new() { DangerousDisablePathAndQueryCanonicalization = true };
+
     public void Dispose() => _client.Dispose();
 
     /// <summary>Sends the call and returns the answer with its headers read, whatever its status
@@ -78,7 +86,9 @@ internal sealed partial class Transport : IDisposable
     /// <paramref name="cancellationToken"/> throws <see cref="OperationCanceledException"/>.</summary>
     internal async Task<HttpResponseMessage> SendAsync(RpcCall call, CancellationToken cancellationToken)
     {
-        if (!Uri.TryCreate(call.Url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        // The path goes out as built: bucket keys keep their "." and ".." segments and a
+        // service call its own escapes (Go and Python send them as they are, too).
+        if (!Uri.TryCreate(call.Url, RawPath, out var uri) || !uri.IsAbsoluteUri || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             throw new UnavailableException($"not an http(s) URL: {call.Url}", "unavailable", 0, call.Binding);
         }
@@ -86,6 +96,11 @@ internal sealed partial class Transport : IDisposable
         foreach (var (name, value) in call.Headers)
         {
             request.Headers.TryAddWithoutValidation(name, value);
+        }
+        if (call.ExpectContinue)
+        {
+            request.Headers.ExpectContinue = true;
+            request.Headers.ConnectionClose = true;
         }
         try
         {
