@@ -1,5 +1,5 @@
 # Feature parity of the opngw SDKs. Rule: every feature of one SDK exists in every other language
-# (TypeScript, Go, Python, Rust, and any later one), always in the same piece of work.
+# (TypeScript, Go, Python, Rust, C#, Java, and any later one), always in the same piece of work.
 #
 # Per feature and language: `file` (or `files`) and `symbols` that implement it (`Name` or
 # `Type.member`), checked by scripts/parity.py in the gate; or `gap = "…"` for a tracked gap
@@ -9,6 +9,8 @@
 # export needs an entry here, and with it the other languages.
 
 [known]
+dotnet-in-progress = "opngw ADR-0132: the .NET SDK (dotnet/) is built feature by feature; this reason goes when its last feature lands"
+java-in-progress = "opngw ADR-0132: the Java SDK (java/) is built feature by feature; this reason goes when its last feature lands"
 
 # --- environment ----------------------------------------------------------------------------------
 
@@ -18,6 +20,8 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["createEnv", "env", "EnvOptions"] 
 go = { file = "env.go", symbols = ["FromEnv", "New", "Options", "Env"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["from_env", "Env"] }
 rs = { file = "rust/src/env.rs", symbols = ["Env.from_env", "Env.builder", "EnvBuilder"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.parse-bindings]
 description = "OPNGW_BINDINGS parsed into binding configurations; names and kinds"
@@ -25,6 +29,8 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["parseBindings", "bindingNames", "
 go = { file = "env.go", symbols = ["ParseBindings", "BindingConfig", "Kind", "KindBrowser", "Env.Names", "Env.Kind"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["parse_bindings", "BindingConfig", "KINDS", "Kind", "Env.names", "Env.kind"] }
 rs = { file = "rust/src/env.rs", symbols = ["parse_bindings", "BindingConfig", "KINDS", "Env.names", "Env.kind"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.discover]
 description = "GET /v1/bindings adds the proxy's bindings"
@@ -32,6 +38,8 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["loadEnv"] }
 go = { file = "env.go", symbols = ["Env.Discover"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["Env.discover"] }
 rs = { file = "rust/src/env.rs", symbols = ["Env.discover"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.binding-accessors]
 description = "One accessor per kind; a missing binding is binding_not_found, another kind wrong_kind"
@@ -39,6 +47,8 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "k
 go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go", "vectorize.go", "images.go", "browser.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize", "Env.Images", "Env.Browser"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser"] }
 rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.version]
 description = "The SDK's version, the same in every language (one tag releases all)"
@@ -46,6 +56,8 @@ ts = { file = "js/sdk/src/index.ts", symbols = ["VERSION"] }
 go = { na = "a Go module's version is its tag (debug.ReadBuildInfo); the gate keeps the others equal" }
 py = { file = "python/src/opngw/__init__.py", symbols = ["__version__"] }
 rs = { file = "rust/src/lib.rs", symbols = ["VERSION"] }
+cs = { file = "dotnet/src/Opngw.Sdk/Sdk.cs", symbols = ["Sdk.Version"] }
+java = { file = "java/sdk/src/main/java/com/opngw/sdk/Sdk.java", symbols = ["Sdk.VERSION"] }
 
 # --- errors -------------------------------------------------------------------------------------
 
@@ -55,6 +67,8 @@ ts = { file = "js/sdk/src/errors.ts", symbols = ["OpngwError", "NotFoundError", 
 go = { file = "errors.go", symbols = ["Error", "Error.Is", "ErrBindingNotFound", "ErrObjectNotFound", "ErrKeyNotFound", "ErrWrongKind", "ErrInvalid", "ErrPreconditionFailed", "ErrNotModified", "ErrRangeNotSatisfiable", "ErrTooLarge", "ErrFull", "ErrInstanceNotFound", "ErrWorkflowNotFound", "ErrInstanceExists", "ErrInstanceFinished", "ErrBusy", "ErrMessageNotFound", "ErrRejected", "ErrRateLimited", "ErrEmail", "Error.RetryAfter", "ErrUnavailable", "ErrTimeout", "ErrSQLite", "ErrUnsupported", "ErrConfiguration"] }
 py = { file = "python/src/opngw/_errors.py", symbols = ["OpngwError", "NotFoundError", "BindingNotFoundError", "ObjectNotFoundError", "KeyNotFoundError", "WrongKindError", "InvalidRequestError", "UnknownCallError", "MethodNotAllowedError", "PreconditionFailedError", "NotModifiedError", "RangeNotSatisfiableError", "TooLargeError", "FullError", "InstanceNotFoundError", "WorkflowNotFoundError", "InstanceExistsError", "InstanceFinishedError", "BusyError", "MessageNotFoundError", "RejectedError", "RateLimitedError", "EmailSendError", "UnavailableError", "TimeoutError", "SQLiteError", "UnsupportedError", "ConfigurationError", "ObjectError"] }
 rs = { file = "rust/src/error.rs", symbols = ["Error", "Error.kind", "Error.size", "Error.allow", "ErrorKind.BindingNotFound", "ErrorKind.ObjectNotFound", "ErrorKind.KeyNotFound", "ErrorKind.WrongKind", "ErrorKind.Invalid", "ErrorKind.UnknownCall", "ErrorKind.MethodNotAllowed", "ErrorKind.PreconditionFailed", "ErrorKind.NotModified", "ErrorKind.RangeNotSatisfiable", "ErrorKind.TooLarge", "ErrorKind.Full", "ErrorKind.InstanceNotFound", "ErrorKind.WorkflowNotFound", "ErrorKind.InstanceExists", "ErrorKind.InstanceFinished", "ErrorKind.Busy", "ErrorKind.MessageNotFound", "ErrorKind.Rejected", "ErrorKind.RateLimited", "ErrorKind.Email", "Error.retry_after", "ErrorKind.Unavailable", "ErrorKind.Timeout", "ErrorKind.Sqlite", "ErrorKind.Unsupported", "ErrorKind.Object", "ErrorKind.Configuration", "BoxError", "Result", "OptionalExt"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- SQLite -------------------------------------------------------------------------------------
 
@@ -64,6 +78,8 @@ ts = { file = "js/sdk/src/sqlite.ts", symbols = ["SqliteBinding.prepare", "Sqlit
 go = { file = "sqlite.go", symbols = ["SQLite.Prepare", "Statement.Bind", "Statement.All", "Statement.First", "Statement.Run", "Statement.SQL", "Result", "Meta"] }
 py = { file = "python/src/opngw/sqlite.py", symbols = ["SQLite.prepare", "Statement.bind", "Statement.all", "Statement.first", "Statement.run", "Statement.raw", "Result", "Meta"] }
 rs = { file = "rust/src/sqlite.rs", symbols = ["Sqlite.prepare", "Statement.bind", "Statement.all", "Statement.first", "Statement.first_value", "Statement.run", "Statement.raw", "QueryResult", "Meta", "Params", "Bindable", "params"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.sqlite-batch]
 description = "batch (one transaction) and exec (SQL text split at top-level semicolons)"
@@ -71,6 +87,8 @@ ts = { file = "js/sdk/src/sqlite.ts", symbols = ["SqliteBinding.batch", "SqliteB
 go = { file = "sqlite.go", symbols = ["SQLite.Batch", "SQLite.Exec", "ExecResult"] }
 py = { file = "python/src/opngw/sqlite.py", symbols = ["SQLite.batch", "SQLite.exec", "ExecResult"] }
 rs = { file = "rust/src/sqlite.rs", symbols = ["Sqlite.batch", "Sqlite.exec", "ExecResult"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.sqlite-values]
 description = "Typed values and rows; integers beyond ±(2^53 − 1) arrive as decimal strings and read exactly"
@@ -78,6 +96,8 @@ ts = { file = "js/sdk/src/values.ts", symbols = ["SqliteValue", "SqliteBindValue
 go = { file = "sqlite.go", symbols = ["Row", "Row.Scan", "Row.Get", "Row.Map", "Result.Maps"] }
 py = { file = "python/src/opngw/sqlite.py", symbols = ["Row", "Row.get_int", "to_int", "SQLiteValue"] }
 rs = { file = "rust/src/sqlite.rs", symbols = ["Value", "Value.as_i64", "Row", "Row.get", "Row.deserialize", "Statement.all_as", "Statement.first_as"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.sqlite-sessions]
 description = "Sessions over read replicas (opngw ADR-0125, D1's withSession): first-primary, first-unconstrained or a bookmark; x-opngw-session only within a session, the constraint first, then the largest bookmark seen; bookmark and served_by_primary optional (older servers send neither)"
@@ -85,6 +105,8 @@ ts = { file = "js/sdk/src/sqlite.ts", symbols = ["SqliteBinding.withSession", "S
 go = { file = "sqlite.go", symbols = ["SQLite.WithSession", "Session", "Session.Prepare", "Session.Batch", "Session.Bookmark", "FirstPrimary", "FirstUnconstrained", "Meta.ServedByPrimary"] }
 py = { files = ["python/src/opngw/sqlite.py", "python/src/opngw/aio.py"], symbols = ["SQLite.with_session", "Session", "Session.prepare", "Session.batch", "Session.bookmark", "FIRST_PRIMARY", "FIRST_UNCONSTRAINED", "Meta.served_by_primary", "AsyncSQLite.with_session", "AsyncSession", "AsyncSession.prepare", "AsyncSession.batch", "AsyncSession.bookmark"] }
 rs = { file = "rust/src/sqlite.rs", symbols = ["Sqlite.with_session", "Session", "Session.prepare", "Session.batch", "Session.bookmark", "SessionConstraint", "SessionConstraint.FirstPrimary", "SessionConstraint.FirstUnconstrained", "SessionConstraint.Bookmark", "Meta.served_by_primary"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.sqlite-query-api]
 description = "A database node's SQLite query API reached directly (queryUrl and token) for local development"
@@ -92,6 +114,8 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["BindingConfig"] }
 go = { file = "env.go", symbols = ["BindingConfig.QueryURL"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["BindingConfig.query_url"] }
 rs = { file = "rust/src/env.rs", symbols = ["BindingConfig.query_url"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- buckets ------------------------------------------------------------------------------------
 
@@ -101,6 +125,8 @@ ts = { file = "js/sdk/src/bucket.ts", symbols = ["BucketBinding.get", "BucketBin
 go = { file = "bucket.go", symbols = ["Bucket.Get", "Bucket.Head", "Object"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.get", "Bucket.head", "Object", "ObjectBody"] }
 rs = { files = ["rust/src/bucket.rs", "rust/src/body.rs"], symbols = ["Bucket.get", "Bucket.head", "Object", "ObjectBody", "Body"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.bucket-ranges]
 description = "Ranged reads (offset/length/suffix), 416 with the object's size"
@@ -108,6 +134,8 @@ ts = { file = "js/sdk/src/bucket.ts", symbols = ["BucketRange"] }
 go = { file = "bucket.go", symbols = ["Range", "ObjectRange"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Range", "ObjectRange"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["Range", "ObjectRange"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.bucket-conditional-get]
 description = "Reads with if-match, if-none-match, uploadedBefore, uploadedAfter"
@@ -115,6 +143,8 @@ ts = { file = "js/sdk/src/bucket.ts", symbols = ["BucketGetOptions", "BucketCond
 go = { file = "bucket.go", symbols = ["GetOptions.IfMatch", "GetOptions.UploadedBefore"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.get"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["GetOptions.if_match", "GetOptions.uploaded_before"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.bucket-put]
 description = "Uploads of bytes or streams (known length or chunked), conditional (412 answered early: Expect 100-continue), with HTTP and custom metadata"
@@ -122,6 +152,8 @@ ts = { file = "js/sdk/src/bucket.ts", symbols = ["BucketBinding.put", "BucketPut
 go = { file = "bucket.go", symbols = ["Bucket.Put", "PutOptions.IfMatch", "HTTPMetadata"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.put", "PutBody", "HTTPMetadata"] }
 rs = { files = ["rust/src/bucket.rs", "rust/src/body.rs"], symbols = ["Bucket.put", "PutOptions.if_match", "HttpMetadata", "RequestBody.stream", "RequestBody.reader", "RequestBody.from_body"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.bucket-delete-list]
 description = "delete (several keys), list with prefix, delimiter, cursor, limit"
@@ -129,6 +161,8 @@ ts = { file = "js/sdk/src/bucket.ts", symbols = ["BucketBinding.delete", "Bucket
 go = { file = "bucket.go", symbols = ["Bucket.Delete", "Bucket.List", "ListOptions", "Listing"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.delete", "Bucket.list", "Listing"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["Bucket.delete", "Bucket.list", "ListOptions", "Listing"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.bucket-list-all]
 description = "Every object of a listing, page by page"
@@ -136,6 +170,8 @@ ts = { file = "js/sdk/src/bucket.ts", symbols = ["BucketBinding.listAll"] }
 go = { file = "bucket.go", symbols = ["Bucket.All"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.list_all"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["Bucket.list_all", "ListAll"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- PostgreSQL ---------------------------------------------------------------------------------
 
@@ -145,6 +181,8 @@ ts = { file = "js/sdk/src/bucket.ts", symbols = ["BucketObject.version", "Bucket
 go = { file = "bucket.go", symbols = ["Object.VersionID", "GetOptions.VersionID", "Bucket.HeadVersion", "Bucket.DeleteVersion", "Bucket.ListVersions", "ListVersionsOptions", "ObjectVersion", "VersionListing"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Object.version_id", "Bucket.delete_version", "Bucket.list_versions", "ObjectVersion", "VersionListing"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["Object.version_id", "GetOptions.version_id", "Bucket.head_version", "Bucket.delete_version", "Bucket.list_versions", "ListVersionsOptions", "ObjectVersion", "VersionListing"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.postgres]
 description = "Connection values per role for the driver (app from the environment without a call, owner from the proxy); no driver bundled"
@@ -152,6 +190,8 @@ ts = { file = "js/sdk/src/postgres.ts", symbols = ["PostgresBinding.info", "conn
 go = { file = "postgres.go", symbols = ["Postgres.Info", "Postgres.ConnectionString", "Postgres.Open", "ConnInfo", "Role"] }
 py = { file = "python/src/opngw/postgres.py", symbols = ["Postgres.info", "Postgres.connection_string", "ConnInfo", "Role"] }
 rs = { file = "rust/src/postgres.rs", symbols = ["Postgres.info", "Postgres.connection_string", "ConnInfo", "ConnInfo.key_value", "Role"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.postgres-connection-strings]
 description = "Parsing postgres:// URLs and the password variable OPNGW_BINDING_<NAME>_PASSWORD"
@@ -159,6 +199,8 @@ ts = { file = "js/sdk/src/postgres.ts", symbols = ["parseConnectionString", "pas
 go = { files = ["postgres.go", "env.go"], symbols = ["ParseConnectionString", "PasswordVariable"] }
 py = { file = "python/src/opngw/postgres.py", symbols = ["parse_connection_string", "password_variable"] }
 rs = { files = ["rust/src/postgres.rs", "rust/src/env.rs"], symbols = ["parse_connection_string", "password_variable"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- KV -----------------------------------------------------------------------------------------
 
@@ -168,6 +210,8 @@ ts = { file = "js/sdk/src/kv.ts", symbols = ["KvNamespace.get", "KvNamespace.get
 go = { file = "kv.go", symbols = ["KV.Get", "KVGetOptions", "KVValue"] }
 py = { file = "python/src/opngw/kv.py", symbols = ["KV.get", "KVValue"] }
 rs = { file = "rust/src/kv.rs", symbols = ["Kv.get", "GetOptions", "KvValue"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.kv-get-many]
 description = "Up to 100 keys at once (Workers KV's get with an array)"
@@ -175,6 +219,8 @@ ts = { file = "js/sdk/src/kv.ts", symbols = ["KvNamespace.get"] }
 go = { file = "kv.go", symbols = ["KV.GetMany"] }
 py = { files = ["python/src/opngw/kv.py", "python/src/opngw/aio.py"], symbols = ["KV.get_many", "AsyncKV.get_many"] }
 rs = { file = "rust/src/kv.rs", symbols = ["Kv.get_many"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.kv-put-delete-list]
 description = "put with expiration, expirationTtl and metadata; delete; list with prefix and cursor"
@@ -182,6 +228,8 @@ ts = { file = "js/sdk/src/kv.ts", symbols = ["KvNamespace.put", "KvNamespace.del
 go = { file = "kv.go", symbols = ["KV.Put", "KV.Delete", "KV.List", "KVPutOptions", "KVListOptions", "KVList", "KVKey"] }
 py = { file = "python/src/opngw/kv.py", symbols = ["KV.put", "KV.delete", "KV.list", "KVList", "KVKey"] }
 rs = { file = "rust/src/kv.rs", symbols = ["Kv.put", "Kv.delete", "Kv.list", "PutOptions", "ListOptions", "KvList", "KvKey"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- queues -------------------------------------------------------------------------------------
 
@@ -191,6 +239,8 @@ ts = { file = "js/sdk/src/queue.ts", symbols = ["QueueBinding.send", "QueueBindi
 go = { file = "queue.go", symbols = ["Queue.Send", "Queue.SendBatch", "QueueMessage", "SendOptions"] }
 py = { file = "python/src/opngw/queue.py", symbols = ["Queue.send", "Queue.send_batch", "QueueMessage"] }
 rs = { file = "rust/src/queue.rs", symbols = ["Queue.send", "Queue.send_json", "Queue.send_batch", "QueueMessage", "MessageBody"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.queue-pull]
 description = "Pull consumers: pull with visibility timeout, ack and retry by lease"
@@ -198,6 +248,8 @@ ts = { file = "js/sdk/src/queue.ts", symbols = ["QueueBinding.pull", "QueueBindi
 go = { file = "queue.go", symbols = ["Queue.Pull", "Queue.Ack", "PullOptions", "Retry", "QueueRetry"] }
 py = { file = "python/src/opngw/queue.py", symbols = ["Queue.pull", "Queue.ack", "Retry"] }
 rs = { file = "rust/src/queue.rs", symbols = ["Queue.pull", "Queue.ack", "PullOptions", "Retry"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.queue-consumer]
 description = "Push consumers: a MessageBatch with ack/retry per message, ackAll/retryAll, and the consumer's answer"
@@ -205,6 +257,8 @@ ts = { file = "js/sdk/src/queue.ts", symbols = ["messageBatch", "MessageBatch.ac
 go = { file = "queue.go", symbols = ["NewMessageBatch", "MessageBatch.AckAll", "MessageBatch.RetryAll", "MessageBatch.Answer", "Message.Ack", "Message.Retry", "QueueAnswer"] }
 py = { file = "python/src/opngw/queue.py", symbols = ["MessageBatch.from_json", "MessageBatch.ack_all", "MessageBatch.retry_all", "MessageBatch.answer", "Message.ack", "Message.retry"] }
 rs = { file = "rust/src/queue.rs", symbols = ["MessageBatch.from_json", "MessageBatch.ack_all", "MessageBatch.retry_all", "MessageBatch.answer", "Message.ack", "Message.retry", "Message.retry_after", "Message"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- workflow bindings --------------------------------------------------------------------------
 
@@ -214,6 +268,8 @@ ts = { file = "js/sdk/src/workflow-binding.ts", symbols = ["WorkflowBinding.crea
 go = { file = "workflow_binding.go", symbols = ["WorkflowBinding.Create", "WorkflowBinding.CreateBatch", "WorkflowBinding.Get", "WorkflowInstance.Status", "WorkflowInstance.Pause", "WorkflowInstance.Resume", "WorkflowInstance.Terminate", "WorkflowInstance.Restart", "WorkflowInstance.SendEvent", "ValidInstanceID", "WorkflowCreateOptions", "InstanceStatus", "InstanceError"] }
 py = { file = "python/src/opngw/workflow_binding.py", symbols = ["WorkflowBinding.create", "WorkflowBinding.create_batch", "WorkflowBinding.get", "WorkflowInstance.status", "WorkflowInstance.pause", "WorkflowInstance.resume", "WorkflowInstance.terminate", "WorkflowInstance.restart", "WorkflowInstance.send_event", "valid_instance_id", "InstanceStatus", "InstanceError"] }
 rs = { file = "rust/src/workflow_binding.rs", symbols = ["WorkflowBinding.create", "WorkflowBinding.create_batch", "WorkflowBinding.get", "WorkflowInstance.status", "WorkflowInstance.pause", "WorkflowInstance.resume", "WorkflowInstance.terminate", "WorkflowInstance.restart", "WorkflowInstance.send_event", "valid_instance_id", "CreateOptions", "InstanceStatus", "InstanceError"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- email bindings -----------------------------------------------------------------------------
 
@@ -223,6 +279,8 @@ ts = { files = ["js/sdk/src/email-binding.ts", "js/sdk/src/email.ts"], symbols =
 go = { file = "email_binding.go", symbols = ["EmailBinding.Send", "EmailBinding.SendRaw", "EmailBinding.Status", "OutgoingMessage", "EmailMessageBuilder", "EmailAddress", "Addresses", "Attachment", "DispositionAttachment", "DispositionInline", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
 py = { files = ["python/src/opngw/email_binding.py", "python/src/opngw/aio.py"], symbols = ["EmailBinding.send", "EmailBinding.send_raw", "EmailBinding.status", "AsyncEmailBinding.send", "AsyncEmailBinding.send_raw", "AsyncEmailBinding.status", "EmailMessageBuilder", "EmailAddress", "Attachment", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
 rs = { file = "rust/src/email_binding.rs", symbols = ["EmailBinding.send", "EmailBinding.send_raw", "EmailBinding.status", "OutgoingMessage", "EmailMessageBuilder", "EmailAddress", "Attachment", "Disposition", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- vector indexes -----------------------------------------------------------------------------
 
@@ -232,6 +290,8 @@ ts = { file = "js/sdk/src/vectorize.ts", symbols = ["VectorizeIndex.describe", "
 go = { file = "vectorize.go", symbols = ["VectorizeIndex.Insert", "VectorizeIndex.Upsert", "VectorizeIndex.Query", "VectorizeIndex.QueryByID", "VectorizeIndex.GetByIDs", "VectorizeIndex.DeleteByIDs", "VectorizeIndex.Describe", "Vector", "VectorQuery", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 py = { files = ["python/src/opngw/vectorize.py", "python/src/opngw/aio.py"], symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.query_by_id", "VectorizeIndex.get_by_ids", "VectorizeIndex.delete_by_ids", "VectorizeIndex.describe", "AsyncVectorizeIndex.insert", "AsyncVectorizeIndex.upsert", "AsyncVectorizeIndex.query", "AsyncVectorizeIndex.query_by_id", "AsyncVectorizeIndex.get_by_ids", "AsyncVectorizeIndex.delete_by_ids", "AsyncVectorizeIndex.describe", "Vector", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 rs = { file = "rust/src/vectorize.rs", symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.query_by_id", "VectorizeIndex.get_by_ids", "VectorizeIndex.delete_by_ids", "VectorizeIndex.describe", "Vector", "VectorQuery", "ReturnMetadata", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- images ------------------------------------------------------------------------------------
 
@@ -241,6 +301,8 @@ ts = { file = "js/sdk/src/images.ts", symbols = ["ImagesBinding.info", "ImagesBi
 go = { file = "images.go", symbols = ["ImagesBinding.Info", "ImagesBinding.Input", "ImagesBinding.Text", "ImageTransformer.Transform", "ImageTransformer.Draw", "ImageTransformer.Output", "ImageResult.ContentType", "ImageResult.Image", "ImageResult.Bytes", "ImagesError", "ImageInfo", "ImageTransform", "ImageDrawOptions", "ImageOutput"] }
 py = { files = ["python/src/opngw/images.py", "python/src/opngw/aio.py"], symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageResult.content_type", "ImageResult.image", "ImagesError", "ImageInfo", "AsyncImagesBinding.info", "AsyncImagesBinding.input", "AsyncImagesBinding.text", "AsyncImageTransformer.transform", "AsyncImageTransformer.draw", "AsyncImageTransformer.output"] }
 rs = { files = ["rust/src/images.rs", "rust/src/error.rs"], symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageResult.content_type", "ImageResult.image", "ImageResult.into_bytes", "ImageInfo", "ImageTransform", "ImageDrawOptions", "ImageDrawSource", "ImageOutput", "ErrorKind.Images", "Error.images_code"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- headless browsers -------------------------------------------------------------------------
 
@@ -250,6 +312,8 @@ ts = { file = "js/sdk/src/browser.ts", symbols = ["Browser.acquire", "Browser.se
 go = { file = "browser.go", symbols = ["Browser.Acquire", "Browser.Sessions", "Browser.History", "Browser.Limits", "Browser.GetSession", "Browser.CloseSession", "Browser.WebSocketURL", "Browser.Name", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits"] }
 py = { files = ["python/src/opngw/browser.py", "python/src/opngw/aio.py"], symbols = ["Browser.acquire", "Browser.sessions", "Browser.history", "Browser.limits", "Browser.get_session", "Browser.close_session", "Browser.websocket_url", "AsyncBrowser.acquire", "AsyncBrowser.sessions", "AsyncBrowser.history", "AsyncBrowser.limits", "AsyncBrowser.get_session", "AsyncBrowser.close_session", "AsyncBrowser.websocket_url", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits"] }
 rs = { file = "rust/src/browser.rs", symbols = ["Browser.acquire", "Browser.sessions", "Browser.history", "Browser.limits", "Browser.get_session", "Browser.close_session", "Browser.websocket_url", "Browser.name", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.browser-quick-actions]
 description = "The quick actions of a browser binding (opngw ADR-0130 §5) with Cloudflare's bodies: the raw answer (status, headers, bytes) and typed content, markdown, links, scrape, snapshot, json, accessibilityTree, screenshot and pdf; a failure envelope becomes the SDK's error with the first error's code and the HTTP status"
@@ -257,6 +321,8 @@ ts = { file = "js/sdk/src/browser.ts", symbols = ["Browser.quickAction", "Browse
 go = { file = "browser.go", symbols = ["Browser.QuickAction", "Browser.Content", "Browser.Markdown", "Browser.Links", "Browser.Scrape", "Browser.Snapshot", "Browser.JSON", "Browser.AccessibilityTree", "Browser.Screenshot", "Browser.PDF", "QuickActionResponse", "ScrapeResult", "ScrapedElement", "ScrapedAttribute"] }
 py = { files = ["python/src/opngw/browser.py", "python/src/opngw/aio.py"], symbols = ["Browser.quick_action", "Browser.content", "Browser.markdown", "Browser.links", "Browser.scrape", "Browser.snapshot", "Browser.json", "Browser.accessibility_tree", "Browser.screenshot", "Browser.pdf", "AsyncBrowser.quick_action", "AsyncBrowser.content", "AsyncBrowser.markdown", "AsyncBrowser.links", "AsyncBrowser.scrape", "AsyncBrowser.snapshot", "AsyncBrowser.json", "AsyncBrowser.accessibility_tree", "AsyncBrowser.screenshot", "AsyncBrowser.pdf", "QuickActionResponse", "ScrapeResult", "ScrapedElement", "ScrapedAttribute"] }
 rs = { file = "rust/src/browser.rs", symbols = ["Browser.quick_action", "Browser.content", "Browser.markdown", "Browser.links", "Browser.scrape", "Browser.snapshot", "Browser.json", "Browser.accessibility_tree", "Browser.screenshot", "Browser.pdf", "QuickActionResponse", "ScrapeResult", "ScrapedElement", "ScrapedAttribute"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.browser-dev]
 description = "The dev runtimes accept the kind browser in their bindings and answer every /v1/browser/... call with 501 unsupported_in_dev (browsers run on opngw runners, ADR-0130)"
@@ -264,6 +330,8 @@ ts = { file = "js/sdk/src/dev/index.ts", symbols = ["DevBinding"] }
 go = { files = ["dev/runtime.go", "dev/server.go"], symbols = ["Runtime.add", "Runtime.serve"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._add", "Runtime._route"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/server.rs"], symbols = ["Runtime.start", "Runtime.serve"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- writing workflows --------------------------------------------------------------------------
 
@@ -273,6 +341,8 @@ ts = { file = "js/sdk/src/workflows.ts", symbols = ["WorkflowEntrypoint", "Workf
 go = { file = "workflow.go", symbols = ["Workflow", "WorkflowFunc", "WorkflowEvent", "WorkflowEvent.Decode"] }
 py = { file = "python/src/opngw/workflows.py", symbols = ["WorkflowEntrypoint", "WorkflowEvent"] }
 rs = { file = "rust/src/workflows.rs", symbols = ["Workflow.new", "Workflow.from_entrypoint", "WorkflowEntrypoint", "WorkflowEvent", "WorkflowEvent.params"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.workflow-steps]
 description = "step.do with retries and timeout, sleep, sleepUntil, waitForEvent; replayed from recorded outputs"
@@ -280,6 +350,8 @@ ts = { file = "js/sdk/src/workflows.ts", symbols = ["WorkflowStep.do", "Workflow
 go = { file = "workflow.go", symbols = ["Do", "WithRetries", "WithTimeout", "Step.Sleep", "Step.SleepUntil", "WaitForEvent", "Step", "StepOption", "Backoff", "ErrWaitTimeout"] }
 py = { file = "python/src/opngw/workflows.py", symbols = ["Step.do", "Step.sleep", "Step.sleep_until", "Step.wait_for_event", "AsyncStep.do", "StepConfig", "StepEvent"] }
 rs = { file = "rust/src/workflows.rs", symbols = ["Step.run", "Step.run_with", "Step.sleep", "Step.sleep_until", "Step.wait_for_event", "StepConfig", "RetryConfig", "Backoff", "StepEvent", "Step"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.workflow-errors]
 description = "NonRetryableError (no retries) and the step error replayed at its place"
@@ -287,6 +359,8 @@ ts = { file = "js/sdk/src/workflows.ts", symbols = ["NonRetryableError", "Workfl
 go = { file = "workflow.go", symbols = ["NonRetryable", "NonRetryableError", "StepError"] }
 py = { file = "python/src/opngw/workflows.py", symbols = ["NonRetryableError", "WorkflowStepError"] }
 rs = { file = "rust/src/workflows.rs", symbols = ["NonRetryableError", "StepError", "StepError.is_timeout"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.workflow-runner]
 description = "Answering one engine call (POST /.opngw/v1/workflow): replay, new steps, suspension, the 256 KiB budget and 1 MiB answer"
@@ -294,6 +368,8 @@ ts = { file = "js/sdk/src/workflows.ts", symbols = ["runWorkflow", "workflowHand
 go = { file = "workflow.go", symbols = ["RunWorkflow", "RunWorkflowWithClock", "WorkflowAnswer", "WorkflowNext", "WorkflowStepResult"] }
 py = { file = "python/src/opngw/workflows.py", symbols = ["run_workflow", "run_workflow_async"] }
 rs = { file = "rust/src/workflows.rs", symbols = ["run_workflow", "run_workflow_with_clock"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- invocations --------------------------------------------------------------------------------
 
@@ -303,6 +379,8 @@ ts = { file = "js/sdk/src/invocations.ts", symbols = ["handleOpngw", "invocation
 go = { file = "invocations.go", symbols = ["Invocations", "Invocations.Scheduled", "Invocations.Queue", "Invocations.Workflow", "Invocations.Workflows", "Invocations.Token", "IsInvocation", "ScheduledController"] }
 py = { file = "python/src/opngw/invocations.py", symbols = ["Invocations", "Invocations.handle", "Invocations.handle_async", "is_invocation", "ScheduledController", "InvocationResponse", "SCHEDULED_PATH", "QUEUE_PATH", "WORKFLOW_PATH", "TOKEN_VARIABLE"] }
 rs = { files = ["rust/src/invocations.rs", "rust/src/workflows.rs"], symbols = ["MAX_INVOCATION_BODY", "Invocations", "Invocations.handle", "Invocations.scheduled", "Invocations.queue", "Invocations.workflow", "Invocations.workflow_named", "Invocations.token", "is_invocation", "ScheduledController", "InvocationResponse", "SCHEDULED_PATH", "QUEUE_PATH", "WORKFLOW_PATH", "TOKEN_VARIABLE"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.email]
 description = "email() handlers for received mail (opngw ADR-0111 §6): the message with headers, raw and parsed fields, setReject, forward and reply as the answer to POST /.opngw/v1/email"
@@ -310,6 +388,8 @@ ts = { file = "js/sdk/src/email.ts", symbols = ["EmailMessage", "emailMessage", 
 go = { files = ["email.go", "invocations.go"], symbols = ["EmailMessage", "NewEmailMessage", "EmailMessage.SetReject", "EmailMessage.Forward", "EmailMessage.Reply", "EmailMessage.Answer", "EmailAnswer", "EmailAttachment", "EmailAuth", "EmailForward", "EmailReply", "Invocations.Email"] }
 py = { file = "python/src/opngw/email.py", symbols = ["EmailMessage", "EmailMessage.set_reject", "EmailMessage.forward", "EmailMessage.reply", "EmailAttachment", "EmailAuth", "EMAIL_PATH"] }
 rs = { files = ["rust/src/email.rs", "rust/src/invocations.rs"], symbols = ["EmailMessage", "EmailMessage.set_reject", "EmailMessage.forward", "EmailMessage.reply", "EmailMessage.answer", "EmailAttachment", "EmailAuth", "EmailReply", "EMAIL_PATH", "Invocations.email"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.invocations-integration]
 description = "Invocations in front of an application of the language's usual server stack"
@@ -317,6 +397,8 @@ ts = { file = "js/sdk/src/invocations.ts", symbols = ["withOpngw", "opngwMiddlew
 go = { file = "invocations.go", symbols = ["Invocations.ServeHTTP", "Invocations.Next"] }
 py = { file = "python/src/opngw/invocations.py", symbols = ["Invocations.asgi", "Invocations.wsgi"] }
 rs = { file = "rust/src/tower.rs", symbols = ["InvocationsLayer", "InvocationsService", "ResponseBody"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- service bindings ---------------------------------------------------------------------------
 
@@ -326,6 +408,8 @@ ts = { file = "js/sdk/src/service.ts", symbols = ["ServiceBinding.fetch"] }
 go = { file = "service.go", symbols = ["Service.Do", "Service.RoundTrip", "Service.Client"] }
 py = { file = "python/src/opngw/service.py", symbols = ["Service.fetch", "ServiceResponse"] }
 rs = { file = "rust/src/service.rs", symbols = ["Service.fetch"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- Durable Objects ----------------------------------------------------------------------------
 
@@ -335,6 +419,8 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["durableObject"] }
 go = { file = "durable_object.go", symbols = ["DurableObjectNamespace", "DurableObjectNamespace.Name", "DurableObjectNamespace.ClassName", "DurableObjectNamespace.Component", "DurableObjectNamespace.Runtime", "DurableObjectNamespace.UniqueKey"] }
 py = { files = ["python/src/opngw/_env.py", "python/src/opngw/durable_object.py"], symbols = ["Env.durable_object", "BindingConfig.class_name", "BindingConfig.runtime", "BindingConfig.unique_key", "DurableObjectNamespace"] }
 rs = { files = ["rust/src/durable_object.rs", "rust/src/env.rs"], symbols = ["DurableObjectNamespace", "DurableObjectNamespace.name", "DurableObjectNamespace.class_name", "DurableObjectNamespace.component", "DurableObjectNamespace.runtime", "DurableObjectNamespace.unique_key", "BindingConfig.runtime", "BindingConfig.unique_key"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.durable-object-ids]
 description = "Object ids computed locally as workerd does (opngw ADR-0121 §6, §18): idFromName, newUniqueId, idFromString with its check; the id's hex form and name"
@@ -342,6 +428,8 @@ ts = { files = ["js/sdk/src/durable-objects.ts", "js/sdk/src/sha256.ts"], symbol
 go = { file = "durable_object.go", symbols = ["DurableObjectNamespace.IDFromName", "DurableObjectNamespace.NewUniqueID", "DurableObjectNamespace.IDFromString", "DurableObjectID", "DurableObjectID.String", "DurableObjectID.Name", "DurableObjectID.Equals", "ObjectIDOf"] }
 py = { file = "python/src/opngw/durable_object.py", symbols = ["DurableObjectNamespace.id_from_name", "DurableObjectNamespace.new_unique_id", "DurableObjectNamespace.id_from_string", "DurableObjectId", "DurableObjectId.equals"] }
 rs = { file = "rust/src/durable_object.rs", symbols = ["DurableObjectNamespace.id_from_name", "DurableObjectNamespace.new_unique_id", "DurableObjectNamespace.id_from_string", "DurableObjectId", "DurableObjectId.new", "DurableObjectId.name", "DurableObjectId.equals"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.durable-object-client]
 description = "Stubs from every runtime (opngw ADR-0121 §6): get/getByName, fetch and RPC through /v1/objects/{binding}/{id}/…, the object name and chain headers, remote exceptions with name and message, and the tagged JSON values of §4"
@@ -349,6 +437,8 @@ ts = { files = ["js/sdk/src/durable-objects.ts", "js/sdk/src/rpc-value.ts", "js/
 go = { files = ["durable_object.go", "rpcvalue.go"], symbols = ["DurableObjectNamespace.Get", "DurableObjectNamespace.GetByName", "DurableObjectNamespace.Endpoint", "DurableObjectNamespace.HTTPClient", "DurableObjectStub", "DurableObjectStub.ID", "DurableObjectStub.Name", "DurableObjectStub.Call", "DurableObjectStub.Fetch", "DurableObjectStub.RoundTrip", "RPCResult", "RPCResult.Decode", "RPCResult.Raw", "ObjectError", "EncodeValue", "DecodeValue", "Undefined", "Map", "MapEntry", "Set", "WithObjectChain", "ObjectChain"] }
 py = { files = ["python/src/opngw/durable_object.py", "python/src/opngw/_rpcvalue.py", "python/src/opngw/_errors.py", "python/src/opngw/aio.py"], symbols = ["DurableObjectNamespace.get", "DurableObjectNamespace.get_by_name", "DurableObjectNamespace.call", "DurableObjectNamespace.fetch", "DurableObjectNamespace.endpoint", "DurableObjectNamespace.headers", "DurableObjectStub", "DurableObjectStub.call", "DurableObjectStub.fetch", "object_chain", "encode_object_name", "ObjectError", "encode_value", "decode_value", "Undefined", "UNDEFINED", "AsyncDurableObjectNamespace", "AsyncDurableObjectStub"] }
 rs = { files = ["rust/src/durable_object.rs", "rust/src/error.rs"], symbols = ["DurableObjectNamespace.get", "DurableObjectNamespace.get_by_name", "DurableObjectNamespace.endpoint", "DurableObjectNamespace.headers", "DurableObjectStub", "DurableObjectStub.id", "DurableObjectStub.name", "DurableObjectStub.call", "DurableObjectStub.call_as", "DurableObjectStub.fetch", "with_object_chain", "object_chain", "encode_value", "decode_value", "bytes_value", "date_value", "bigint_value", "undefined_value", "Error.object", "Error.object_name", "Error.object_message", "ErrorKind.Object"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.durable-object-class]
 description = "Durable Object classes in a class host (opngw ADR-0121 §2, §4, §9): registration where invocations are answered, the registry and the events fetch, rpc and alarm with the token, one instance per id evicted 10 s after its last event, blockConcurrencyWhile, waitUntil"
@@ -356,6 +446,8 @@ ts = { files = ["js/sdk/src/objects.ts", "js/sdk/src/invocations.ts"], symbols =
 go = { files = ["objects/objects.go", "objects/state.go", "objects/rpc.go", "invocations.go"], symbols = ["New", "Registry", "Registry.Register", "Registry.Classes", "Registry.ServeObject", "Registry.Close", "DurableObject", "Constructor", "Fetcher", "State", "State.ID", "State.Storage", "State.BlockConcurrencyWhile", "State.WaitUntil", "Invocations.Objects", "ObjectHost", "IsObjectHost", "ObjectsPath"] }
 py = { files = ["python/src/opngw/objects.py", "python/src/opngw/invocations.py"], symbols = ["DurableObject", "ObjectHost", "ObjectHost.handle", "ObjectHost.handle_async", "ObjectHost.class_names", "ObjectHost.close", "State", "State.block_concurrency_while", "State.wait_until", "Request", "Response", "Response.json", "is_object_host", "OBJECTS_PATH", "Invocations.object_host", "Invocations.is_object_call"] }
 rs = { files = ["rust/src/objects/mod.rs", "rust/src/invocations.rs"], symbols = ["DurableObject", "DurableObject.new", "DurableObject.fetch", "DurableObject.rpc", "State", "State.id", "State.storage", "State.block_concurrency_while", "State.wait_until", "ObjectHost", "ObjectHost.handle", "ObjectHost.class_names", "ObjectHost.open_storage", "Request", "Response", "Response.empty", "Response.text", "Response.json", "Response.new", "is_object_host", "OBJECTS_PATH", "Invocations.object", "Invocations.objects_env", "Invocations.objects_dir", "Invocations.object_host", "Invocations.is_object_call", "InvocationResponse.headers"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.durable-object-storage]
 description = "An object's SQLite storage in workerd's layout (opngw ADR-0121 §5): key-value get/put/delete (one and many), deleteAll, list with start/startAfter/end/prefix/reverse/limit; sql.exec with its cursor and databaseSize, _cf_ tables refused; transactions; sync"
@@ -363,6 +455,8 @@ ts = { file = "js/sdk/src/objects.ts", symbols = ["ObjectStorage", "ObjectStorag
 go = { file = "objects/storage.go", symbols = ["Storage", "Storage.Get", "Storage.GetMany", "Storage.Put", "Storage.PutMany", "Storage.Delete", "Storage.DeleteMany", "Storage.DeleteAll", "Storage.List", "ListOptions", "Entry", "Storage.Transaction", "Storage.Sync", "Storage.SQL", "SQL.Exec", "SQL.DatabaseSize", "Cursor", "Cursor.ToArray", "Cursor.One", "Cursor.Raw", "Cursor.ColumnNames", "Cursor.RowsRead", "Cursor.RowsWritten", "Cursor.Next", "Cursor.All"] }
 py = { file = "python/src/opngw/objects.py", symbols = ["Storage", "Storage.get", "Storage.put", "Storage.delete", "Storage.delete_all", "Storage.list", "Storage.transaction", "Storage.sync", "SqlStorage", "SqlStorage.exec", "SqlStorage.database_size", "Cursor", "Cursor.to_array", "Cursor.one", "Cursor.raw", "check_statement"] }
 rs = { file = "rust/src/objects/storage.rs", symbols = ["Storage", "Storage.get", "Storage.get_value", "Storage.get_many", "Storage.put", "Storage.put_many", "Storage.delete", "Storage.delete_many", "Storage.delete_all", "Storage.list", "ListOptions", "Storage.transaction", "Storage.sync", "Storage.sql", "Sql", "Sql.exec", "Sql.database_size", "Cursor", "Cursor.to_array", "Cursor.one", "Cursor.raw", "Cursor.column_names", "Cursor.rows_read", "Cursor.rows_written", "check_statement"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.durable-object-alarms]
 description = "Alarms (opngw ADR-0121 §8, §18): getAlarm/setAlarm/deleteAlarm in metadata.sqlite's _cf_ALARM (nanoseconds), the alarm handler with retryCount/isRetry, the row deleted after a successful run, x-opngw-alarm on every answer and the alarms list"
@@ -370,6 +464,8 @@ ts = { file = "js/sdk/src/objects.ts", symbols = ["ObjectStorage.getAlarm", "Obj
 go = { files = ["objects/storage.go", "objects/objects.go"], symbols = ["Storage.GetAlarm", "Storage.SetAlarm", "Storage.DeleteAlarm", "Alarmer", "AlarmInfo"] }
 py = { file = "python/src/opngw/objects.py", symbols = ["Storage.get_alarm", "Storage.set_alarm", "Storage.delete_alarm", "AlarmInfo"] }
 rs = { files = ["rust/src/objects/storage.rs", "rust/src/objects/mod.rs"], symbols = ["Storage.get_alarm", "Storage.set_alarm", "Storage.delete_alarm", "AlarmInfo", "DurableObject.alarm"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.durable-object-websockets]
 description = "Hibernating WebSockets in class hosts (opngw ADR-0121 §7, §18): acceptWebSocket with tags, the handle's send/close/attachments, getWebSockets, auto-responses, the message/close/error handlers, and passing a client's upgrade through a stub on the language's server stack"
@@ -377,6 +473,8 @@ ts = { file = "js/sdk/src/objects.ts", symbols = ["ObjectState.acceptWebSocket",
 go = { files = ["objects/state.go", "objects/objects.go", "durable_object.go"], symbols = ["State.AcceptWebSocket", "State.GetWebSockets", "State.GetTags", "State.SetWebSocketAutoResponse", "State.GetWebSocketAutoResponseTimestamp", "WebSocketRequestResponsePair", "WebSocket", "WebSocket.ID", "WebSocket.Tags", "WebSocket.Send", "WebSocket.Close", "WebSocket.SerializeAttachment", "WebSocket.DeserializeAttachment", "WebSocketMessageHandler", "WebSocketCloseHandler", "WebSocketErrorHandler", "DurableObjectStub.ServeHTTP"] }
 py = { files = ["python/src/opngw/objects.py", "python/src/opngw/_websocket.py"], symbols = ["State.accept_web_socket", "State.get_web_sockets", "State.get_tags", "State.set_web_socket_auto_response", "State.get_web_socket_auto_response_timestamp", "WebSocket", "WebSocket.send", "WebSocket.close", "WebSocket.serialize_attachment", "WebSocket.deserialize_attachment", "forward_websocket"] }
 rs = { files = ["rust/src/objects/mod.rs", "rust/src/durable_object.rs"], symbols = ["State.accept_web_socket", "State.get_web_sockets", "State.get_tags", "State.set_web_socket_auto_response", "State.get_web_socket_auto_response_timestamp", "WebSocket", "WebSocket.send", "WebSocket.close", "WebSocket.serialize_attachment", "WebSocket.deserialize_attachment", "Message", "DurableObject.web_socket_message", "DurableObject.web_socket_close", "DurableObject.web_socket_error", "forward_upgrade"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.workerd-objects-postgres]
 description = "workerd wrapped bindings of ADR-0121: durable_object for namespaces of runtime container, postgres with Hyperdrive's values and owner()"
@@ -384,6 +482,8 @@ ts = { file = "js/sdk/src/workerd.ts", symbols = ["durable_object", "postgres"] 
 go = { na = "isolates run JavaScript, TypeScript and Wasm" }
 py = { na = "isolates run JavaScript, TypeScript and Wasm" }
 rs = { na = "isolates run JavaScript, TypeScript and Wasm" }
+cs = { na = "isolates run JavaScript, TypeScript and Wasm" }
+java = { na = "isolates run JavaScript, TypeScript and Wasm" }
 
 [features.durable-object-classes]
 description = "Classes for isolates: workerd's DurableObject, WorkerEntrypoint, RpcTarget (container classes are durable-object-class)"
@@ -391,6 +491,8 @@ ts = { file = "js/sdk/src/workers.ts", symbols = ["DurableObject", "WorkerEntryp
 go = { na = "isolates run JavaScript, TypeScript and Wasm; Go classes run in class hosts (durable-object-class)" }
 py = { na = "isolates run JavaScript, TypeScript and Wasm; Python classes run in class hosts (durable-object-class)" }
 rs = { na = "isolates run JavaScript, TypeScript and Wasm; Rust classes run in class hosts (durable-object-class)" }
+cs = { na = "isolates run JavaScript, TypeScript and Wasm; C# classes run in class hosts (durable-object-class)" }
+java = { na = "isolates run JavaScript, TypeScript and Wasm; Java classes run in class hosts (durable-object-class)" }
 
 # --- identity -----------------------------------------------------------------------------------
 
@@ -400,6 +502,8 @@ ts = { file = "js/sdk/src/identity.ts", symbols = ["verifyIdentity", "identityOf
 go = { file = "identity.go", symbols = ["VerifyIdentity", "IdentityOf", "RemoteIdentityKeys", "StaticIdentityKeys", "IdentityKeys", "IdentityError", "Identity", "JWK", "VerifyIdentityOptions"] }
 py = { file = "python/src/opngw/identity.py", symbols = ["verify_identity", "RemoteIdentityKeys", "IdentityKeys", "IdentityError", "Identity", "IDENTITY_HEADER", "IDENTITY_LEEWAY"] }
 rs = { file = "rust/src/identity.rs", symbols = ["verify_identity", "RemoteIdentityKeys", "IdentityKeys", "IdentityError", "Identity", "Jwk", "JwkSet", "VerifyIdentityOptions", "IDENTITY_HEADER", "IDENTITY_LEEWAY"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- local development and tests ----------------------------------------------------------------
 
@@ -409,6 +513,8 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["BindingConfig"] }
 go = { file = "env.go", symbols = ["BindingConfig.ConnectionString", "BindingConfig.Target"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["BindingConfig.connection_string", "BindingConfig.target"] }
 rs = { file = "rust/src/env.rs", symbols = ["BindingConfig.connection_string", "BindingConfig.target"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.local-sqlite-file]
 description = "A SQLite binding on a local file (BindingConfig file), D1's semantics; sessions on the one file (opngw ADR-0125): x-opngw-session checked (400 invalid), always the primary (served_by_primary true), bookmarks 0000000000000000-<commits> of a local commit counter"
@@ -416,6 +522,8 @@ ts = { files = ["js/sdk/src/local-sqlite.ts", "js/sdk/src/sqlite.ts"], symbols =
 go = { files = ["env.go", "dev/local.go", "dev/sqlite.go"], symbols = ["RegisterLocalTargets", "BindingConfig.File", "serveLocal", "sqliteDB", "sqliteDB.bookmark", "validSession"] }
 py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.file", "_serve_local", "_SQLiteDB", "_SQLiteDB.query", "_SESSION"] }
 rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/sqlite.rs", "rust/src/sqlite.rs"], symbols = ["BindingConfig.file", "serve_local", "SqliteDb.query", "valid_session"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.memory-bucket]
 description = "An in-memory bucket (BindingConfig memory) with R2's conditions and ranges"
@@ -423,6 +531,8 @@ ts = { file = "js/sdk/src/memory-bucket.ts", symbols = ["memoryBucketBackend"] }
 go = { files = ["env.go", "dev/local.go", "dev/bucket.go"], symbols = ["BindingConfig.Memory", "serveLocal", "conditions.evaluate", "parseRange"] }
 py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.memory", "_serve_local", "_evaluate", "_parse_range"] }
 rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/bucket.rs"], symbols = ["BindingConfig.memory", "serve_local", "Conditions.evaluate", "parse_range"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.memory-kv-queue]
 description = "In-memory KV and queue backends for tests (BindingConfig memory)"
@@ -430,6 +540,8 @@ ts = { files = ["js/sdk/src/kv.ts", "js/sdk/src/queue.ts"], symbols = ["memoryKv
 go = { files = ["dev/state.go", "dev/kv.go", "dev/queue.go", "dev/local.go"], symbols = ["state.kvPut", "state.queueSend", "serveLocal"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["_State.kv_put", "_State.queue_send", "_serve_local"] }
 rs = { files = ["rust/src/dev/state.rs", "rust/src/dev/kv.rs", "rust/src/dev/queue.rs", "rust/src/dev/local.rs"], symbols = ["State.kv_put", "State.queue_send", "serve_local"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.mock-bindings-server]
 description = "A bindings RPC v1 server for tests, local development and containers (every kind, the RPC's errors)"
@@ -437,6 +549,8 @@ ts = { files = ["js/sdk/src/testing/index.ts", "js/sdk/src/dev/index.ts"], symbo
 go = { files = ["dev/server.go", "dev/runtime.go"], symbols = ["Runtime.ServeHTTP", "Runtime.URL", "Runtime.Environ", "Runtime.BindingsJSON"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime.environ", "Runtime.bindings_json", "Runtime._answer"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/server.rs"], symbols = ["Runtime.url", "Runtime.environ", "Runtime.bindings_json"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.workflow-test-engine]
 description = "A workflow test engine that mirrors opngw's engine (replay, retries, sleeps, events, pause/resume/terminate/restart) on a virtual or shared clock"
@@ -444,6 +558,8 @@ ts = { file = "js/sdk/src/testing/workflow-engine.ts", symbols = ["WorkflowTestE
 go = { file = "dev/workflows.go", symbols = ["WorkflowEngine", "NewWorkflowEngine", "NewWorkflowEngineCaller", "WorkflowInstance.Run", "WorkflowInstance.Restart", "Clock"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["WorkflowEngine", "WorkflowInstance.run", "WorkflowInstance.restart", "Clock"] }
 rs = { file = "rust/src/dev/workflows.rs", symbols = ["WorkflowEngine", "WorkflowInstance.run", "WorkflowInstance.restart", "Clock"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.dev-runtime]
 description = "The dev runtime: bindings of every kind wired into an Env, queue consumers with retries and dead-letter queues, workflows and cron delivered to an in-process handler or a component's URL, on a real or virtual clock (tick, drain, run)"
@@ -451,6 +567,8 @@ ts = { file = "js/sdk/src/dev/index.ts", symbols = ["DevRuntime", "DevRuntime.en
 go = { file = "dev/runtime.go", symbols = ["Start", "Options", "Binding", "Consumer", "Runtime.Env", "Runtime.DeliverQueue", "Runtime.Scheduled", "Runtime.Tick", "Runtime.Drain", "Runtime.Run"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime", "Binding", "Consumer", "Runtime.env", "Runtime.deliver_queue", "Runtime.scheduled", "Runtime.tick", "Runtime.drain", "Runtime.run"] }
 rs = { file = "rust/src/dev/runtime.rs", symbols = ["Runtime", "Options", "Binding", "Consumer", "Runtime.start", "Runtime.env", "Runtime.deliver_queue", "Runtime.scheduled", "Runtime.tick", "Runtime.drain", "Runtime.run", "Runtime.spawn"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.dev-cron]
 description = "Cron expressions as opngw evaluates them (five fields, UTC, either day field), for local triggering"
@@ -458,6 +576,8 @@ ts = { file = "js/sdk/src/dev/cron.ts", symbols = ["Cron", "Cron.matches", "Cron
 go = { file = "dev/cron.go", symbols = ["ParseCron", "Cron.Matches", "Cron.Next"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Cron", "Cron.matches", "Cron.next"] }
 rs = { file = "rust/src/dev/cron.rs", symbols = ["Cron", "Cron.parse", "Cron.matches", "Cron.next"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.email-dev]
 description = "The dev runtime's email binding: send and send_raw with the email service's checks and E_* codes (50 recipients, 32 attachments, 25 MiB, Cloudflare's header rules), the manifest's policy (allowed_sender_addresses, destination_address or allowed_destination_addresses), idempotency, every message kept as <dir>/email/<binding>/<id>.eml and logged instead of sent"
@@ -465,6 +585,8 @@ ts = { files = ["js/sdk/src/dev/index.ts", "js/sdk/src/dev/email.ts"], symbols =
 go = { files = ["dev/runtime.go", "dev/email.go", "dev/email_send.go"], symbols = ["Binding.AllowedSenderAddresses", "Binding.DestinationAddress", "Binding.AllowedDestinationAddresses", "Runtime.serveEmail", "Runtime.sendCloudflare", "checkEmail", "checkHeaders", "buildEmail"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime._rpc_email", "Runtime._send_email", "_check_headers"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/email.rs", "rust/src/dev/email_send.rs"], symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime.serve_email", "Runtime.send_cloudflare", "check_headers"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.vectorize-dev]
 description = "The dev runtime's vector indexes (opngw ADR-0126 §8): the binding's dimensions (or the first write's), metric and metadata indexes, exhaustive search with the proxy's scores, metadata filters and limits, vectors kept in the state database"
@@ -472,6 +594,8 @@ ts = { file = "js/sdk/src/dev/vectorize.ts", symbols = ["DevVectorIndex.insert",
 go = { files = ["dev/runtime.go", "dev/vectorize.go"], symbols = ["Binding.Dimensions", "Binding.Metric", "Binding.MetadataIndexes", "Runtime.serveVectorize", "compileFilter", "vectorDistance", "indexedMetadata"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime._rpc_vectorize", "_compile_filter", "_distance", "_indexed"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/vectorize.rs"], symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime.serve_vectorize", "compile_filter", "distance", "indexed"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 [features.images-dev]
 description = "The dev runtime's images binding, low fidelity like wrangler dev (opngw ADR-0131 §2): info reads format and dimensions from PNG, JPEG, GIF and WebP headers (SVG: the format only); transform passes the input through in its own format and refuses a conversion with 9432"
@@ -479,6 +603,8 @@ ts = { file = "js/sdk/src/dev/images.ts", symbols = ["sniffImage", "devImagesInf
 go = { files = ["dev/runtime.go", "dev/images.go"], symbols = ["Runtime.serveImages", "sniffImage"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._rpc_images", "_sniff_image", "_multipart"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/images.rs"], symbols = ["Runtime.serve_images", "sniff_image", "multipart"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
 # --- public names that are no feature of their own ---------------------------------------------
 
@@ -508,6 +634,10 @@ aio = "async twin of every binding (opngw.aio); Rust and TypeScript are async, G
 workflows = "module of the workflow API (features workflow-*)"
 Body = "streamed answer body type (bucket-get-head, service)"
 Headers = "header mapping of answers"
+
+[coverage.cs.ignore]
+
+[coverage.java.ignore]
 
 [coverage.rs.ignore]
 BROWSER_MIN_KEEP_ALIVE = "limit constant"

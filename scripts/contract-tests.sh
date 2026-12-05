@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Contract tests of the SDKs (Go, TypeScript, Python, Rust) against a real bindings proxy: opngw-agent's test-only RPC server,
+# Contract tests of the SDKs (Go, TypeScript, Python, Rust, C#, Java) against a real bindings proxy: opngw-agent's test-only RPC server,
 # a real storage node and database node behind it. Start it in the opngw-agent repository:
 #
 #   scripts/bindings-rpc-test-server.sh 127.0.0.1:7787
@@ -29,3 +29,13 @@ printf '\n\033[1;34m==> Python: contract tests\033[0m\n'
 
 printf '\n\033[1;34m==> Rust: contract tests\033[0m\n'
 (cd "$ROOT/rust" && cargo test --locked --all-features --test contract)
+
+# .NET and Java (opngw ADR-0132): their contract tests are classes of the test projects; the
+# toolchains come from PATH or the pinned containers (scripts/toolchains.sh, host network).
+. "$ROOT/scripts/toolchains.sh"
+
+printf '\n\033[1;34m==> C#: contract tests\033[0m\n'
+(cd "$ROOT/dotnet" && dotnet_ test Opngw.Sdk.sln -f net10.0 --filter 'Category=Contract')
+
+printf '\n\033[1;34m==> Java: contract tests\033[0m\n'
+(cd "$ROOT/java" && mvn_ -q test -Dtest='*ContractTest' -Dsurefire.failIfNoSpecifiedTests=false)

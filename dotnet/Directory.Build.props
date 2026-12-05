@@ -1,0 +1,26 @@
+<Project>
+  <!-- Shared settings of the .NET SDK's projects (opngw ADR-0132). -->
+  <PropertyGroup>
+    <!-- One tag releases every language: the gate keeps this equal to js/sdk's version. -->
+    <Version>0.1.0</Version>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>Recommended</AnalysisMode>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <Deterministic>true</Deterministic>
+    <Authors>Björn Benouarets</Authors>
+    <Copyright>Björn Benouarets</Copyright>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <PackageProjectUrl>https://opngw.com</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/benouarets-dev/opngw-sdk</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>opngw;cloudflare;workers;bindings;d1;r2;kv;queues;workflows;durable-objects</PackageTags>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' == 'true'">
+    <RestoreLockedMode>true</RestoreLockedMode>
+  </PropertyGroup>
+</Project>

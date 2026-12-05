@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <PackageId>Opngw.Sdk</PackageId>
+    <RootNamespace>Opngw.Sdk</RootNamespace>
+    <Description>The opngw SDK for .NET: an application's bindings (SQLite, buckets, KV, queues, workflows, email, Vectorize, images, browsers, Durable Objects) through opngw's bindings proxy, workflows, invocations and the identity verifier.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Public members should carry XML docs; missing ones do not fail the build. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Opngw.Sdk.Tests" />
+  </ItemGroup>
+</Project>

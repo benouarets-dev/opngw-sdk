@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Checks parity.toml: every feature of the SDKs exists in every language (opngw-sdk's rule).
 
-For each feature the manifest names, per language (ts, go, py, rs), the file and the symbols that
+For each feature the manifest names, per language (ts, go, py, rs, cs, java), the file and the symbols that
 implement it, or a gap. The check fails when
 
 - a feature does not name every language,
 - a named symbol is not found in its file (a light parser per language: Python's ast, regular
-  expressions for TypeScript, Go and Rust),
+  expressions for TypeScript, Go, Rust, C# and Java),
 - a public name of a language's API is in no feature and not in that language's ignore list
   (so a new export needs a manifest entry, and with it the other languages),
 - a feature has a tracked gap, when --strict is given (the release runs strict).
@@ -28,7 +28,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LANGS = ("ts", "go", "py", "rs")
+LANGS = ("ts", "go", "py", "rs", "cs", "java")
 
 
 def read(path: str) -> str:
@@ -113,7 +113,64 @@ def rs_has(text: str, symbol: str) -> bool:
     return any(re.search(p, text, re.M) for p in patterns)
 
 
-HAS = {"ts": ts_has, "go": go_has, "py": py_has, "rs": rs_has}
+# C# and Java (opngw ADR-0132): a symbol is `Type` or `Type.Member`; the member is looked for
+# after the type's declaration (as for TypeScript): a method, property, field or constant, an enum
+# constant, or a component of a record's primary constructor.
+
+CS_MODIFIERS = r"(?:(?:public|internal|protected|private|static|async|override|virtual|abstract|sealed|readonly|required|new|const|partial|unsafe|extern|volatile|implicit|explicit|operator)\s+)*"
+JAVA_MODIFIERS = r"(?:(?:public|protected|private|static|final|abstract|default|synchronized|native|sealed|non-sealed|strictfp|transient|volatile)\s+|@\w+(?:\([^)]*\))?\s+)*"
+
+
+def _record_components(text: str, start: int) -> str:
+    """The parameter list of a record declared at `start`, or "" for none."""
+    open_paren = text.find("(", start)
+    brace = text.find("{", start)
+    semi = text.find(";", start)
+    ends = [i for i in (brace, semi) if i != -1]
+    if open_paren == -1 or (ends and open_paren > min(ends)):
+        return ""
+    depth = 0
+    for i in range(open_paren, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_paren + 1 : i]
+    return ""
+
+
+def _typed_has(text: str, symbol: str, kinds: str, modifiers: str) -> bool:
+    owner, _, member = symbol.partition(".")
+    decl = re.search(rf"\b(?:{kinds})\s+{re.escape(owner)}\b", text)
+    if not decl:
+        return False
+    if not member:
+        return True
+    rest = text[decl.start() :]
+    if decl.group(0).startswith("record") and re.search(
+        rf"\b{re.escape(member)}\s*(?:[,)=]|$)", _record_components(text, decl.end()), re.M
+    ):
+        return True
+    m = re.escape(member)
+    patterns = [
+        # method, property, field, constant: `<modifiers> <type> Member(` / `{` / `=` / `;` / `=>`
+        rf"^\s*{modifiers}(?:<[^>\n]*>\s+)?[\w<>\[\]?,.\s]*?\b{m}\s*(?:<[^>\n]*>)?\s*(?:\(|\{{|=>|=|;)",
+        # enum constant
+        rf"^\s*{m}\s*(?:\([^)\n]*\))?\s*(?:=\s*[^,\n]+)?\s*[,;]?\s*(?://.*)?$",
+    ]
+    return any(re.search(p, rest, re.M) for p in patterns)
+
+
+def cs_has(text: str, symbol: str) -> bool:
+    return _typed_has(text, symbol, r"class|record\s+struct|record\s+class|record|struct|interface|enum|delegate\s+[\w<>?\[\], .]+?", CS_MODIFIERS)
+
+
+def java_has(text: str, symbol: str) -> bool:
+    return _typed_has(text, symbol, r"class|record|interface|enum|@interface", JAVA_MODIFIERS)
+
+
+HAS = {"ts": ts_has, "go": go_has, "py": py_has, "rs": rs_has, "cs": cs_has, "java": java_has}
 
 
 # --- public names per language ------------------------------------------------------------------
@@ -171,7 +228,50 @@ def rs_public() -> set[str]:
     return names
 
 
-PUBLIC = {"ts": ts_public, "go": go_public, "py": py_public, "rs": rs_public}
+def cs_public() -> set[str]:
+    """Public top-level types of the .NET packages (file-scoped namespaces: top level is column 0)."""
+    names: set[str] = set()
+    for path in sorted((ROOT / "dotnet/src").rglob("*.cs")):
+        if {"obj", "bin"} & set(path.relative_to(ROOT).parts):
+            continue
+        text = path.read_text(encoding="utf-8")
+        names.update(
+            re.findall(
+                r"^public\s+(?:(?:static|sealed|abstract|partial|readonly|ref|unsafe)\s+)*"
+                r"(?:class|record\s+struct|record\s+class|record|struct|interface|enum|delegate\s+[\w<>?\[\], .]+?)\s+(\w+)",
+                text,
+                re.M,
+            )
+        )
+    return names
+
+
+def java_public() -> set[str]:
+    """Public top-level types of the Java modules' exported packages (not `internal`)."""
+    names: set[str] = set()
+    for path in sorted(ROOT.glob("java/*/src/main/java/**/*.java")):
+        if "internal" in path.parts or path.name in ("module-info.java", "package-info.java"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        names.update(
+            re.findall(
+                r"^public\s+(?:(?:final|abstract|sealed|non-sealed|static|strictfp)\s+)*"
+                r"(?:class|record|interface|enum|@interface)\s+(\w+)",
+                text,
+                re.M,
+            )
+        )
+    return names
+
+
+PUBLIC = {
+    "ts": ts_public,
+    "go": go_public,
+    "py": py_public,
+    "rs": rs_public,
+    "cs": cs_public,
+    "java": java_public,
+}
 
 
 def main() -> int:
@@ -189,7 +289,12 @@ def main() -> int:
         for lang in LANGS:
             entry = feature.get(lang)
             if entry is None:
-                errors.append(f"{name}: no entry for {lang}")
+                hint = ""
+                if lang in ("cs", "java"):
+                    reason = "dotnet-in-progress" if lang == "cs" else "java-in-progress"
+                    if reason in known:
+                        hint = f' (while ADR-0132 builds it: {lang} = {{ gap = "…", known = "{reason}" }})'
+                errors.append(f"{name}: no entry for {lang}{hint}")
                 continue
             if "gap" in entry:
                 reason = entry.get("known")

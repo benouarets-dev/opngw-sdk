@@ -29,6 +29,14 @@
 # when that toolchain is installed (`rustup toolchain install <msrv> --profile minimal`; the
 # release workflow always checks it), and the files `cargo package` would upload. Build output
 # goes to rust/target (ignored); `cargo clean` there frees it.
+#
+# .NET (dotnet/, opngw ADR-0132): dotnet format, a Release build with warnings as errors, the
+# tests on net10.0 and on the floor net8.0, and the packages' contents (dotnet pack). Java
+# (java/): Spotless, javac -Xlint:all -Werror, the tests, the jars with sources and Javadoc (mvn
+# verify). Both use dotnet / mvn from PATH when present, else the pinned containers below
+# (docker), with their package caches under ${XDG_CACHE_HOME:-~/.cache}/opngw-sdk and on the CPUs
+# build-cpus names when it exists. Their contract tests run inside the same test runs when
+# OPNGW_SDK_TEST_RPC_URL is set (the containers use the host's network).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,6 +51,9 @@ require pnpm "brew install pnpm"
 require go "brew install go"
 require uv "brew install uv"
 require cargo "brew install rustup && rustup default stable"
+command -v dotnet >/dev/null 2>&1 || require docker "the .NET SDK (brew install dotnet) or docker for its container"
+command -v mvn >/dev/null 2>&1 || require docker "Maven and JDK 21 (brew install maven openjdk@21) or docker for their container"
+. "$ROOT/scripts/toolchains.sh"
 
 step "Parity of the SDKs (parity.toml)"
 # Strict: a tracked gap fails the gate (a gap with a reason under [known] in parity.toml passes).
@@ -196,11 +207,96 @@ if echo "$files" | grep -E '^(tests/|target/|go\.mod)'; then echo "the crate hol
 echo "crate: $(echo "$files" | wc -l | tr -d ' ') files"
 cd "$ROOT"
 
+js_version="$(node -p 'require("./js/sdk/package.json").version')"
+
+cd dotnet
+step ".NET: version and license match the other SDKs"
+props_version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)"
+const_version="$(sed -n 's/.*const string Version = "\(.*\)";.*/\1/p' src/Opngw.Sdk/Sdk.cs)"
+[ "$props_version" = "$js_version" ] && [ "$const_version" = "$js_version" ] ||
+  { echo "dotnet version $props_version (Sdk.Version $const_version) does not match js/sdk $js_version" >&2; exit 1; }
+grep -q '<PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>' Directory.Build.props ||
+  { echo "dotnet packages must be AGPL-3.0-only" >&2; exit 1; }
+
+step ".NET: restore (locked)"
+dotnet_ restore Opngw.Sdk.sln -p:ContinuousIntegrationBuild=true
+
+step ".NET: formatting and analyzers"
+dotnet_ format Opngw.Sdk.sln --verify-no-changes --no-restore
+
+step ".NET: build (Release, warnings as errors)"
+dotnet_ build Opngw.Sdk.sln -c Release --no-restore -p:ContinuousIntegrationBuild=true
+
+step ".NET: tests (net10.0)"
+dotnet_ test Opngw.Sdk.sln -c Release --no-build -f net10.0
+
+step ".NET: packages"
+nupkgs="$(mktemp -d "$ROOT/dotnet/.packages.XXXXXX")"
+dotnet_ pack Opngw.Sdk.sln -c Release --no-build -o "$nupkgs"
+python3 - "$nupkgs" "$js_version" <<'NUPKG'
+import pathlib, sys, zipfile
+out, version = pathlib.Path(sys.argv[1]), sys.argv[2]
+pkgs = sorted(out.glob("*.nupkg"))
+assert pkgs, "no packages"
+for pkg in pkgs:
+    assert pkg.name.endswith(f".{version}.nupkg"), pkg.name
+    names = zipfile.ZipFile(pkg).namelist()
+    pid = pkg.name[: -len(f".{version}.nupkg")]
+    for want in ("README.md", "LICENSE", f"lib/net8.0/{pid}.dll", f"lib/net8.0/{pid}.xml"):
+        assert want in names, f"{pkg.name} misses {want}: {names}"
+    assert not [n for n in names if "Tests" in n], names
+    print(f"{pkg.name}: {len(names)} files")
+NUPKG
+rm -rf "$nupkgs"
+
+step ".NET: tests (net8.0, the floor)"
+# Last .NET step: it restores the projects for net8.0 alone (lock files of their own in obj/), which the
+# steps above must not see.
+if command -v docker >/dev/null 2>&1; then
+  in_container "$DOTNET8_IMAGE" dotnet test Opngw.Sdk.sln -c Release -f net8.0 \
+    -p:TargetFrameworks=net8.0 -p:RestoreLockedMode=false -p:NuGetLockFilePath=obj/net8.packages.lock.json
+elif dotnet --list-runtimes | grep -q '^Microsoft.NETCore.App 8\.'; then
+  dotnet test Opngw.Sdk.sln -c Release --no-build -f net8.0
+else
+  echo "no .NET 8 runtime and no docker: net8.0 tests skipped" >&2
+fi
+cd "$ROOT"
+
+cd java
+step "Java: version and license match the other SDKs"
+pom_version="$(sed -n 's:^  <version>\(.*\)</version>.*:\1:p' pom.xml | head -1)"
+const_version="$(sed -n 's/.*String VERSION = "\(.*\)";.*/\1/p' sdk/src/main/java/com/opngw/sdk/Sdk.java)"
+[ "$pom_version" = "$js_version" ] && [ "$const_version" = "$js_version" ] ||
+  { echo "java version $pom_version (Sdk.VERSION $const_version) does not match js/sdk $js_version" >&2; exit 1; }
+for pom in */pom.xml; do
+  grep -q "<version>$js_version</version>" "$pom" || { echo "$pom does not name the parent version $js_version" >&2; exit 1; }
+done
+grep -q '<name>AGPL-3.0-only</name>' pom.xml || { echo "java modules must be AGPL-3.0-only" >&2; exit 1; }
+
+step "Java: formatting, build (-Werror), tests, jars with sources and Javadoc"
+mvn_ spotless:check verify
+
+step "Java: jars"
+for module in */pom.xml; do
+  module="${module%/pom.xml}"
+  artifact="$(sed -n 's:^  <artifactId>\(.*\)</artifactId>:\1:p' "$module/pom.xml" | head -1)"
+  for suffix in "" -sources -javadoc; do
+    [ -f "$module/target/$artifact-$js_version$suffix.jar" ] ||
+      { echo "missing $module/target/$artifact-$js_version$suffix.jar" >&2; exit 1; }
+  done
+  contents="$(python3 -c 'import sys, zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$module/target/$artifact-$js_version.jar")"
+  for f in META-INF/LICENSE module-info.class; do
+    echo "$contents" | grep -qx "$f" || { echo "$artifact.jar misses $f" >&2; exit 1; }
+  done
+  echo "$artifact-$js_version.jar: $(echo "$contents" | wc -l | tr -d ' ') files"
+done
+cd "$ROOT"
+
 if command -v gitleaks >/dev/null 2>&1; then
   step "Secrets: gitleaks"
   # Committed history plus the working tree's sources (node_modules and builds left out).
   if git rev-parse --verify -q HEAD >/dev/null; then gitleaks git --no-banner --redact --log-level warn .; fi
-  for d in README.md docs scripts js/sdk/src js/sdk/test python/src python/tests python/examples python/README.md .github $(git ls-files -co --exclude-standard -- '*.go'); do
+  for d in README.md docs scripts js/sdk/src js/sdk/test python/src python/tests python/examples python/README.md dotnet/src dotnet/tests java/sdk/src .github $(git ls-files -co --exclude-standard -- '*.go'); do
     [ -e "$d" ] && gitleaks dir --no-banner --redact --log-level warn "$d"
   done
 else
