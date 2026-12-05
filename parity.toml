@@ -20,7 +20,7 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["createEnv", "env", "EnvOptions"] 
 go = { file = "env.go", symbols = ["FromEnv", "New", "Options", "Env"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["from_env", "Env"] }
 rs = { file = "rust/src/env.rs", symbols = ["Env.from_env", "Env.builder", "EnvBuilder"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Env.cs", symbols = ["Env", "Env.FromEnvironment", "Env.Create", "EnvOptions", "EnvOptions.Handler", "Env.Dispose"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Env.java"], symbols = ["Env", "Env.fromEnv", "Env.builder", "Env.Builder", "Env.close"] }
 
 [features.parse-bindings]
@@ -29,7 +29,7 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["parseBindings", "bindingNames", "
 go = { file = "env.go", symbols = ["ParseBindings", "BindingConfig", "Kind", "KindBrowser", "Env.Names", "Env.Kind"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["parse_bindings", "BindingConfig", "KINDS", "Kind", "Env.names", "Env.kind"] }
 rs = { file = "rust/src/env.rs", symbols = ["parse_bindings", "BindingConfig", "KINDS", "Env.names", "Env.kind"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Env.cs", symbols = ["BindingConfig.ParseBindings", "BindingConfig.FromJson", "BindingConfig", "BindingKind", "BindingKind.All", "BindingKind.Browser", "BindingConfig.ClassName", "BindingConfig.Dimensions", "BindingConfig.Port", "Env.Names", "Env.Kind", "Env.Config"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java", "java/sdk/src/main/java/com/opngw/sdk/Kind.java", "java/sdk/src/main/java/com/opngw/sdk/Env.java"], symbols = ["BindingConfig", "BindingConfig.parseBindings", "BindingConfig.fromJson", "BindingConfig.passwordVariable", "Kind", "Kind.ALL", "Kind.BROWSER", "Kind.DURABLE_OBJECT", "Env.names", "Env.kind", "Env.config"] }
 
 [features.discover]
@@ -38,7 +38,7 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["loadEnv"] }
 go = { file = "env.go", symbols = ["Env.Discover"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["Env.discover"] }
 rs = { file = "rust/src/env.rs", symbols = ["Env.discover"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Env.cs", symbols = ["Env.DiscoverAsync"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Env.java"], symbols = ["Env.discover"] }
 
 [features.binding-accessors]
@@ -67,7 +67,7 @@ ts = { file = "js/sdk/src/errors.ts", symbols = ["OpngwError", "NotFoundError", 
 go = { file = "errors.go", symbols = ["Error", "Error.Is", "ErrBindingNotFound", "ErrObjectNotFound", "ErrKeyNotFound", "ErrWrongKind", "ErrInvalid", "ErrPreconditionFailed", "ErrNotModified", "ErrRangeNotSatisfiable", "ErrTooLarge", "ErrFull", "ErrInstanceNotFound", "ErrWorkflowNotFound", "ErrInstanceExists", "ErrInstanceFinished", "ErrBusy", "ErrMessageNotFound", "ErrRejected", "ErrRateLimited", "ErrEmail", "Error.RetryAfter", "ErrUnavailable", "ErrTimeout", "ErrSQLite", "ErrUnsupported", "ErrConfiguration"] }
 py = { file = "python/src/opngw/_errors.py", symbols = ["OpngwError", "NotFoundError", "BindingNotFoundError", "ObjectNotFoundError", "KeyNotFoundError", "WrongKindError", "InvalidRequestError", "UnknownCallError", "MethodNotAllowedError", "PreconditionFailedError", "NotModifiedError", "RangeNotSatisfiableError", "TooLargeError", "FullError", "InstanceNotFoundError", "WorkflowNotFoundError", "InstanceExistsError", "InstanceFinishedError", "BusyError", "MessageNotFoundError", "RejectedError", "RateLimitedError", "EmailSendError", "UnavailableError", "TimeoutError", "SQLiteError", "UnsupportedError", "ConfigurationError", "ObjectError"] }
 rs = { file = "rust/src/error.rs", symbols = ["Error", "Error.kind", "Error.size", "Error.allow", "ErrorKind.BindingNotFound", "ErrorKind.ObjectNotFound", "ErrorKind.KeyNotFound", "ErrorKind.WrongKind", "ErrorKind.Invalid", "ErrorKind.UnknownCall", "ErrorKind.MethodNotAllowed", "ErrorKind.PreconditionFailed", "ErrorKind.NotModified", "ErrorKind.RangeNotSatisfiable", "ErrorKind.TooLarge", "ErrorKind.Full", "ErrorKind.InstanceNotFound", "ErrorKind.WorkflowNotFound", "ErrorKind.InstanceExists", "ErrorKind.InstanceFinished", "ErrorKind.Busy", "ErrorKind.MessageNotFound", "ErrorKind.Rejected", "ErrorKind.RateLimited", "ErrorKind.Email", "Error.retry_after", "ErrorKind.Unavailable", "ErrorKind.Timeout", "ErrorKind.Sqlite", "ErrorKind.Unsupported", "ErrorKind.Object", "ErrorKind.Configuration", "BoxError", "Result", "OptionalExt"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Errors.cs", symbols = ["OpngwException", "OpngwException.Code", "OpngwException.Status", "OpngwException.Binding", "NotFoundException", "BindingNotFoundException", "ObjectNotFoundException", "OpngwKeyNotFoundException", "WrongKindException", "InvalidRequestException", "UnknownCallException", "MethodNotAllowedException", "MethodNotAllowedException.Allow", "PreconditionFailedException", "NotModifiedException", "RangeNotSatisfiableException", "RangeNotSatisfiableException.Size", "TooLargeException", "FullException", "InstanceNotFoundException", "WorkflowNotFoundException", "InstanceExistsException", "InstanceFinishedException", "BusyException", "MessageNotFoundException", "RejectedException", "RateLimitedException", "RateLimitedException.RetryAfter", "EmailSendException", "EmailSendException.RetryAfter", "UnavailableException", "OpngwTimeoutException", "OpngwSqliteException", "UnsupportedException", "ConfigurationException", "ObjectException"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/OpngwException.java", "java/sdk/src/main/java/com/opngw/sdk/NotFoundException.java", "java/sdk/src/main/java/com/opngw/sdk/BindingNotFoundException.java", "java/sdk/src/main/java/com/opngw/sdk/ObjectNotFoundException.java", "java/sdk/src/main/java/com/opngw/sdk/KeyNotFoundException.java", "java/sdk/src/main/java/com/opngw/sdk/InstanceNotFoundException.java", "java/sdk/src/main/java/com/opngw/sdk/WorkflowNotFoundException.java", "java/sdk/src/main/java/com/opngw/sdk/MessageNotFoundException.java", "java/sdk/src/main/java/com/opngw/sdk/RejectedException.java", "java/sdk/src/main/java/com/opngw/sdk/RateLimitedException.java", "java/sdk/src/main/java/com/opngw/sdk/EmailSendException.java", "java/sdk/src/main/java/com/opngw/sdk/UnknownCallException.java", "java/sdk/src/main/java/com/opngw/sdk/MethodNotAllowedException.java", "java/sdk/src/main/java/com/opngw/sdk/WrongKindException.java", "java/sdk/src/main/java/com/opngw/sdk/InvalidRequestException.java", "java/sdk/src/main/java/com/opngw/sdk/InstanceExistsException.java", "java/sdk/src/main/java/com/opngw/sdk/InstanceFinishedException.java", "java/sdk/src/main/java/com/opngw/sdk/BusyException.java", "java/sdk/src/main/java/com/opngw/sdk/PreconditionFailedException.java", "java/sdk/src/main/java/com/opngw/sdk/NotModifiedException.java", "java/sdk/src/main/java/com/opngw/sdk/RangeNotSatisfiableException.java", "java/sdk/src/main/java/com/opngw/sdk/TooLargeException.java", "java/sdk/src/main/java/com/opngw/sdk/FullException.java", "java/sdk/src/main/java/com/opngw/sdk/UnavailableException.java", "java/sdk/src/main/java/com/opngw/sdk/TimeoutException.java", "java/sdk/src/main/java/com/opngw/sdk/SQLiteException.java", "java/sdk/src/main/java/com/opngw/sdk/UnsupportedException.java", "java/sdk/src/main/java/com/opngw/sdk/ConfigurationException.java", "java/sdk/src/main/java/com/opngw/sdk/ObjectException.java"], symbols = ["OpngwException", "OpngwException.code", "OpngwException.status", "OpngwException.binding", "NotFoundException", "BindingNotFoundException", "ObjectNotFoundException", "KeyNotFoundException", "InstanceNotFoundException", "WorkflowNotFoundException", "MessageNotFoundException", "RejectedException", "RateLimitedException", "EmailSendException", "UnknownCallException", "MethodNotAllowedException", "WrongKindException", "InvalidRequestException", "InstanceExistsException", "InstanceFinishedException", "BusyException", "PreconditionFailedException", "NotModifiedException", "RangeNotSatisfiableException", "TooLargeException", "FullException", "UnavailableException", "TimeoutException", "SQLiteException", "UnsupportedException", "ConfigurationException", "ObjectException", "RangeNotSatisfiableException.size", "MethodNotAllowedException.allow", "RateLimitedException.retryAfter", "EmailSendException.retryAfter", "ObjectException.name"] }
 
 # --- SQLite -------------------------------------------------------------------------------------
@@ -78,7 +78,7 @@ ts = { file = "js/sdk/src/sqlite.ts", symbols = ["SqliteBinding.prepare", "Sqlit
 go = { file = "sqlite.go", symbols = ["SQLite.Prepare", "Statement.Bind", "Statement.All", "Statement.First", "Statement.Run", "Statement.SQL", "Result", "Meta"] }
 py = { file = "python/src/opngw/sqlite.py", symbols = ["SQLite.prepare", "Statement.bind", "Statement.all", "Statement.first", "Statement.run", "Statement.raw", "Result", "Meta"] }
 rs = { file = "rust/src/sqlite.rs", symbols = ["Sqlite.prepare", "Statement.bind", "Statement.all", "Statement.first", "Statement.first_value", "Statement.run", "Statement.raw", "QueryResult", "Meta", "Params", "Bindable", "params"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Sqlite.cs", symbols = ["Sqlite.Prepare", "SqliteStatement.Bind", "SqliteStatement.AllAsync", "SqliteStatement.FirstAsync", "SqliteStatement.RunAsync", "SqliteStatement.RawAsync", "SqliteStatement.Sql", "SqliteResult", "SqliteMeta"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/SQLite.java", "java/sdk/src/main/java/com/opngw/sdk/Statement.java", "java/sdk/src/main/java/com/opngw/sdk/Result.java", "java/sdk/src/main/java/com/opngw/sdk/Meta.java"], symbols = ["SQLite", "SQLite.prepare", "Statement", "Statement.bind", "Statement.all", "Statement.first", "Statement.run", "Statement.raw", "Statement.sql", "Result", "Meta"] }
 
 [features.sqlite-batch]
@@ -87,7 +87,7 @@ ts = { file = "js/sdk/src/sqlite.ts", symbols = ["SqliteBinding.batch", "SqliteB
 go = { file = "sqlite.go", symbols = ["SQLite.Batch", "SQLite.Exec", "ExecResult"] }
 py = { file = "python/src/opngw/sqlite.py", symbols = ["SQLite.batch", "SQLite.exec", "ExecResult"] }
 rs = { file = "rust/src/sqlite.rs", symbols = ["Sqlite.batch", "Sqlite.exec", "ExecResult"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Sqlite.cs", symbols = ["Sqlite.BatchAsync", "Sqlite.ExecAsync", "SqliteExecResult"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/SQLite.java", "java/sdk/src/main/java/com/opngw/sdk/ExecResult.java"], symbols = ["SQLite.batch", "SQLite.exec", "ExecResult"] }
 
 [features.sqlite-values]
@@ -96,7 +96,7 @@ ts = { file = "js/sdk/src/values.ts", symbols = ["SqliteValue", "SqliteBindValue
 go = { file = "sqlite.go", symbols = ["Row", "Row.Scan", "Row.Get", "Row.Map", "Result.Maps"] }
 py = { file = "python/src/opngw/sqlite.py", symbols = ["Row", "Row.get_int", "to_int", "SQLiteValue"] }
 rs = { file = "rust/src/sqlite.rs", symbols = ["Value", "Value.as_i64", "Row", "Row.get", "Row.deserialize", "Statement.all_as", "Statement.first_as"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Sqlite.cs", symbols = ["SqliteRow", "SqliteRow.GetInt64", "SqliteRow.Get", "SqliteRow.Deserialize", "SqliteRow.ToDictionary", "SqliteValue", "SqliteValue.ToInt64", "SqliteStatement.AllAsAsync", "SqliteStatement.FirstAsAsync"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Row.java", "java/sdk/src/main/java/com/opngw/sdk/Result.java", "java/sdk/src/main/java/com/opngw/sdk/Statement.java"], symbols = ["Row", "Row.get", "Row.getLong", "Row.getBigInteger", "Row.to", "Row.toMap", "Result.results", "Result.as", "Statement.allAs", "Statement.firstAs"] }
 
 [features.sqlite-sessions]
@@ -105,7 +105,7 @@ ts = { file = "js/sdk/src/sqlite.ts", symbols = ["SqliteBinding.withSession", "S
 go = { file = "sqlite.go", symbols = ["SQLite.WithSession", "Session", "Session.Prepare", "Session.Batch", "Session.Bookmark", "FirstPrimary", "FirstUnconstrained", "Meta.ServedByPrimary"] }
 py = { files = ["python/src/opngw/sqlite.py", "python/src/opngw/aio.py"], symbols = ["SQLite.with_session", "Session", "Session.prepare", "Session.batch", "Session.bookmark", "FIRST_PRIMARY", "FIRST_UNCONSTRAINED", "Meta.served_by_primary", "AsyncSQLite.with_session", "AsyncSession", "AsyncSession.prepare", "AsyncSession.batch", "AsyncSession.bookmark"] }
 rs = { file = "rust/src/sqlite.rs", symbols = ["Sqlite.with_session", "Session", "Session.prepare", "Session.batch", "Session.bookmark", "SessionConstraint", "SessionConstraint.FirstPrimary", "SessionConstraint.FirstUnconstrained", "SessionConstraint.Bookmark", "Meta.served_by_primary"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Sqlite.cs", symbols = ["Sqlite.WithSession", "SqliteSession", "SqliteSession.Prepare", "SqliteSession.BatchAsync", "SqliteSession.Bookmark", "SqliteSession.FirstPrimary", "SqliteSession.FirstUnconstrained", "SqliteMeta.ServedByPrimary"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/SQLite.java", "java/sdk/src/main/java/com/opngw/sdk/SQLiteSession.java", "java/sdk/src/main/java/com/opngw/sdk/Meta.java"], symbols = ["SQLite.withSession", "SQLiteSession", "SQLiteSession.prepare", "SQLiteSession.batch", "SQLiteSession.bookmark", "SQLite.FIRST_PRIMARY", "SQLite.FIRST_UNCONSTRAINED", "Meta.servedByPrimary"] }
 
 [features.sqlite-query-api]
@@ -114,7 +114,7 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["BindingConfig"] }
 go = { file = "env.go", symbols = ["BindingConfig.QueryURL"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["BindingConfig.query_url"] }
 rs = { file = "rust/src/env.rs", symbols = ["BindingConfig.query_url"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Env.cs", symbols = ["BindingConfig.QueryUrl", "BindingConfig.Token"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java"], symbols = ["BindingConfig.queryUrl", "BindingConfig.token"] }
 
 # --- buckets ------------------------------------------------------------------------------------
@@ -502,7 +502,7 @@ ts = { file = "js/sdk/src/identity.ts", symbols = ["verifyIdentity", "identityOf
 go = { file = "identity.go", symbols = ["VerifyIdentity", "IdentityOf", "RemoteIdentityKeys", "StaticIdentityKeys", "IdentityKeys", "IdentityError", "Identity", "JWK", "VerifyIdentityOptions"] }
 py = { file = "python/src/opngw/identity.py", symbols = ["verify_identity", "RemoteIdentityKeys", "IdentityKeys", "IdentityError", "Identity", "IDENTITY_HEADER", "IDENTITY_LEEWAY"] }
 rs = { file = "rust/src/identity.rs", symbols = ["verify_identity", "RemoteIdentityKeys", "IdentityKeys", "IdentityError", "Identity", "Jwk", "JwkSet", "VerifyIdentityOptions", "IDENTITY_HEADER", "IDENTITY_LEEWAY"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Identity.cs", symbols = ["Identity.VerifyAsync", "Identity", "Identity.Header", "Identity.DefaultLeeway", "IdentityException", "IIdentityKeys", "RemoteIdentityKeys", "StaticIdentityKeys", "Jwk", "VerifyIdentityOptions"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Identity.java", "java/sdk/src/main/java/com/opngw/sdk/IdentityKeys.java", "java/sdk/src/main/java/com/opngw/sdk/RemoteIdentityKeys.java", "java/sdk/src/main/java/com/opngw/sdk/IdentityException.java", "java/sdk/src/main/java/com/opngw/sdk/Jwk.java", "java/sdk/src/main/java/com/opngw/sdk/VerifyIdentityOptions.java"], symbols = ["Identity", "Identity.verify", "Identity.of", "Identity.HEADER", "Identity.LEEWAY", "IdentityKeys", "IdentityKeys.of", "RemoteIdentityKeys", "RemoteIdentityKeys.builder", "IdentityException", "IdentityException.reason", "Jwk", "VerifyIdentityOptions"] }
 
 # --- local development and tests ----------------------------------------------------------------
@@ -513,7 +513,7 @@ ts = { file = "js/sdk/src/env.ts", symbols = ["BindingConfig"] }
 go = { file = "env.go", symbols = ["BindingConfig.ConnectionString", "BindingConfig.Target"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["BindingConfig.connection_string", "BindingConfig.target"] }
 rs = { file = "rust/src/env.rs", symbols = ["BindingConfig.connection_string", "BindingConfig.target"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk/Env.cs", symbols = ["BindingConfig.ConnectionString", "BindingConfig.QueryUrl", "BindingConfig.Target"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java"], symbols = ["BindingConfig.connectionString", "BindingConfig.target", "BindingConfig.builder"] }
 
 [features.local-sqlite-file]
