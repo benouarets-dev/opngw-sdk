@@ -12,7 +12,10 @@
 // atomically. Search columns (tsvector in the schema) are a [Search] of the typed columns:
 // [Search.Match], [Search.Rank] and [Search.Headline] search text with web search syntax on
 // PostgreSQL (a generated tsvector column) and SQLite (an FTS5 table kept in sync by triggers)
-// alike. This package runs them on
+// alike. Vector columns (pgvector, PostgreSQL only) are []float32: [CosineDistance],
+// [L2Distance], [InnerProduct] and [L1Distance] are Select fields and ORDER BY terms (ascending is
+// nearest first), and the schema's vector indexes are a [VectorIndex] each. This package runs
+// them on
 //
 //   - the SQLite binding of the opngw SDK ([NewSQLite], D1-like, every call one transaction), or
 //   - a database/sql handle for PostgreSQL ([NewSQL] with [Postgres]; pgx's stdlib driver, also

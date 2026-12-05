@@ -372,6 +372,12 @@ var Documents = DocumentsColumns{
 	strata.NewSearch(specDocuments.Def(), strata.SearchDef{Column: "fts", Config: "simple"}),
 }
 
+// Vector indexes of "documents" (pgvector): Distance orders by the index's metric.
+var (
+	DocumentsIndexEmbeddingIdx   = strata.NewVectorIndex(specDocuments.Def(), strata.VectorIndexDef{Name: "documents_embedding_idx", Column: 4, Method: "hnsw", Ops: "vector_cosine_ops", With: []strata.IndexParam{{Name: "m", Value: "16"}}})
+	DocumentsIndexEmbeddingL2Idx = strata.NewVectorIndex(specDocuments.Def(), strata.VectorIndexDef{Name: "documents_embedding_l2_idx", Column: 4, Method: "ivfflat", Ops: "vector_l2_ops", With: []strata.IndexParam{{Name: "lists", Value: "1"}}})
+)
+
 var specDocuments = strata.Define[Document, DocumentInsert, DocumentUpdate, int32](
 	DocumentsTable, strata.Postgres,
 	[]strata.ColumnDef{

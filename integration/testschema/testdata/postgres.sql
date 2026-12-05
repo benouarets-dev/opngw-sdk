@@ -104,4 +104,8 @@ CREATE POLICY "project_tags_tenant_isolation" ON "project_tags" AS PERMISSIVE FO
 -- strata:break
 CREATE INDEX "articles_search_idx" ON "articles" USING gin ("search");
 -- strata:break
+CREATE INDEX "documents_embedding_idx" ON "documents" USING hnsw ("embedding" vector_cosine_ops) WITH (m = 16);
+-- strata:break
+CREATE INDEX "documents_embedding_l2_idx" ON "documents" USING ivfflat ("embedding" vector_l2_ops) WITH (lists = 1);
+-- strata:break
 CREATE INDEX "documents_fts_idx" ON "documents" USING gin ("fts");
