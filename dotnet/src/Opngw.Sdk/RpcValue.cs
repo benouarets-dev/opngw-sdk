@@ -458,6 +458,23 @@ public static class RpcValue
         }
     }
 
+    /// <summary>Reads tagged JSON into a value of <paramref name="type"/>, as
+    /// <see cref="Decode{T}"/> does (class hosts use it for the parameters of RPC
+    /// methods).</summary>
+    public static object? Decode(JsonElement value, Type type, JsonSerializerOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        var plain = Transport.WriteJson(writer => Plain(writer, value));
+        try
+        {
+            return JsonSerializer.Deserialize(plain, type, options ?? WorkflowRunner.DefaultJson);
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidRequestException($"the value does not decode into {type.Name}: {error.Message}");
+        }
+    }
+
     /// <summary>Writes tagged JSON as plain JSON for <see cref="JsonSerializer"/>.</summary>
     private static void Plain(Utf8JsonWriter writer, JsonElement value)
     {

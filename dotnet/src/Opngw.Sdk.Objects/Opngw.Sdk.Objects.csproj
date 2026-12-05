@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <PackageId>Opngw.Sdk.Objects</PackageId>
+    <RootNamespace>Opngw.Sdk.Objects</RootNamespace>
+    <Description>Durable Object classes in .NET, run in opngw's class host: the object protocol behind Invocations, one instance per object, SQLite storage in workerd's layout (key-value, SQL, transactions, alarms) and hibernating WebSockets.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Public members should carry XML docs; missing ones do not fail the build. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Opngw.Sdk/Opngw.Sdk.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Opngw.Sdk.Objects.Tests" />
+  </ItemGroup>
+</Project>

@@ -16,5 +16,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Opngw.Sdk.Tests" />
+    <InternalsVisibleTo Include="Opngw.Sdk.Objects" />
   </ItemGroup>
 </Project>

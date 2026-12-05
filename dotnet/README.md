@@ -280,6 +280,88 @@ string keys and sets, too), exceptions as `ObjectException`; delegates throw
 `UnsupportedException` (`unsupported_value`). Calls made while `ObjectChain.Current` is set carry
 the event's chain.
 
+A client's WebSocket goes to an object with `ForwardWebSocketAsync` (an upgrade through the proxy;
+`ConnectWebSocketAsync` opens the object's socket alone, `DurableObjectStub.PipeWebSocketsAsync`
+passes messages between two sockets):
+
+```csharp
+app.UseWebSockets();
+app.Map("/rooms/{name}", async (HttpContext http, string name) =>
+{
+    using var ws = await http.WebSockets.AcceptWebSocketAsync();
+    await rooms.GetByName(name).ForwardWebSocketAsync(ws, http.Request.GetDisplayUrl());
+});
+```
+
+### Durable Object classes (`Opngw.Sdk.Objects`)
+
+A class host is the component's own program, run once more by the runner with
+`OPNGW_OBJECT_HOST=1` (`ObjectHost.IsObjectHost`). Register the classes where invocations are
+answered; `ObjectHost` serves the object protocol (opngw ADR-0121 §4) under
+`/.opngw/v1/objects` behind the invocation token:
+
+```csharp
+using Opngw.Sdk.Objects;
+
+public sealed class Counter(State ctx, Env env) : DurableObject(ctx, env)
+{
+    // RPC method "increment" (stub.increment(…) in JavaScript, CallAsync("increment", …) here):
+    // the first letter lowercased, an Async suffix dropped; parameters read from the arguments.
+    public long Increment(long by)
+    {
+        var n = Ctx.Storage.Get<long>("count") + by;
+        Ctx.Storage.Put("count", n);
+        return n;
+    }
+
+    public override Task<Response> FetchAsync(Request request, CancellationToken cancellationToken)
+    {
+        if (request.IsWebSocketUpgrade)
+        {
+            Ctx.AcceptWebSocket(request, "lobby");          // the proxy holds the socket (hibernation)
+            return Task.FromResult(Response.Empty(101));
+        }
+        return Task.FromResult(Response.Json(new { count = Ctx.Storage.Get<long>("count") }));
+    }
+
+    public override async Task WebSocketMessageAsync(ObjectWebSocket ws, object message, CancellationToken ct)
+    {
+        foreach (var peer in await Ctx.GetWebSocketsAsync("lobby", ct))
+        {
+            await peer.SendAsync((string)message, ct);
+        }
+    }
+
+    public override Task AlarmAsync(AlarmInfo info, CancellationToken ct) => Task.CompletedTask;
+}
+
+using var objects = new ObjectHost(env).Register<Counter>();
+app.UseOpngwInvocations(new Invocations { Objects = objects });
+```
+
+- RPC methods are public instance methods (an analyzer's CA1822 on one that uses no state is to be
+  suppressed, not followed: static methods are no RPC methods).
+- One instance per object, constructed on its first event and evicted 10 s after its last one
+  (an `IDisposable` object is disposed); one event at a time per object, except calls that come
+  back through the object's own chain (A → B → A). `Ctx.BlockConcurrencyWhileAsync(fn)` holds every
+  other event (call it without awaiting in a constructor; a failure or 30 s resets the object),
+  `Ctx.WaitUntil(task)` keeps the object in memory.
+- Storage (synchronous, committed when a call returns): one SQLite file per object in workerd's
+  layout under `OPNGW_OBJECTS_DIR` or `/var/lib/opngw-objects`. `Get`/`Get<T>`/`TryGet`,
+  `Get(keys)`, `Put(key, value)`, `Put(entries)`, `Delete(key)`, `Delete(keys)`, `DeleteAll()`,
+  `List(new ListOptions { Prefix, Start, StartAfter, End, Reverse, Limit })`, `Transaction(fn)`
+  and `TransactionAsync(fn)` (savepoints, rolled back on a throw), `Sync()`; values are
+  `RpcValue`'s tagged JSON (keys 2 KiB, values 2 MiB, 128 keys per call).
+- SQL: `Ctx.Storage.Sql.Exec("SELECT * FROM t WHERE id = ?", id)` returns a `Cursor`
+  (`ToArray()`, `One()`, `Raw()`, `Next()`, `ColumnNames`, `RowsRead`, `RowsWritten`);
+  `Sql.DatabaseSize`; one statement per call, `_cf_` tables are refused (`SQLITE_AUTH`).
+- Alarms: `GetAlarm()`, `SetAlarm(DateTimeOffset or unix ms)`, `DeleteAlarm()`; a successful
+  `AlarmAsync` clears the alarm unless it set a new one, a throwing one is retried by the proxy.
+- WebSockets (hibernation): `AcceptWebSocket(request, tags)` in a fetch, `GetWebSocketsAsync(tag)`,
+  `GetTags(ws)`, `SetWebSocketAutoResponseAsync(new WebSocketRequestResponsePair("ping", "pong"))`,
+  `GetWebSocketAutoResponseTimestampAsync(ws)`; the handle `ObjectWebSocket` has `SendAsync`,
+  `CloseAsync`, `SerializeAttachmentAsync` and `DeserializeAttachment` (2 KiB).
+
 ## Errors
 
 Every error of a call is an `OpngwException` with `Code`, `Status` (0 without an answer),

@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -365,6 +366,137 @@ public sealed class DurableObjectStub
         finally
         {
             request.Content = null;
+        }
+    }
+
+    /// <summary>Opens a WebSocket to the object's fetch handler through the bindings proxy (opngw
+    /// ADR-0121 §7): an upgrade request with the path and query of <paramref name="url"/> (the
+    /// whole URL reaches the object, a relative one as <c>http://&lt;binding&gt;/&lt;path&gt;</c>),
+    /// the object's name and the current flow's chain. Throws <see cref="RejectedException"/>
+    /// (with the HTTP status) when the object does not accept the socket and
+    /// <see cref="UnavailableException"/> when the proxy is not reached. The proxy's plain
+    /// <c>http://</c> or <c>https://</c> URL is used; a custom
+    /// <see cref="EnvOptions.Handler"/> is not.</summary>
+    public async Task<WebSocket> ConnectWebSocketAsync(string url, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        var requested = new Uri(url, UriKind.RelativeOrAbsolute);
+        var pathAndQuery = Service.PathAndQuery(requested);
+        var full = requested.IsAbsoluteUri && !(requested.IsFile && requested.OriginalString.StartsWith('/'))
+            ? requested.OriginalString
+            : $"http://{Namespace.Name}{pathAndQuery}";
+        var endpoint = $"{Namespace.Endpoint(Id)}/fetch{pathAndQuery}";
+        var target = endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? "wss://" + endpoint["https://".Length..]
+            : endpoint.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? "ws://" + endpoint["http://".Length..]
+            : null;
+        if (target is null || !Uri.TryCreate(target, Transport.RawPath, out var uri))
+        {
+            throw new UnavailableException($"not an http(s) URL: {endpoint}", "unavailable", 0, Namespace.Name);
+        }
+        var socket = new ClientWebSocket();
+        try
+        {
+            socket.Options.CollectHttpResponseDetails = true;
+            socket.Options.SetRequestHeader(DurableObjectNamespace.UrlHeader, full);
+            foreach (var (name, value) in DurableObjectNamespace.Headers(Id))
+            {
+                socket.Options.SetRequestHeader(name, value);
+            }
+            await socket.ConnectAsync(uri, cancellationToken).ConfigureAwait(false);
+            var connected = socket;
+            socket = null;
+            return connected;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error) when (error is WebSocketException or HttpRequestException or IOException)
+        {
+            var status = (int)socket!.HttpStatusCode;
+            if (status != 0)
+            {
+                throw new RejectedException($"the object did not accept the WebSocket (HTTP {status})", "rejected", status, Namespace.Name);
+            }
+            throw Transport.NetworkError(Namespace.Name, error);
+        }
+        finally
+        {
+            socket?.Dispose();
+        }
+    }
+
+    /// <summary>Hands a client's WebSocket (one the application accepted, e.g. ASP.NET Core's
+    /// <c>HttpContext.WebSockets.AcceptWebSocketAsync()</c>) to the object: it opens the
+    /// object's socket with <see cref="ConnectWebSocketAsync"/> and passes messages both ways until
+    /// either side closes (<see cref="PipeWebSocketsAsync"/>). When the object does not accept,
+    /// the client's socket is closed with 1011 and the error is thrown.
+    /// <code>
+    /// app.Map("/rooms/{name}", async (HttpContext http, string name) =&gt;
+    /// {
+    ///     using var ws = await http.WebSockets.AcceptWebSocketAsync();
+    ///     await rooms.GetByName(name).ForwardWebSocketAsync(ws, http.Request.GetDisplayUrl());
+    /// });
+    /// </code></summary>
+    public async Task ForwardWebSocketAsync(WebSocket client, string url, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        WebSocket upstream;
+        try
+        {
+            upstream = await ConnectWebSocketAsync(url, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OpngwException)
+        {
+            if (client.State == WebSocketState.Open)
+            {
+                await client.CloseOutputAsync(WebSocketCloseStatus.InternalServerError, null, cancellationToken).ConfigureAwait(false);
+            }
+            throw;
+        }
+        using (upstream)
+        {
+            await PipeWebSocketsAsync(client, upstream, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Passes the messages of two WebSockets both ways (text and binary, fragments as they
+    /// come) until either side closes; the close code and reason go on to the other side.</summary>
+    public static async Task PipeWebSocketsAsync(WebSocket client, WebSocket upstream, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(upstream);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var down = CopyAsync(upstream, client, stop.Token);
+        var up = CopyAsync(client, upstream, stop.Token);
+        await Task.WhenAny(down, up).ConfigureAwait(false);
+        await stop.CancelAsync().ConfigureAwait(false);
+        try
+        {
+            await Task.WhenAll(down, up).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is OperationCanceledException or WebSocketException or IOException)
+        {
+            // A side went away or was stopped after the other closed.
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    private static async Task CopyAsync(WebSocket from, WebSocket to, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[16 * 1024];
+        while (true)
+        {
+            var received = await from.ReceiveAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+            if (received.MessageType == WebSocketMessageType.Close)
+            {
+                if (to.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    await to.CloseOutputAsync(from.CloseStatus ?? WebSocketCloseStatus.NormalClosure, from.CloseStatusDescription, cancellationToken).ConfigureAwait(false);
+                }
+                return;
+            }
+            await to.SendAsync(buffer.AsMemory(0, received.Count), received.MessageType, received.EndOfMessage, cancellationToken).ConfigureAwait(false);
         }
     }
 
