@@ -12,6 +12,7 @@ import com.opngw.sdk.json.JsonValue;
 import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.RecordComponent;
+import java.lang.reflect.Type;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
@@ -111,6 +112,22 @@ public final class RpcValues {
     if (type == Object.class || (value != null && type.isInstance(value))) {
       return type.cast(value);
     }
+    return Json.to(plain(wire, 0), type);
+  }
+
+  /**
+   * Reads tagged JSON as a generic {@code type} such as {@code List<Order>} or a method's parameter
+   * type: a {@code Class} as {@link #decode(JsonValue, Class)}, otherwise the plain JSON form
+   * converted by {@link Json#to(JsonValue, Type)}.
+   *
+   * @throws UnsupportedException for a tag this SDK does not know or a malformed one
+   * @throws com.opngw.sdk.json.JsonException when the value does not fit the type
+   */
+  public static Object decode(JsonValue wire, Type type) {
+    if (type instanceof Class<?> c) {
+      return decode(wire, c);
+    }
+    decode(wire);
     return Json.to(plain(wire, 0), type);
   }
 

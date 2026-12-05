@@ -3,6 +3,8 @@ package com.opngw.sdk;
 import com.opngw.sdk.internal.Call;
 import com.opngw.sdk.internal.Errors;
 import com.opngw.sdk.internal.Transport;
+import com.opngw.sdk.json.Json;
+import com.opngw.sdk.json.JsonArray;
 import com.opngw.sdk.json.JsonException;
 import com.opngw.sdk.json.JsonNumber;
 import com.opngw.sdk.json.JsonObject;
@@ -11,7 +13,9 @@ import com.opngw.sdk.json.JsonValue;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -196,6 +200,86 @@ public final class Postgres {
 
   private static boolean notEmpty(String s) {
     return s != null && !s.isEmpty();
+  }
+
+  /**
+   * The setting that carries the claims for row-level security (opngw ADR-0129): {@code
+   * auth.uid()}, {@code auth.role()} and {@code auth.jwt()} read it.
+   */
+  public static final String CLAIMS_SETTING = "request.jwt.claims";
+
+  /**
+   * The claims of an identity {@link Identity#verify} returned: {@code sub}, {@code role:
+   * "authenticated"}, {@code auth_method}, {@code scopes}, {@code permissions}, and {@code iss},
+   * {@code tenant}, {@code organization}, {@code key_id} and {@code client_id} when the identity
+   * has them. Never build claims from the unverified header.
+   */
+  public static JsonObject identityClaims(Identity identity) {
+    JsonObject.Builder claims =
+        JsonObject.builder().put("sub", identity.subject()).put("role", "authenticated");
+    putIfSet(claims, "iss", identity.issuer());
+    claims.put("auth_method", identity.authMethod());
+    putIfSet(claims, "tenant", identity.tenant());
+    putIfSet(claims, "organization", identity.organization());
+    claims.put("scopes", strings(identity.scopes()));
+    claims.put("permissions", strings(identity.permissions()));
+    putIfSet(claims, "key_id", identity.keyId());
+    putIfSet(claims, "client_id", identity.clientId());
+    return claims.build();
+  }
+
+  /**
+   * {@code SELECT set_config('request.jwt.claims', ?, true)} and its parameter, the claims as JSON
+   * text: run it first in a transaction, then its queries see the claims (local to the transaction,
+   * safe with the proxy's pool).
+   *
+   * <pre>{@code
+   * try (Connection conn = env.postgres("DB").connect()) {
+   *   conn.setAutoCommit(false);
+   *   Postgres.claimsStatement(Postgres.identityClaims(identity)).execute(conn);
+   *   // queries of this transaction see auth.uid() and auth.role()
+   *   conn.commit();
+   * }
+   * }</pre>
+   *
+   * @param claims the claims, a JSON object
+   * @throws InvalidRequestException when {@code claims} is not a JSON object
+   */
+  public static ClaimsStatement claimsStatement(JsonValue claims) {
+    return claimsStatement(claims, "?");
+  }
+
+  /**
+   * Like {@link #claimsStatement(JsonValue)} with {@code $1} as placeholder, for drivers with
+   * numbered parameters (R2DBC, Vert.x).
+   *
+   * @throws InvalidRequestException when {@code claims} is not a JSON object
+   */
+  public static ClaimsStatement claimsStatementNumbered(JsonValue claims) {
+    return claimsStatement(claims, "$1");
+  }
+
+  private static ClaimsStatement claimsStatement(JsonValue claims, String placeholder) {
+    if (!(claims instanceof JsonObject)) {
+      throw Errors.invalid(null, "claims are a JSON object");
+    }
+    return new ClaimsStatement(
+        "SELECT set_config('" + CLAIMS_SETTING + "', " + placeholder + ", true)",
+        Json.write(claims));
+  }
+
+  private static void putIfSet(JsonObject.Builder claims, String key, String value) {
+    if (value != null && !value.isEmpty()) {
+      claims.put(key, value);
+    }
+  }
+
+  private static JsonArray strings(List<String> values) {
+    List<JsonValue> out = new ArrayList<>(values.size());
+    for (String v : values) {
+      out.add(JsonString.of(v));
+    }
+    return new JsonArray(out);
   }
 
   @Override

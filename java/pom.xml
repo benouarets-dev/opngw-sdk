@@ -35,6 +35,7 @@
     <module>sdk</module>
     <module>sdk-servlet</module>
     <module>sdk-dev</module>
+    <module>sdk-objects</module>
   </modules>
 
   <properties>

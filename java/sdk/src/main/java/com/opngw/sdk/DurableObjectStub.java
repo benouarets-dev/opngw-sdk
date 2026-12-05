@@ -8,14 +8,22 @@ import com.opngw.sdk.json.JsonArray;
 import com.opngw.sdk.json.JsonObject;
 import com.opngw.sdk.json.JsonString;
 import com.opngw.sdk.json.JsonValue;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
+import java.net.http.WebSocketHandshakeException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 
 /**
  * One Durable Object (opngw ADR-0121 §6): {@link #call(String, Object...)} its methods and {@link
@@ -183,6 +191,193 @@ public final class DurableObjectStub {
         HttpHeaders.of(response.headers().map(), (k, v) -> true),
         response.body(),
         binding);
+  }
+
+  /**
+   * Passes a client's WebSocket to the object (opngw ADR-0121 §7): the upgrade goes through the
+   * bindings proxy to the object's {@code fetch} (which accepts it with {@code acceptWebSocket});
+   * when it accepts, the object's messages and its close go to {@code client}, and the application
+   * sends the client's messages and close on the returned socket. The client's socket is accepted
+   * by the application's own server stack, so this works with every one of them.
+   *
+   * <p>In a Jakarta WebSocket endpoint, for example: open the object's end in the {@code OnOpen}
+   * method, pass the client's messages in {@code OnMessage} and its close in {@code OnClose}:
+   *
+   * <pre>{@code
+   * RemoteEndpoint.Basic remote = session.getBasicRemote();
+   * object = env.durableObject("ROOMS").getByName(room).forwardWebSocket(
+   *     session.getRequestURI().toString(), Map.of(), new WebSocketPeer() {
+   *       public void sendText(String text) throws IOException { remote.sendText(text); }
+   *       public void sendBinary(ByteBuffer data) throws IOException { remote.sendBinary(data); }
+   *       public void close(int code, String reason) throws IOException {
+   *         session.close(new CloseReason(CloseReason.CloseCodes.getCloseCode(code), reason));
+   *       }
+   *     });
+   * // OnMessage: object.sendText(text, true).join();
+   * // OnClose:   object.sendClose(reason.getCloseCode().getCode(), "");
+   * }</pre>
+   *
+   * <p>Extensions and subprotocols are not negotiated. Only {@code http://} and {@code https://}
+   * proxies are supported (the environment's network).
+   *
+   * @param url the client's URL: its path and query route the upgrade, the whole URL reaches the
+   *     object; one without a scheme and host reaches it as {@code http://<binding><path>}
+   * @param headers further headers for the object ({@code host}, {@code connection}, {@code
+   *     upgrade} and {@code sec-websocket-*} are the client's own and left out)
+   * @param client the client's end
+   * @return the object's end, open
+   * @throws OpngwException when the object did not accept the socket (with the proxy's code, or
+   *     {@code websocket_refused} with the object's status) or the proxy was not reached ({@link
+   *     UnavailableException}); the client's socket is then closed with {@code 1011}
+   */
+  public WebSocket forwardWebSocket(
+      String url, Map<String, List<String>> headers, WebSocketPeer client) {
+    String binding = namespace.name();
+    URI uri;
+    try {
+      uri = URI.create(url);
+    } catch (IllegalArgumentException e) {
+      throw Errors.invalid(binding, "not a URL: " + url);
+    }
+    String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
+    if (!path.startsWith("/")) {
+      path = "/" + path;
+    }
+    String query = uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery();
+    String full = uri.getScheme() != null ? uri.toString() : "http://" + binding + path + query;
+    String target = namespace.endpoint(id) + "/fetch" + path + query;
+    if (!target.startsWith("http")) {
+      throw Errors.invalid(binding, "the bindings proxy is not reached over HTTP: " + target);
+    }
+    WebSocket.Builder builder = namespace.env().transport().client().newWebSocketBuilder();
+    for (Map.Entry<String, List<String>> h : headers.entrySet()) {
+      String name = h.getKey().toLowerCase(Locale.ROOT);
+      if (RESTRICTED.contains(name) || name.startsWith("sec-websocket-")) {
+        continue;
+      }
+      for (String value : h.getValue()) {
+        try {
+          builder.header(h.getKey(), value);
+        } catch (IllegalArgumentException e) {
+          // a header the JDK's client sets itself
+        }
+      }
+    }
+    builder.header(DurableObjectNamespace.URL_HEADER, full);
+    namespace.headers(id).forEach(builder::header);
+    try {
+      return builder
+          .buildAsync(URI.create("ws" + target.substring(4)), new Forwarder(client))
+          .get();
+    } catch (ExecutionException e) {
+      OpngwException error = refused(e.getCause(), binding);
+      closeQuietly(client);
+      throw error;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      closeQuietly(client);
+      throw new OpngwException("canceled", "the call was interrupted", 0, binding, e);
+    }
+  }
+
+  private static OpngwException refused(Throwable cause, String binding) {
+    WebSocketHandshakeException handshake = null;
+    for (Throwable c = cause; c != null && handshake == null; c = c.getCause()) {
+      if (c instanceof WebSocketHandshakeException h) {
+        handshake = h;
+      }
+    }
+    if (handshake != null) {
+      WebSocketHandshakeException h = handshake;
+      HttpResponse<?> response = h.getResponse();
+      int status = response.statusCode();
+      String code = response.headers().firstValue(Transport.ERROR_HEADER).orElse(null);
+      if (code != null) {
+        return Errors.of(
+            code,
+            "the proxy refused the WebSocket (HTTP " + status + ")",
+            status,
+            binding,
+            false,
+            new Response.Headers(response.headers().map()));
+      }
+      return new OpngwException(
+          "websocket_refused",
+          "the object answered HTTP " + status + " instead of accepting the WebSocket",
+          status,
+          binding);
+    }
+    return new UnavailableException(
+        "unavailable", "the bindings proxy was not reached: " + cause, 0, binding, cause);
+  }
+
+  private static void closeQuietly(WebSocketPeer client) {
+    try {
+      client.close(1011, "");
+    } catch (IOException | RuntimeException e) {
+      // the client is gone already
+    }
+  }
+
+  /** Passes the object's messages and close to the client, assembling fragments. */
+  private static final class Forwarder implements WebSocket.Listener {
+    private final WebSocketPeer client;
+    private final StringBuilder text = new StringBuilder();
+    private final ByteArrayOutputStream binary = new ByteArrayOutputStream();
+
+    Forwarder(WebSocketPeer client) {
+      this.client = client;
+    }
+
+    @Override
+    public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
+      text.append(data);
+      if (last) {
+        String message = text.toString();
+        text.setLength(0);
+        pass(ws, () -> client.sendText(message));
+      }
+      ws.request(1);
+      return null;
+    }
+
+    @Override
+    public CompletionStage<?> onBinary(WebSocket ws, ByteBuffer data, boolean last) {
+      byte[] part = new byte[data.remaining()];
+      data.get(part);
+      binary.writeBytes(part);
+      if (last) {
+        ByteBuffer message = ByteBuffer.wrap(binary.toByteArray());
+        binary.reset();
+        pass(ws, () -> client.sendBinary(message));
+      }
+      ws.request(1);
+      return null;
+    }
+
+    @Override
+    public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
+      pass(ws, () -> client.close(statusCode, reason));
+      return null;
+    }
+
+    @Override
+    public void onError(WebSocket ws, Throwable error) {
+      closeQuietly(client);
+    }
+
+    private static void pass(WebSocket ws, PeerCall call) {
+      try {
+        call.run();
+      } catch (IOException | RuntimeException e) {
+        ws.abort();
+      }
+    }
+  }
+
+  @FunctionalInterface
+  private interface PeerCall {
+    void run() throws IOException;
   }
 
   @Override

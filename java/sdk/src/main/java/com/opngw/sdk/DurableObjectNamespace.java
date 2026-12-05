@@ -1,6 +1,8 @@
 package com.opngw.sdk;
 
+import com.opngw.sdk.internal.Call;
 import com.opngw.sdk.internal.Errors;
+import com.opngw.sdk.internal.Response;
 import com.opngw.sdk.internal.Transport;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -177,6 +179,33 @@ public final class DurableObjectNamespace {
       out.put(CHAIN_HEADER, chain);
     }
     return out;
+  }
+
+  /**
+   * A class host's call to the proxy about one of its own objects (opngw ADR-0121 §7: its
+   * WebSockets and auto-response): {@code method} on {@link #endpoint(DurableObjectId)} followed by
+   * {@code rest}. {@code com.opngw:sdk-objects} makes these calls; applications use the stubs.
+   *
+   * @param id the object
+   * @param method the HTTP method
+   * @param rest the path after the object's endpoint, with its query ({@code /websockets?tag=a})
+   * @param body the body, {@code null} for none
+   * @param contentType the body's type, {@code null} for none
+   * @return the answer's body
+   * @throws OpngwException with the proxy's error unless it answers {@code 2xx}
+   */
+  public byte[] callback(
+      DurableObjectId id, String method, String rest, byte[] body, String contentType) {
+    Call call = new Call(method, endpoint(id) + rest).binding(name);
+    if (contentType != null) {
+      call.header("content-type", contentType);
+    }
+    if (body != null) {
+      call.body(body);
+    }
+    try (Response response = env.transport().sendOk(call)) {
+      return response.readAll();
+    }
   }
 
   Env env() {

@@ -172,6 +172,43 @@ standalone databases ask the proxy once per role. The proxy pools by transaction
 turns off named server-side prepared statements (`prepareThreshold=0`). `ConnInfo.parse` reads a
 `postgres://` URL; a `connectionString` in `OPNGW_BINDINGS` reaches a server directly.
 
+## Database changes and row-level security
+
+A database resource with `changes.webhooks` (opngw ADR-0128) delivers every change of its
+captured tables to a queue (one message each) or a workflow (its params), with Supabase's
+Database Webhooks fields. `DatabaseChange.parse` takes the body (a `JsonValue`, `Message.body()`'s
+map, or its JSON as `String` or `byte[]`) and throws `InvalidRequestException` when it is not an
+event:
+
+```java
+Invocations.builder().queue(batch -> {
+  for (Message message : batch.messages()) {
+    DatabaseChange change = DatabaseChange.parse(message.body()); // or event.payload() in a workflow
+    if (change.table().equals("orders") && change.type() == DatabaseChangeType.INSERT) {
+      notify(change.record()); // a JsonObject; null for DELETE; change.id() drops duplicates
+    }
+  }
+});
+```
+
+PostgreSQL policies name the end user with Supabase's helpers (`auth.uid()`, `auth.role()`,
+`auth.jwt()`, ADR-0129). Set the claims of the verified identity first in each transaction:
+
+```java
+JsonObject claims = Postgres.identityClaims(identity); // from Identity.verify
+try (Connection conn = env.postgres("db").connect()) {
+  conn.setAutoCommit(false);
+  Postgres.claimsStatement(claims).execute(conn); // SELECT set_config('request.jwt.claims', ?, true)
+  // queries here see auth.uid(): USING (owner_id = auth.uid())
+  conn.commit();
+}
+```
+
+The setting (`Postgres.CLAIMS_SETTING`, `request.jwt.claims`) is local to the transaction, so the
+pool stays safe; `ClaimsStatement` has the `sql()` and its `parameter()` for other drivers
+(`claimsStatementNumbered` writes `$1` for R2DBC and Vert.x). Other sign-ins pass any JSON object
+(only `sub`, `role` and `scopes` matter).
+
 ## Workflows (Cloudflare Workflows)
 
 ```java
@@ -295,6 +332,72 @@ opngw's tagged JSON (ADR-0121 §4, `RpcValues.encode`/`decode`): `BigInteger` an
 sets, exceptions, records; other values throw `UnsupportedException`. A method that threw
 throws `ObjectException` with the remote name and message; the object's `fetch` answers come back
 as they are, failures of the call (`UnavailableException` when the host is down, …) throw.
+
+A client's WebSocket goes to an object with `stub.forwardWebSocket(url, headers, peer)`: the
+application accepts the client's socket on its own server stack (Jakarta WebSocket, Spring, …)
+and hands its end over as a `WebSocketPeer` (`sendText`, `sendBinary`, `close`); the call returns
+the object's end, a `java.net.http.WebSocket`, for the client's messages. When the object does not
+accept, the client is closed with `1011` and the call throws.
+
+## Durable Object classes (com.opngw:sdk-objects)
+
+```java
+public class Counter extends DurableObject {
+  public Counter(State ctx, Env env) {
+    super(ctx, env);
+  }
+
+  public long increment(long by) { // RPC method "increment"
+    Long n = ctx.storage().get("count", Long.class);
+    long next = (n == null ? 0 : n) + by;
+    ctx.storage().put("count", next);
+    return next;
+  }
+
+  @Override
+  public Response fetch(Request request) {
+    if ("websocket".equals(request.header("upgrade"))) {
+      ctx.acceptWebSocket(request, "room"); // hibernating: the socket lives in the proxy
+      return Response.empty();
+    }
+    var rows = ctx.storage().sql().exec("SELECT count(*) AS n FROM t").one();
+    return Response.json(rows);
+  }
+
+  @Override
+  public void webSocketMessage(WebSocket ws, String message) {
+    for (WebSocket other : ctx.getWebSockets("room")) other.send(message);
+  }
+
+  @Override
+  public void alarm(AlarmInfo info) { ... } // ctx.storage().setAlarm(Instant)
+}
+
+ObjectHost objects = ObjectHost.builder(env).register(Counter.class, Counter::new).build();
+Invocations invocations = Invocations.builder().objectHost(objects).build(); // with the others
+```
+
+The runner runs the component once more as its class host (`OPNGW_OBJECT_HOST=1`,
+`ObjectHost.isObjectHost()`); the invocation handler (`InvocationsHttpHandler`,
+`InvocationsFilter`) serves the object protocol under `/.opngw/v1/objects` there. Public instance
+methods are RPC methods, named as written; arguments are converted to the parameter types (missing
+ones are `null` or zero, a `void` method returns `undefined`, a `CompletionStage` is awaited).
+Classes in a named module must open or export their package to `com.opngw.sdk.objects`. One
+instance per object lives in the process, evicted 10 s after its last event; the proxy delivers
+one event at a time (re-entrant calls of the object's own chain excepted), so methods need no
+locks. `ctx.blockConcurrencyWhile` holds other events (30 s at most, then the object is reset),
+`ctx.waitUntil` keeps it in memory.
+
+Storage is one SQLite file per object in workerd's layout (org.xerial:sqlite-jdbc) under
+`OPNGW_OBJECTS_DIR` or `/var/lib/opngw-objects`: `get`/`put`/`delete` of keys and lists of keys,
+`deleteAll`, `list(ListOptions)`, `transaction`, `sync`, `getAlarm`/`setAlarm`/`deleteAlarm`
+(alarms in the namespace's `metadata.sqlite`), and `sql().exec(query, bindings…)` with its
+`Cursor` (`toArray`, `one`, `raw`, `columnNames`, `rowsRead`, `rowsWritten`) and `databaseSize()`.
+Every call is synchronous and committed when it returns; `_cf_` tables and a second statement
+throw `ObjectException`. WebSockets: `acceptWebSocket(request, tags…)` in `fetch`,
+`getWebSockets(tag)`, `getTags`, `setWebSocketAutoResponse(new WebSocketRequestResponsePair(…))`,
+`getWebSocketAutoResponseTimestamp`, and the handle's `send`, `close`,
+`serializeAttachment`/`deserializeAttachment` (2 KiB).
 
 ## Workflows in Java (the application side)
 
