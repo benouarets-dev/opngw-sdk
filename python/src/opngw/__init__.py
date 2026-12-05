@@ -13,6 +13,7 @@ package speaks the bindings RPC (version 1) of opngw's ADR-0083 to the host's bi
     env.workflow("checkout").create(id="order-7", params={"order": 7})
     env.email("mail").send_raw("noreply@example.com", "a@example.com", mime_bytes)
     env.vectorize("docs").query(embedding, top_k=3, filter={"genre": "doc"})
+    env.browser("browser").content({"url": "https://example.com"})
 
 Every method has an ``async`` twin in :mod:`opngw.aio` (``opngw.aio.from_env()`` or
 ``env.aio``). :class:`Invocations` answers cron fires, queue batches, received mail and
@@ -58,6 +59,16 @@ from ._errors import (
 from ._http import Body, Headers
 from ._rpcvalue import UNDEFINED, Undefined, decode_value, encode_value
 from ._websocket import forward_websocket
+from .browser import (
+    Browser,
+    BrowserHistoryEntry,
+    BrowserLimits,
+    BrowserSession,
+    QuickActionResponse,
+    ScrapedAttribute,
+    ScrapedElement,
+    ScrapeResult,
+)
 from .bucket import (
     Bucket,
     HTTPMetadata,
@@ -173,6 +184,10 @@ __all__ = [
     "BindingConfig",
     "BindingNotFoundError",
     "Body",
+    "Browser",
+    "BrowserHistoryEntry",
+    "BrowserLimits",
+    "BrowserSession",
     "Bucket",
     "BusyError",
     "ConfigurationError",
@@ -238,6 +253,7 @@ __all__ = [
     "PreconditionFailedError",
     "Queue",
     "QueueMessage",
+    "QuickActionResponse",
     "Range",
     "RangeNotSatisfiableError",
     "RateLimitedError",
@@ -252,6 +268,9 @@ __all__ = [
     "SQLiteError",
     "SQLiteValue",
     "ScheduledController",
+    "ScrapeResult",
+    "ScrapedAttribute",
+    "ScrapedElement",
     "Service",
     "ServiceResponse",
     "Session",

@@ -252,6 +252,8 @@ func (r *Runtime) add(name string, b Binding) error {
 		}
 		nb.vectors = ix
 	case opngw.KindBucket, opngw.KindKV, opngw.KindQueue, opngw.KindService, opngw.KindPostgres, opngw.KindImages:
+	case opngw.KindBrowser:
+		// Listed for discovery; its calls answer 501 unsupported_in_dev (ADR-0130).
 	default:
 		return fmt.Errorf("dev: binding %s: kind %q is not served by the dev runtime", name, b.Kind)
 	}

@@ -92,7 +92,8 @@ var (
 	// recipient_suppressed (422); [Error.Code] says which.
 	ErrRejected error = sentinel("opngw: rejected")
 	// ErrRateLimited: too many messages for now (429 rate_limited or queue_full, ADR-0108;
-	// E_RATE_LIMIT_EXCEEDED, ADR-0117); [Error.RetryAfter] is the answer's Retry-After.
+	// E_RATE_LIMIT_EXCEEDED, ADR-0117), or too many browser sessions (429 rate_limited or
+	// too_many_sessions, ADR-0130); [Error.RetryAfter] is the answer's Retry-After.
 	ErrRateLimited error = sentinel("opngw: rate limited")
 	// ErrEmail: the email service refused a message sent through an email binding (ADR-0117
 	// §3), like the errors of Cloudflare's send_email binding: [Error.Code] is one of
@@ -181,7 +182,7 @@ func kindOf(code string, sqlite bool) error {
 		return ErrMessageNotFound
 	case "from_not_allowed", "destination_not_allowed", "domain_not_verified", "recipient_suppressed":
 		return ErrRejected
-	case "rate_limited", "queue_full":
+	case "rate_limited", "queue_full", "too_many_sessions":
 		return ErrRateLimited
 	}
 	return nil

@@ -4,7 +4,8 @@ Bindings to the data services of an application's environment on [opngw](https:/
 SQLite (like D1), buckets (like R2), PostgreSQL (like Hyperdrive), KV (like Workers KV), queues
 (like Cloudflare Queues), workflows (like Cloudflare Workflows), email sending (like Cloudflare's
 `send_email`), vector indexes (like Cloudflare Vectorize), image transformations (like
-Cloudflare's images binding), service bindings, and the
+Cloudflare's images binding), headless browsers (like Browser Rendering), service bindings, and
+the
 invocations opngw sends to a component (cron fires, queue batches, received mail, workflow calls).
 
 The crate is `opngw-sdk`, the library `opngw`. Async on tokio, typed rows through serde, the
@@ -91,6 +92,11 @@ async fn demo() -> opngw::Result<()> {
     let mut resize = opngw::ImageTransform::new();
     resize.insert("width".into(), 200.into());
     let thumb = images.input(bytes.clone()).transform(resize).output(&opngw::ImageOutput::new("webp")).await?;
+
+    // Headless Chromium, like Cloudflare Browser Rendering (ADR-0130).
+    let web = env.browser("browser")?;
+    let session = web.acquire(None).await?; // a CDP client connects to web.websocket_url(&session)?
+    let png = web.screenshot(&serde_json::json!({ "url": "https://example.com" })).await?;
 
     // Service bindings, like a Workers service binding.
     let response = env.service("payments")?

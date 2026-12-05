@@ -99,6 +99,7 @@ export interface DevBinding {
     | "email"
     | "vectorize"
     | "images"
+    | "browser"
   /** SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`. */
   file?: string
   /** Bucket: keep every version of the objects (opngw ADR-0107). */
@@ -265,7 +266,9 @@ export class DevRuntime<E = unknown> {
         },
         () => this.clock.now(),
       )
-    } else if (!["bucket", "kv", "queue", "service", "postgres", "images"].includes(config.kind)) {
+    } else if (
+      !["bucket", "kv", "queue", "service", "postgres", "images", "browser"].includes(config.kind)
+    ) {
       throw new Error(
         `binding ${name}: kind ${config.kind as string} is not served by the dev runtime`,
       )
@@ -563,6 +566,14 @@ export class DevRuntime<E = unknown> {
       return json(200, { version: 1, bindings: this.discovery() })
     }
     const parts = raw.split("/")
+    if (parts[1] === "v1" && parts[2] === "browser") {
+      // Browsers run on opngw runners only (ADR-0130).
+      throw new RpcFailure(
+        501,
+        "unsupported_in_dev",
+        "browsers run on opngw runners (ADR-0130); use a deployed environment",
+      )
+    }
     if (parts[1] !== "v1" || !parts[3] || !KINDS[parts[2]!]) throw unknown()
     const b = this.lookup(decodeURIComponent(parts[3]), KINDS[parts[2]!]!)
     const tail = parts.length > 4 ? parts.slice(4).join("/") : undefined
@@ -844,6 +855,9 @@ export class DevRuntime<E = unknown> {
           password: info.password,
         })
       }
+      case "browser":
+        // Answered above: unsupported_in_dev.
+        throw unknown()
       case "service": {
         const path = `/${tail ?? ""}${url.search}`
         const headers = new Headers()

@@ -22,7 +22,7 @@ rs = { file = "rust/src/env.rs", symbols = ["Env.from_env", "Env.builder", "EnvB
 [features.parse-bindings]
 description = "OPNGW_BINDINGS parsed into binding configurations; names and kinds"
 ts = { file = "js/sdk/src/env.ts", symbols = ["parseBindings", "bindingNames", "BindingConfig"] }
-go = { file = "env.go", symbols = ["ParseBindings", "BindingConfig", "Kind", "Env.Names", "Env.Kind"] }
+go = { file = "env.go", symbols = ["ParseBindings", "BindingConfig", "Kind", "KindBrowser", "Env.Names", "Env.Kind"] }
 py = { file = "python/src/opngw/_env.py", symbols = ["parse_bindings", "BindingConfig", "KINDS", "Kind", "Env.names", "Env.kind"] }
 rs = { file = "rust/src/env.rs", symbols = ["parse_bindings", "BindingConfig", "KINDS", "Env.names", "Env.kind"] }
 
@@ -35,10 +35,10 @@ rs = { file = "rust/src/env.rs", symbols = ["Env.discover"] }
 
 [features.binding-accessors]
 description = "One accessor per kind; a missing binding is binding_not_found, another kind wrong_kind"
-ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service", "email", "vectorize", "images"] }
-go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go", "vectorize.go", "images.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize", "Env.Images"] }
-py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images"] }
-rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images"] }
+ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service", "email", "vectorize", "images", "browser"] }
+go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go", "vectorize.go", "images.go", "browser.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize", "Env.Images", "Env.Browser"] }
+py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser"] }
+rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser"] }
 
 [features.version]
 description = "The SDK's version, the same in every language (one tag releases all)"
@@ -241,6 +241,29 @@ ts = { file = "js/sdk/src/images.ts", symbols = ["ImagesBinding.info", "ImagesBi
 go = { file = "images.go", symbols = ["ImagesBinding.Info", "ImagesBinding.Input", "ImagesBinding.Text", "ImageTransformer.Transform", "ImageTransformer.Draw", "ImageTransformer.Output", "ImageResult.ContentType", "ImageResult.Image", "ImageResult.Bytes", "ImagesError", "ImageInfo", "ImageTransform", "ImageDrawOptions", "ImageOutput"] }
 py = { files = ["python/src/opngw/images.py", "python/src/opngw/aio.py"], symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageResult.content_type", "ImageResult.image", "ImagesError", "ImageInfo", "AsyncImagesBinding.info", "AsyncImagesBinding.input", "AsyncImagesBinding.text", "AsyncImageTransformer.transform", "AsyncImageTransformer.draw", "AsyncImageTransformer.output"] }
 rs = { files = ["rust/src/images.rs", "rust/src/error.rs"], symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageResult.content_type", "ImageResult.image", "ImageResult.into_bytes", "ImageInfo", "ImageTransform", "ImageDrawOptions", "ImageDrawSource", "ImageOutput", "ErrorKind.Images", "Error.images_code"] }
+
+# --- headless browsers -------------------------------------------------------------------------
+
+[features.browser-sessions]
+description = "Headless browsers like Cloudflare Browser Rendering (opngw ADR-0130 §3): acquire with keep-alive, sessions, history, limits, get and close a session, the session's CDP WebSocket URL (ws:// or wss://) for Puppeteer, Playwright, chromedp or pyppeteer"
+ts = { file = "js/sdk/src/browser.ts", symbols = ["Browser.acquire", "Browser.sessions", "Browser.history", "Browser.limits", "Browser.getSession", "Browser.closeSession", "Browser.webSocketUrl", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits", "BrowserBackend"] }
+go = { file = "browser.go", symbols = ["Browser.Acquire", "Browser.Sessions", "Browser.History", "Browser.Limits", "Browser.GetSession", "Browser.CloseSession", "Browser.WebSocketURL", "Browser.Name", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits"] }
+py = { files = ["python/src/opngw/browser.py", "python/src/opngw/aio.py"], symbols = ["Browser.acquire", "Browser.sessions", "Browser.history", "Browser.limits", "Browser.get_session", "Browser.close_session", "Browser.websocket_url", "AsyncBrowser.acquire", "AsyncBrowser.sessions", "AsyncBrowser.history", "AsyncBrowser.limits", "AsyncBrowser.get_session", "AsyncBrowser.close_session", "AsyncBrowser.websocket_url", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits"] }
+rs = { file = "rust/src/browser.rs", symbols = ["Browser.acquire", "Browser.sessions", "Browser.history", "Browser.limits", "Browser.get_session", "Browser.close_session", "Browser.websocket_url", "Browser.name", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits"] }
+
+[features.browser-quick-actions]
+description = "The quick actions of a browser binding (opngw ADR-0130 §5) with Cloudflare's bodies: the raw answer (status, headers, bytes) and typed content, markdown, links, scrape, snapshot, json, accessibilityTree, screenshot and pdf; a failure envelope becomes the SDK's error with the first error's code and the HTTP status"
+ts = { file = "js/sdk/src/browser.ts", symbols = ["Browser.quickAction", "Browser.content", "Browser.markdown", "Browser.links", "Browser.scrape", "Browser.snapshot", "Browser.json", "Browser.accessibilityTree", "Browser.screenshot", "Browser.pdf", "QuickActionResponse", "QuickActionBody", "ScrapeResult", "ScrapedElement"] }
+go = { file = "browser.go", symbols = ["Browser.QuickAction", "Browser.Content", "Browser.Markdown", "Browser.Links", "Browser.Scrape", "Browser.Snapshot", "Browser.JSON", "Browser.AccessibilityTree", "Browser.Screenshot", "Browser.PDF", "QuickActionResponse", "ScrapeResult", "ScrapedElement", "ScrapedAttribute"] }
+py = { files = ["python/src/opngw/browser.py", "python/src/opngw/aio.py"], symbols = ["Browser.quick_action", "Browser.content", "Browser.markdown", "Browser.links", "Browser.scrape", "Browser.snapshot", "Browser.json", "Browser.accessibility_tree", "Browser.screenshot", "Browser.pdf", "AsyncBrowser.quick_action", "AsyncBrowser.content", "AsyncBrowser.markdown", "AsyncBrowser.links", "AsyncBrowser.scrape", "AsyncBrowser.snapshot", "AsyncBrowser.json", "AsyncBrowser.accessibility_tree", "AsyncBrowser.screenshot", "AsyncBrowser.pdf", "QuickActionResponse", "ScrapeResult", "ScrapedElement", "ScrapedAttribute"] }
+rs = { file = "rust/src/browser.rs", symbols = ["Browser.quick_action", "Browser.content", "Browser.markdown", "Browser.links", "Browser.scrape", "Browser.snapshot", "Browser.json", "Browser.accessibility_tree", "Browser.screenshot", "Browser.pdf", "QuickActionResponse", "ScrapeResult", "ScrapedElement", "ScrapedAttribute"] }
+
+[features.browser-dev]
+description = "The dev runtimes accept the kind browser in their bindings and answer every /v1/browser/... call with 501 unsupported_in_dev (browsers run on opngw runners, ADR-0130)"
+ts = { file = "js/sdk/src/dev/index.ts", symbols = ["DevBinding"] }
+go = { files = ["dev/runtime.go", "dev/server.go"], symbols = ["Runtime.add", "Runtime.serve"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._add", "Runtime._route"] }
+rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/server.rs"], symbols = ["Runtime.start", "Runtime.serve"] }
 
 # --- writing workflows --------------------------------------------------------------------------
 
@@ -473,6 +496,8 @@ VECTORIZE_MAX_DIMENSIONS = "limit constant"
 VECTORIZE_MAX_IDS = "limit constant"
 VECTORIZE_MAX_TOP_K = "limit constant"
 VECTORIZE_MAX_TOP_K_WITH_DATA = "limit constant"
+BROWSER_MIN_KEEP_ALIVE = "limit constant"
+BROWSER_MAX_KEEP_ALIVE = "limit constant"
 SqliteBinding = "covered through its methods"
 
 [coverage.go.ignore]
@@ -485,6 +510,8 @@ Body = "streamed answer body type (bucket-get-head, service)"
 Headers = "header mapping of answers"
 
 [coverage.rs.ignore]
+BROWSER_MIN_KEEP_ALIVE = "limit constant"
+BROWSER_MAX_KEEP_ALIVE = "limit constant"
 GetOptions = "covered through its fields (bucket and KV)"
 PutOptions = "covered through its fields (bucket and KV)"
 ListOptions = "covered (bucket and KV)"

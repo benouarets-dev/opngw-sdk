@@ -347,32 +347,42 @@ fn status_text(status: u16) -> String {
 /// Turns an answer that is not a success into its error.
 pub(crate) async fn response_error(response: Response<Incoming>, call: &CallInfo) -> Error {
     let (parts, body) = response.into_parts();
-    let status = parts.status.as_u16();
-    let (mut code, mut message) = (String::new(), String::new());
+    let mut data = Bytes::new();
     if call.method != Method::HEAD {
         if let Ok(collected) = http_body_util::Limited::new(body, MAX_ERROR_BODY)
             .collect()
             .await
         {
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&collected.to_bytes()) {
-                if let Some(e) = v.get("error").and_then(|e| e.as_object()) {
-                    code = e
-                        .get("code")
-                        .and_then(|c| c.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    message = e
-                        .get("message")
-                        .and_then(|c| c.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                }
-            }
+            data = collected.to_bytes();
+        }
+    }
+    error_of_answer(parts.status.as_u16(), &parts.headers, &data, call)
+}
+
+/// The error of an answer that is not a success, from its status, headers and (read) body.
+pub(crate) fn error_of_answer(
+    status: u16,
+    headers: &HeaderMap,
+    data: &[u8],
+    call: &CallInfo,
+) -> Error {
+    let (mut code, mut message) = (String::new(), String::new());
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) {
+        if let Some(e) = v.get("error").and_then(|e| e.as_object()) {
+            code = e
+                .get("code")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .to_string();
+            message = e
+                .get("message")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .to_string();
         }
     }
     let header = |name: &str| {
-        parts
-            .headers
+        headers
             .get(name)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
@@ -414,6 +424,26 @@ pub(crate) async fn response_error(response: Response<Incoming>, call: &CallInfo
         error.set_retry_after(after);
     }
     error
+}
+
+/// The category of an answer's HTTP status alone (for answers whose codes are not the RPC's).
+pub(crate) fn kind_of_status(status: u16) -> ErrorKind {
+    let info = CallInfo {
+        method: Method::GET,
+        binding: None,
+        sqlite: false,
+        object: false,
+        key: false,
+    };
+    ErrorKind::of_code(&code_of_status(status, &info), false)
+}
+
+/// The `Retry-After` of an answer's headers.
+pub(crate) fn retry_after_of(headers: &HeaderMap) -> Option<Duration> {
+    headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(retry_after)
 }
 
 /// Sends a call and fails unless the answer's status is a success (2xx).

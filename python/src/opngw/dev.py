@@ -1501,7 +1501,7 @@ class Runtime:
                 )
         elif b.kind == "vectorize":
             _check_vector_binding(name, b)
-        elif b.kind not in ("bucket", "kv", "queue", "service", "postgres", "images"):
+        elif b.kind not in ("bucket", "kv", "queue", "service", "postgres", "images", "browser"):
             raise ValueError(f"binding {name}: kind {b.kind!r} is not served by the dev runtime")
         if b.consumer is not None and b.kind != "queue":
             raise ValueError(f"binding {name}: only a queue has a consumer")
@@ -1795,6 +1795,13 @@ class Runtime:
                 raise _Fail(405, "method_not_allowed", "use GET", {"allow": "GET"})
             return self._json(200, {"version": 1, "bindings": self._discovery()})  # type: ignore[no-any-return]
         area, _, rest = rest.partition("/")
+        if area == "browser":
+            # Browsers run on opngw runners only (ADR-0130).
+            raise _Fail(
+                501,
+                "unsupported_in_dev",
+                "browsers run on opngw runners (ADR-0130); use a deployed environment",
+            )
         raw_name, slash, tail = rest.partition("/")
         name = urllib.parse.unquote(raw_name)
         kinds = {

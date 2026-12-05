@@ -34,6 +34,14 @@ from typing import Any, NoReturn, ParamSpec, TypeVar
 from . import _env
 from ._errors import KeyNotFoundError, invalid
 from ._http import Body, Headers
+from .browser import (
+    Browser,
+    BrowserHistoryEntry,
+    BrowserLimits,
+    BrowserSession,
+    QuickActionResponse,
+    ScrapeResult,
+)
 from .bucket import (
     Bucket,
     HTTPMetadata,
@@ -71,6 +79,7 @@ from .workflow_binding import _NO_PARAMS, InstanceStatus, WorkflowBinding, Workf
 
 __all__ = [
     "AsyncBody",
+    "AsyncBrowser",
     "AsyncBucket",
     "AsyncDurableObjectNamespace",
     "AsyncDurableObjectStub",
@@ -618,6 +627,65 @@ class AsyncImagesBinding:
         self.sync.text(content, options)
 
 
+class AsyncBrowser:
+    """A browser binding with ``async`` methods; see :class:`opngw.Browser`."""
+
+    def __init__(self, browser: Browser) -> None:
+        self.sync = browser
+        self.name = browser.name
+
+    async def acquire(self, keep_alive_ms: int | None = None) -> str:
+        return await _thread(self.sync.acquire, keep_alive_ms)
+
+    async def sessions(self) -> list[BrowserSession]:
+        return await _thread(self.sync.sessions)
+
+    async def history(self) -> list[BrowserHistoryEntry]:
+        return await _thread(self.sync.history)
+
+    async def limits(self) -> BrowserLimits:
+        return await _thread(self.sync.limits)
+
+    async def get_session(self, session_id: str) -> BrowserSession | None:
+        return await _thread(self.sync.get_session, session_id)
+
+    async def close_session(self, session_id: str) -> str:
+        return await _thread(self.sync.close_session, session_id)
+
+    def websocket_url(self, session_id: str) -> str:
+        return self.sync.websocket_url(session_id)
+
+    async def quick_action(self, action: str, body: Mapping[str, Any]) -> QuickActionResponse:
+        return await _thread(self.sync.quick_action, action, body)
+
+    async def content(self, body: Mapping[str, Any]) -> str:
+        return await _thread(self.sync.content, body)
+
+    async def markdown(self, body: Mapping[str, Any]) -> str:
+        return await _thread(self.sync.markdown, body)
+
+    async def links(self, body: Mapping[str, Any]) -> list[str]:
+        return await _thread(self.sync.links, body)
+
+    async def scrape(self, body: Mapping[str, Any]) -> list[ScrapeResult]:
+        return await _thread(self.sync.scrape, body)
+
+    async def snapshot(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        return await _thread(self.sync.snapshot, body)
+
+    async def json(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        return await _thread(self.sync.json, body)
+
+    async def accessibility_tree(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        return await _thread(self.sync.accessibility_tree, body)
+
+    async def screenshot(self, body: Mapping[str, Any]) -> bytes:
+        return await _thread(self.sync.screenshot, body)
+
+    async def pdf(self, body: Mapping[str, Any]) -> bytes:
+        return await _thread(self.sync.pdf, body)
+
+
 class AsyncVectorizeIndex:
     """A vector index with ``async`` methods; see :class:`opngw.VectorizeIndex`."""
 
@@ -786,6 +854,9 @@ class AsyncEnv:
 
     def vectorize(self, name: str) -> AsyncVectorizeIndex:
         return AsyncVectorizeIndex(self.sync.vectorize(name))
+
+    def browser(self, name: str) -> AsyncBrowser:
+        return AsyncBrowser(self.sync.browser(name))
 
     def service(self, name: str) -> AsyncService:
         return AsyncService(self.sync.service(name))

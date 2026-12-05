@@ -144,7 +144,7 @@ impl ErrorKind {
             | "destination_not_allowed"
             | "domain_not_verified"
             | "recipient_suppressed" => Self::Rejected,
-            "rate_limited" | "queue_full" => Self::RateLimited,
+            "rate_limited" | "queue_full" | "too_many_sessions" => Self::RateLimited,
             _ => Self::Other,
         }
     }

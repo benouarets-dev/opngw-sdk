@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from ._errors import BindingNotFoundError, ConfigurationError, WrongKindError
 from ._http import Call, HTTPClient, decode_json, response_error
+from .browser import Browser
 from .bucket import Bucket
 from .durable_object import DurableObjectNamespace
 from .email_binding import EmailBinding
@@ -48,6 +49,7 @@ Kind = Literal[
     "email",
     "vectorize",
     "images",
+    "browser",
 ]
 """The kind of a binding. Other strings may come from a newer runner."""
 
@@ -63,6 +65,7 @@ KINDS: tuple[str, ...] = (
     "email",
     "vectorize",
     "images",
+    "browser",
 )
 
 _B = TypeVar("_B")
@@ -326,6 +329,10 @@ class Env:
     def images(self, name: str) -> ImagesBinding:
         """The images binding of that name (like Cloudflare's ``images`` binding, ADR-0131)."""
         return self._binding(name, "images", lambda c: ImagesBinding(self, name, c))
+
+    def browser(self, name: str) -> Browser:
+        """The headless browser of that name (like Cloudflare's browser binding, ADR-0130)."""
+        return self._binding(name, "browser", lambda c: Browser(self, name, c))
 
     def service(self, name: str) -> Service:
         """The service binding of that name (like a Workers service binding)."""

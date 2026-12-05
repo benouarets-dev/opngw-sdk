@@ -278,6 +278,34 @@ Refusals throw `ImagesError` with Cloudflare's numeric `code` (9401 options, 941
 fidelity, like `wrangler dev`: `info` reads the PNG, JPEG, GIF and WebP headers, and `output`
 returns the input unchanged in its own format (a format conversion is refused with 9432).
 
+## Headless browsers (Browser Rendering-like)
+
+A `kind: browser` resource (opngw ADR-0130) runs headless Chromium on the environment's runners,
+like Cloudflare Browser Rendering:
+
+```ts
+import { browser } from "@opngw/sdk"
+import puppeteer from "puppeteer-core"
+
+const b = browser("browser")
+const sessionId = await b.acquire(60_000) // keep-alive without a client, 10 s to 20 min
+const page = await puppeteer.connect({ browserWSEndpoint: b.webSocketUrl(sessionId) })
+await b.sessions() // also history(), limits(), getSession(id), closeSession(id)
+
+const html = await b.content({ url: "https://example.com" }) // Cloudflare's quick action bodies
+const png = await b.screenshot({
+  url: "https://example.com",
+  screenshotOptions: { fullPage: true },
+})
+const links = await b.links({ url: "https://example.com" }) // markdown, scrape, snapshot, json, pdf, …
+```
+
+In isolates `env.<binding>` is Cloudflare's binding shape, so `@cloudflare/puppeteer` and
+`@cloudflare/playwright` work unchanged (`puppeteer.launch(env.BROWSER)`); Live View, `script`,
+`devtools`, `recording`, `guardrails` and `outboundByHost` throw `unsupported_in_opngw`. A failed
+quick action throws with Cloudflare's code (`"2001"`, …) and the HTTP status. The dev runtime
+accepts `{ kind: "browser" }` and answers its calls with `501 unsupported_in_dev`.
+
 ## Local development and tests
 
 The same binding names can point at local resources, through `createEnv({ bindings })` or through

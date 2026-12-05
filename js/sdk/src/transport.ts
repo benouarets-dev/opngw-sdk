@@ -49,6 +49,7 @@ export type BindingKind =
   | "email"
   | "vectorize"
   | "images"
+  | "browser"
 
 /** `GET /v1/bindings`. */
 export interface BindingsListing {
@@ -328,7 +329,8 @@ export async function errorFromResponse(
     case "recipient_suppressed":
       return new RejectedError(code, text, status)
     case "rate_limited":
-    case "queue_full": {
+    case "queue_full":
+    case "too_many_sessions": {
       const seconds = Number(response.headers.get("retry-after") ?? "")
       return new RateLimitedError(
         code,
@@ -924,6 +926,25 @@ export class BindingsRpc {
       body: new Uint8Array(await res.arrayBuffer()),
       contentType: res.headers.get("content-type") ?? options.output.format,
     }
+  }
+
+  // --- Browsers (ADR-0130) ------------------------------------------------------------------
+
+  /** The URL of `/v1/browser/{name}{path}`. */
+  browserUrl(name: string, path: string): string {
+    return `${this.baseUrl}/v1/browser/${encodeURIComponent(name)}${path}`
+  }
+
+  /** `ANY /v1/browser/{name}{path}`: the raw answer, whatever its status. */
+  browserFetch(name: string, path: string, init: RequestInit = {}): Promise<Response> {
+    return this.call(this.browserUrl(name, path), init, `browser ${name}`)
+  }
+
+  /** `ANY /v1/browser/{name}{path}` with a JSON answer; a failed call throws its error. */
+  async browserCall(name: string, path: string, init: RequestInit = {}): Promise<unknown> {
+    const ctx = `browser ${name}`
+    const res = await this.expectOk(await this.call(this.browserUrl(name, path), init, ctx), ctx)
+    return res.json()
   }
 
   // --- Services -----------------------------------------------------------------------------

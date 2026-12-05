@@ -9,7 +9,7 @@
  */
 import { BucketBinding, rpcBucketBackend } from "./bucket.js"
 import { DurableObjectClient } from "./durable-objects.js"
-import { ConfigurationError } from "./errors.js"
+import { ConfigurationError, UnsupportedError } from "./errors.js"
 import { KvNamespace } from "./kv.js"
 import { VectorizeIndex } from "./vectorize.js"
 import { ImagesBinding } from "./images.js"
@@ -17,7 +17,7 @@ import { PostgresBinding, type PostgresConnectionInfo } from "./postgres.js"
 import { QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
 import { SqliteBinding } from "./sqlite.js"
-import { BindingsRpc } from "./transport.js"
+import { BindingsRpc, errorFromResponse } from "./transport.js"
 import { WorkflowBinding } from "./workflow-binding.js"
 
 /** The inner bindings workerd hands to an entrypoint. */
@@ -81,6 +81,118 @@ export function images(env: WrappedEnv): ImagesBinding {
     info: (image) => rpc.imagesInfo(env.name, image),
     transform: (options, image, draws) => rpc.imagesTransform(env.name, options, image, draws),
   })
+}
+
+/** A session of {@link browser}'s `connectSession`: its CDP WebSocket behind `webSocket.fetch`. */
+export interface WorkerdBrowserSession {
+  sessionId: string
+  webSocket: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> }
+}
+
+/** Cloudflare's browser binding as `@cloudflare/puppeteer` and `@cloudflare/playwright` use it. */
+export interface WorkerdBrowser {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>
+  acquire(options?: { keepAlive?: number }): Promise<{ sessionId: string }>
+  launch(options?: { keepAlive?: number }): Promise<WorkerdBrowserSession>
+  connectSession(sessionId: string): Promise<WorkerdBrowserSession>
+  listSessions(): Promise<unknown[]>
+  getSession(sessionId: string): Promise<unknown>
+  closeSession(sessionId: string): Promise<unknown>
+  history(): Promise<unknown[]>
+  limits(): Promise<unknown>
+  quickAction(action: string, body: unknown): Promise<Response>
+  getLiveView(...args: unknown[]): never
+  script(...args: unknown[]): never
+  readonly devtools: never
+}
+
+function unsupportedInOpngw(what: string): UnsupportedError {
+  return new UnsupportedError(
+    "unsupported_in_opngw",
+    `${what} of Cloudflare's browser binding is not available on opngw (ADR-0130)`,
+  )
+}
+
+/**
+ * `kind: browser` (opngw ADR-0130): Cloudflare's browser binding for `@cloudflare/puppeteer` and
+ * `@cloudflare/playwright`. `fetch` maps `https://<any host>/<path>?<query>` to the bindings RPC's
+ * `/v1/browser/<name>/<path>?<query>` (method, headers with `Upgrade`, body kept; the answer is
+ * returned unchanged, so `response.webSocket` works); the RPC-form methods do the same calls.
+ * Live View, `script`, `devtools` and the options `recording`, `guardrails` and `outboundByHost`
+ * throw `unsupported_in_opngw`.
+ */
+export function browser(env: WrappedEnv): WorkerdBrowser {
+  const base = `${BASE}/v1/browser/${encodeURIComponent(env.name)}`
+  const send = (path: string, init?: RequestInit) => env.rpc.fetch(`${base}${path}`, init)
+  const json = async (path: string, init?: RequestInit): Promise<unknown> => {
+    const res = await send(path, init)
+    if (!res.ok) throw await errorFromResponse(res, `browser ${env.name}`)
+    return res.json()
+  }
+  const session = (id: string) => `/v1/devtools/browser/${encodeURIComponent(id)}`
+  const checkOptions = (options: Record<string, unknown> | undefined) => {
+    for (const key of ["recording", "guardrails", "outboundByHost"]) {
+      if (options?.[key] !== undefined) throw unsupportedInOpngw(`the option ${key}`)
+    }
+  }
+  const acquire = async (options?: { keepAlive?: number }) => {
+    checkOptions(options)
+    const query = options?.keepAlive !== undefined ? `?keep_alive=${options.keepAlive}` : ""
+    return (await json(`/v1/devtools/browser${query}`, { method: "POST" })) as {
+      sessionId: string
+    }
+  }
+  const connectSession = (sessionId: string): Promise<WorkerdBrowserSession> =>
+    Promise.resolve({
+      sessionId,
+      webSocket: {
+        fetch: (_input: RequestInfo | URL, init?: RequestInit) => {
+          const headers = new Headers(init?.headers)
+          headers.set("upgrade", "websocket")
+          return send(session(sessionId), { ...init, method: "GET", headers, body: null })
+        },
+      },
+    })
+  return {
+    fetch: (input, init) => {
+      const request = new Request(input, init)
+      const url = new URL(request.url)
+      return env.rpc.fetch(`${base}${url.pathname}${url.search}`, request)
+    },
+    acquire,
+    launch: async (options) => connectSession((await acquire(options)).sessionId),
+    connectSession,
+    listSessions: async () =>
+      ((await json("/v1/sessions")) as { sessions?: unknown[] }).sessions ?? [],
+    getSession: async (sessionId) => {
+      const res = await send(session(sessionId))
+      if (res.status === 404) {
+        const error = await errorFromResponse(res, `browser ${env.name}`)
+        if (error.code === "binding_not_found") throw error
+        return null
+      }
+      if (!res.ok) throw await errorFromResponse(res, `browser ${env.name}`)
+      return (await res.json()) as unknown
+    },
+    closeSession: (sessionId) => json(session(sessionId), { method: "DELETE" }),
+    history: async () => ((await json("/v1/history")) as { history?: unknown[] }).history ?? [],
+    limits: () => json("/v1/limits"),
+    quickAction: (action, body) =>
+      send(`/quick/${encodeURIComponent(action)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    getLiveView: () => {
+      throw unsupportedInOpngw("Live View")
+    },
+    script: () => {
+      throw unsupportedInOpngw("script")
+    },
+    get devtools(): never {
+      throw unsupportedInOpngw("devtools")
+    },
+  }
 }
 
 /** `kind: queue` (opngw ADR-0090): `env.<name>.send(body)` like Cloudflare Queues. */

@@ -8,6 +8,7 @@ use std::time::Duration;
 use http::Method;
 use serde_json::Value as Json;
 
+use crate::browser::Browser;
 use crate::bucket::Bucket;
 use crate::durable_object::DurableObjectNamespace;
 use crate::email_binding::EmailBinding;
@@ -23,7 +24,7 @@ use crate::vectorize::VectorizeIndex;
 use crate::workflow_binding::WorkflowBinding;
 
 /// The kinds of bindings this SDK knows; a newer runner may send others.
-pub const KINDS: [&str; 11] = [
+pub const KINDS: [&str; 12] = [
     "sqlite",
     "bucket",
     "postgres",
@@ -35,6 +36,7 @@ pub const KINDS: [&str; 11] = [
     "email",
     "vectorize",
     "images",
+    "browser",
 ];
 
 /// How one binding is reached: an entry of `OPNGW_BINDINGS`.
@@ -45,7 +47,7 @@ pub const KINDS: [&str; 11] = [
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct BindingConfig {
     /// `sqlite`, `bucket`, `postgres`, `service`, `kv`, `queue`, `workflow`, `durable_object`,
-    /// `email`, `vectorize`, `images`.
+    /// `email`, `vectorize`, `images`, `browser`.
     pub kind: String,
     /// Overrides the bindings RPC endpoint (`OPNGW_BINDINGS_URL`) for this binding.
     pub url: Option<String>,
@@ -529,6 +531,15 @@ impl Env {
             self.clone(),
             name,
             self.binding(name, "vectorize")?,
+        ))
+    }
+
+    /// The headless browser of that name (opngw ADR-0130, like Cloudflare's browser binding).
+    pub fn browser(&self, name: &str) -> Result<Browser> {
+        Ok(Browser::new(
+            self.clone(),
+            name,
+            self.binding(name, "browser")?,
         ))
     }
 

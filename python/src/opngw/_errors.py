@@ -247,6 +247,7 @@ _BY_CODE_NOT_SQLITE: dict[str, type[OpngwError]] = {
     "recipient_suppressed": RejectedError,
     "rate_limited": RateLimitedError,
     "queue_full": RateLimitedError,
+    "too_many_sessions": RateLimitedError,
 }
 
 

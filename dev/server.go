@@ -105,6 +105,10 @@ func (r *Runtime) serve(w http.ResponseWriter, req *http.Request) error {
 		return nil
 	}
 	area, rest, _ := strings.Cut(rest, "/")
+	if area == "browser" {
+		// Browsers run on opngw runners only (ADR-0130).
+		return fail(501, "unsupported_in_dev", "browsers run on opngw runners (ADR-0130); use a deployed environment")
+	}
 	escapedName, tail, hasTail := strings.Cut(rest, "/")
 	name, err := url.PathUnescape(escapedName)
 	if err != nil {

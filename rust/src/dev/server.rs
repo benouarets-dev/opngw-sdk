@@ -239,6 +239,14 @@ impl Runtime {
             ));
         }
         let (area, rest) = rest.split_once('/').unwrap_or((rest, ""));
+        if area == "browser" {
+            // Browsers run on opngw runners only (ADR-0130).
+            return Err(Fail::new(
+                501,
+                "unsupported_in_dev",
+                "browsers run on opngw runners (ADR-0130); use a deployed environment",
+            ));
+        }
         let (escaped, tail) = match rest.split_once('/') {
             Some((n, t)) => (n, Some(t)),
             None => (rest, None),

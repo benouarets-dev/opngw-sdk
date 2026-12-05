@@ -16,6 +16,7 @@ export {
   email,
   vectorize,
   images,
+  browser,
   durableObject,
   type Env,
   type EnvOptions,
@@ -157,6 +158,19 @@ export {
   type ImageTransformationOutputOptions,
   type ImageTransformationResponseOptions,
 } from "./images.js"
+export {
+  Browser,
+  BROWSER_MAX_KEEP_ALIVE,
+  BROWSER_MIN_KEEP_ALIVE,
+  type BrowserBackend,
+  type BrowserHistoryEntry,
+  type BrowserLimits,
+  type BrowserSession,
+  type QuickActionBody,
+  type QuickActionResponse,
+  type ScrapedElement,
+  type ScrapeResult,
+} from "./browser.js"
 export { DurableObjectClient, ObjectId } from "./durable-objects.js"
 export { encodeValue, decodeValue, type WireValue } from "./rpc-value.js"
 export type {

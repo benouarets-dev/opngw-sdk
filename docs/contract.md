@@ -15,7 +15,8 @@ are not part of it.
 
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
   `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
-  "queue" | "workflow" | "email" | "vectorize" | "images"}}`; a workflow entry also names its component:
+  "queue" | "workflow" | "email" | "vectorize" | "images" |
+  "browser"}}`; a workflow entry also names its component:
   `{"kind": "workflow", "workflow": "<component>"}`; a vector index carries its settings:
   `{"kind": "vectorize", "dimensions": <int> | null, "metric": "cosine" | "euclidean" |
   "dot-product"}`; a Durable Object namespace is `{"kind": "durable_object", "class_name",
@@ -366,6 +367,50 @@ no token and touch no tenant data.
 - Contract tests: the agent's test server does not serve images (the control plane does), so
   the SDKs test the calls against a fake proxy and the discovery checks ignore an optional
   `images` binding.
+
+## Browsers (ADR-0130)
+
+A `kind: browser` binding is headless Chromium on the environment's runners, like Cloudflare
+Browser Rendering; `{"kind": "browser"}` in `OPNGW_BINDINGS` and discovery. Paths below
+`/v1/browser/<name>` (the name percent-encoded) mirror Cloudflare's:
+
+| Request | Answer |
+|---|---|
+| `POST …/v1/devtools/browser?keep_alive=<ms>` | `{"sessionId"}`; `keep_alive` optional, 10000–1200000 |
+| `GET …/v1/devtools/browser/<id>` with `Upgrade: websocket` | the session's Chrome DevTools Protocol WebSocket |
+| `GET …/v1/devtools/browser/<id>` | `{"sessionId", "startTime", "connectionId"?, "connectionStartTime"?}` or 404 |
+| `DELETE …/v1/devtools/browser/<id>` | `{"status": "closing"}` or `{"status": "closed"}` |
+| `GET …/v1/sessions` | `{"sessions": [{"sessionId", "startTime", "connectionId"?, "connectionStartTime"?}]}` |
+| `GET …/v1/history` | `{"history": [{"sessionId", "startTime", "endTime", "closeReason", "closeReasonText"}]}` |
+| `GET …/v1/limits` | `{"activeSessions": [{"id"}], "maxConcurrentSessions", "allowedBrowserAcquisitions", "timeUntilNextAllowedBrowserAcquisition"}` |
+| `POST …/quick/<action>` | a quick action with Cloudflare's body (below) |
+
+- Times are milliseconds since the epoch. Errors of the session calls are the usual body:
+  `400 invalid` (a `keep_alive` outside its range), `404 session_not_found`,
+  `429 rate_limited` (new sessions per minute used up) or `429 too_many_sessions`
+  (`maxConcurrentSessions` reached), `502`/`503 unavailable` (the browser did not start).
+- Quick actions: `content`, `screenshot`, `pdf`, `markdown`, `snapshot`, `scrape`, `json`,
+  `links`, `accessibilityTree`. JSON results come in Cloudflare's envelope
+  `{"success": true, "result", "meta": {…}, "errors": []}`; `screenshot` answers `image/png` or
+  `image/jpeg` bytes, `pdf` `application/pdf`; failures are
+  `{"success": false, "errors": [{"code", "message"}]}` with 4xx/5xx (code 2000 invalid body,
+  2001 rate limited with `Retry-After`, 2002 page load or `actionTimeout`, 2003 `json` without
+  Workers AI). The header `X-Browser-Ms-Used` carries the browser time.
+- SDK shape: `browser(name)` / `Env.Browser` / `env.browser` (and `AsyncBrowser` in
+  `opngw.aio`) / `Env::browser` with acquire, sessions, history, limits, getSession (`null`,
+  `nil`, `None` for a 404), closeSession, the session's WebSocket URL (`ws://`, `wss://` for an
+  https bindings URL) for `puppeteer.connect({ browserWSEndpoint })`, Playwright's
+  `connectOverCDP`, chromedp or pyppeteer, a raw `quickAction(action, body)` (status, headers,
+  bytes) and typed content, markdown, links, scrape, snapshot, json, accessibilityTree,
+  screenshot and pdf. A failure envelope becomes the SDK's error with the first error's code as
+  a string (`"2001"`) and the HTTP status; `too_many_sessions` is a rate-limit error.
+- The isolate entry `browser` of `opngw-bindings.js` returns Cloudflare's binding shape for
+  `@cloudflare/puppeteer` and `@cloudflare/playwright` (`fetch` on any host mapped to these
+  paths, `acquire`, `launch`, `connectSession`, `listSessions`, `getSession`, `closeSession`,
+  `history`, `limits`, `quickAction`); Live View, `script`, `devtools`, `recording`,
+  `guardrails` and `outboundByHost` throw `unsupported_in_opngw`.
+- The dev runtimes accept the kind and answer every `/v1/browser/…` call with
+  `501 {"error": {"code": "unsupported_in_dev", …}}`; browsers run on opngw runners.
 
 ## Durable Objects
 

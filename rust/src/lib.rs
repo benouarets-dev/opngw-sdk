@@ -17,6 +17,7 @@
 //! env.email("mail")?.send(opngw::EmailMessageBuilder::new("noreply@example.com", "Hi").to("ada@example.org").text("Hello")).await?;
 //! let dsn = env.postgres("db")?.connection_string(opngw::postgres::Role::App).await?;
 //! let found = env.vectorize("docs")?.query(&[0.1, 0.2, 0.3], &Default::default()).await?;
+//! let html = env.browser("browser")?.content(&serde_json::json!({ "url": "https://example.com" })).await?;
 //! # Ok(()) }
 //! ```
 //!
@@ -28,6 +29,7 @@
 #![warn(missing_docs)]
 
 pub mod body;
+pub mod browser;
 pub mod bucket;
 #[cfg(feature = "dev")]
 pub mod dev;
@@ -56,6 +58,10 @@ pub mod workflow_binding;
 pub mod workflows;
 
 pub use crate::body::{Body, RequestBody};
+pub use crate::browser::{
+    Browser, BrowserHistoryEntry, BrowserLimits, BrowserSession, QuickActionResponse, ScrapeResult,
+    ScrapedAttribute, ScrapedElement,
+};
 pub use crate::durable_object::{DurableObjectId, DurableObjectNamespace, DurableObjectStub};
 pub use crate::email::{EmailAttachment, EmailAuth, EmailMessage, EmailReply};
 #[allow(deprecated)]

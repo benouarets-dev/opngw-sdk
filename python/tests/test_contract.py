@@ -55,8 +55,10 @@ def repeat(byte: int, size: int, chunk: int = 1 << 20) -> Iterator[bytes]:
 
 
 def test_discovery_and_calls() -> None:
-    # mail (an email binding) and vectors (a vector index) are there in some setups only.
-    assert [n for n in contract_env().names() if n not in ("mail", "vectors", "images")] == [
+    # mail (an email binding), vectors (a vector index), images and browser are there in some
+    # setups only.
+    optional = ("mail", "vectors", "images", "browser")
+    assert [n for n in contract_env().names() if n not in optional] == [
         "archive", "cache", "checkout", "config", "db", "down", "files", "gone", "jobs",
         "jobs-dlq", "payments",
     ]  # fmt: skip

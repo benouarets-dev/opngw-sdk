@@ -22,6 +22,7 @@ import { WorkflowBinding } from "./workflow-binding.js"
 import { EmailBinding } from "./email-binding.js"
 import { VectorizeIndex } from "./vectorize.js"
 import { ImagesBinding } from "./images.js"
+import { Browser } from "./browser.js"
 
 /**
  * How one binding is reached. `{ kind }` alone uses the bindings RPC (what the runner injects);
@@ -75,6 +76,8 @@ export type BindingConfig =
   | { kind: "vectorize"; url?: string; dimensions?: number | null; metric?: string }
   /** Image transformations over the bindings RPC (ADR-0131), like Cloudflare's `images`. */
   | { kind: "images"; url?: string }
+  /** A headless browser over the bindings RPC (ADR-0130), like Cloudflare Browser Rendering. */
+  | { kind: "browser"; url?: string }
   /**
    * A Durable Object namespace (ADR-0091, ADR-0121): in isolates workerd's own binding for its
    * classes, handed out unchanged; elsewhere a {@link DurableObjectClient} over the bindings RPC.
@@ -99,6 +102,7 @@ export type Binding =
   | EmailBinding
   | VectorizeIndex
   | ImagesBinding
+  | Browser
   | DurableObjectNamespace
 
 /**
@@ -141,6 +145,7 @@ const KINDS = new Set([
   "email",
   "vectorize",
   "images",
+  "browser",
   "durable_object",
 ])
 
@@ -382,6 +387,14 @@ class EnvState {
             rpcFor().imagesTransform(name, options, image, draws),
         })
       }
+      case "browser": {
+        const rpcFor = () => this.rpc(name, config.url)
+        return new Browser(name, {
+          fetch: (path, init) => rpcFor().browserFetch(name, path, init),
+          call: (path, init) => rpcFor().browserCall(name, path, init),
+          url: (path) => rpcFor().browserUrl(name, path),
+        })
+      }
       case "durable_object":
         return new DurableObjectClient(name, config, () => this.rpc(name, config.url))
       case "service": {
@@ -549,6 +562,14 @@ export function vectorize(name: string, e: Env = env): VectorizeIndex {
  */
 export function images(name: string, e: Env = env): ImagesBinding {
   return typed<ImagesBinding>(e, name, "images")
+}
+
+/**
+ * The headless browser of that name (ADR-0130), like Cloudflare's browser binding; throws when it
+ * is missing or of another kind.
+ */
+export function browser(name: string, e: Env = env): Browser {
+  return typed<Browser>(e, name, "browser")
 }
 
 /** The queue of that name (ADR-0090); throws when it is missing or of another kind. */

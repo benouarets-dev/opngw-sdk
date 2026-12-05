@@ -30,6 +30,9 @@ const (
 	KindVectorize Kind = "vectorize"
 	// KindImages is an images binding like Cloudflare's (opngw ADR-0131): [Env.Images].
 	KindImages Kind = "images"
+	// KindBrowser is a headless browser binding like Cloudflare Browser Rendering (opngw
+	// ADR-0130): [Env.Browser].
+	KindBrowser Kind = "browser"
 	// KindDurableObject is a Durable Object namespace (opngw ADR-0091, ADR-0121):
 	// [Env.DurableObject].
 	KindDurableObject Kind = "durable_object"
