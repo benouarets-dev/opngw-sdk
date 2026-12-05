@@ -103,8 +103,9 @@ type flavor struct {
 	interactive bool
 	// rls: tenant tables are invisible outside WithTenant (PostgreSQL as an application role).
 	rls bool
-	// noFTS: the database refuses FTS5 tables (the opngw SQLite binding: its database node's
-	// authorizer denies virtual tables), so the search tables were left out.
+	// noFTS: the database refuses FTS5 tables (the opngw SQLite binding before opngw-database's
+	// FTS5 support: its database node denied every virtual table), so the search tables were
+	// left out.
 	noFTS bool
 }
 
@@ -721,7 +722,7 @@ func exercise(t *testing.T, ctx context.Context, db *strata.DB, f flavor) {
 
 	t.Run("full-text search", func(t *testing.T) {
 		if f.noFTS {
-			t.Skip("the database refuses FTS5 tables (opngw SQLite binding: virtual tables are denied)")
+			t.Skip("the database refuses FTS5 tables (a database node before opngw-database's FTS5 support)")
 		}
 		a := testschema.Articles
 		var ids []int32
@@ -892,7 +893,7 @@ func TestContractStrata(t *testing.T) {
 	}
 	db := strata.NewSQLite(binding)
 	drop := func() {
-		for _, table := range []string{"articles", "project_tags", "tags", "order_items", "projects", "events", "customers"} {
+		for _, table := range []string{"articles_search_fts", "articles", "project_tags", "tags", "order_items", "projects", "events", "customers"} {
 			if _, err := db.Exec(ctx, "DROP TABLE IF EXISTS "+table); err != nil {
 				t.Fatal(err)
 			}
@@ -900,9 +901,23 @@ func TestContractStrata(t *testing.T) {
 	}
 	drop()
 	defer drop()
-	// The database node refuses virtual tables: no FTS5 table and no triggers that write to it.
-	applyExcept(t, ctx, db, "sqlite.sql", "_search_fts")
-	exercise(t, ctx, db, flavor{dialect: strata.SQLite, noFTS: true})
+	// Database nodes allow FTS5 as D1 does (opngw ADR-0125's engine release); one that still
+	// refuses virtual tables gets no FTS5 table and no triggers that write to it.
+	noFTS := false
+	if _, err := db.Exec(ctx, "CREATE VIRTUAL TABLE strata_fts_probe USING fts5(body)"); err != nil {
+		if !strings.Contains(err.Error(), "not allowed") {
+			t.Fatal(err)
+		}
+		noFTS = true
+	} else if _, err := db.Exec(ctx, "DROP TABLE strata_fts_probe"); err != nil {
+		t.Fatal(err)
+	}
+	if noFTS {
+		applyExcept(t, ctx, db, "sqlite.sql", "_search_fts")
+	} else {
+		apply(t, ctx, db, "sqlite.sql")
+	}
+	exercise(t, ctx, db, flavor{dialect: strata.SQLite, noFTS: noFTS})
 }
 
 func TestStrataPostgres(t *testing.T) {
