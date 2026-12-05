@@ -60,8 +60,20 @@ export {
   parseConnectionString,
   connectionInfo,
   passwordVariable,
+  CLAIMS_SETTING,
+  identityClaims,
+  claimsStatement,
+  type ClaimsStatement,
+  type PostgresClaims,
   type PostgresConnectionInfo,
 } from "./postgres.js"
+export {
+  parseDatabaseChange,
+  type DatabaseChange,
+  type DatabaseChangeType,
+  type DatabaseEngine,
+  type DatabaseRow,
+} from "./database-changes.js"
 export { ServiceBinding, type ServiceSender } from "./service.js"
 export {
   KvNamespace,

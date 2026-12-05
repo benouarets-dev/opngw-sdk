@@ -159,6 +159,36 @@ of retries returns `StepError` at its place (`is_timeout()` for a wait that ran 
 own (`impl WorkflowEntrypoint for Checkout`, served by `Workflow::from_entrypoint`). See
 [`examples/axum.rs`](examples/axum.rs).
 
+### Database changes and row-level security
+
+A database resource with `changes.webhooks` (opngw ADR-0128) delivers every change of its
+captured tables to a queue (one message each) or a workflow (its `params`), with Supabase's
+Database Webhooks fields:
+
+```rust
+use opngw::{DatabaseChange, DatabaseChangeType};
+
+for message in &batch.messages {
+    let change = DatabaseChange::parse(&message.json::<serde_json::Value>()?)?; // or text.parse()
+    if change.table == "orders" && change.change_type == DatabaseChangeType::Insert {
+        notify(change.record.as_ref()).await?; // None for DELETE; change.id drops duplicates
+    }
+}
+let change = DatabaseChange::parse(&event.payload)?; // in a workflow
+```
+
+PostgreSQL policies name the end user with Supabase's helpers (`auth.uid()`, `auth.role()`,
+`auth.jwt()`, ADR-0129). Set the claims of the verified identity (feature `identity`) first in
+each transaction; the setting (`CLAIMS_SETTING`) ends with it, so the pool stays safe:
+
+```rust
+let (sql, params) = opngw::claims_statement(&opngw::identity_claims(&identity));
+let mut tx = pool.begin().await?; // sqlx
+sqlx::query(&sql).bind(&params[0]).persistent(false).execute(&mut *tx).await?;
+let orders = sqlx::query("select * from orders").persistent(false).fetch_all(&mut *tx).await?;
+tx.commit().await?;
+```
+
 ## Notes
 
 - **Errors** are `opngw::Error` with `kind()` (`ErrorKind::ObjectNotFound`, `KeyNotFound`,

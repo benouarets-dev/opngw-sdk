@@ -202,6 +202,24 @@ rs = { files = ["rust/src/postgres.rs", "rust/src/env.rs"], symbols = ["parse_co
 cs = { file = "dotnet/src/Opngw.Sdk/Postgres.cs", symbols = ["PostgresConnectionInfo.Parse", "Postgres.PasswordVariable"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/ConnInfo.java", "java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java"], symbols = ["ConnInfo.parse", "BindingConfig.passwordVariable"] }
 
+[features.postgres-claims]
+description = "Claims for row-level security (opngw ADR-0129): the request.jwt.claims setting, the claims object of a verified identity, and SELECT set_config('request.jwt.claims', $1, true) with the claims as JSON text (Python: $1 or %s)"
+ts = { file = "js/sdk/src/postgres.ts", symbols = ["CLAIMS_SETTING", "identityClaims", "claimsStatement", "ClaimsStatement", "PostgresClaims"] }
+go = { file = "postgres.go", symbols = ["ClaimsSetting", "IdentityClaims", "ClaimsStatement"] }
+py = { file = "python/src/opngw/postgres.py", symbols = ["CLAIMS_SETTING", "identity_claims", "claims_statement"] }
+rs = { file = "rust/src/postgres.rs", symbols = ["CLAIMS_SETTING", "identity_claims", "claims_statement"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+
+[features.database-changes]
+description = "Change events of a database (opngw ADR-0128 §2) as a queue message body or workflow params: the typed event and a parser that checks its fields (invalid otherwise)"
+ts = { file = "js/sdk/src/database-changes.ts", symbols = ["DatabaseChange", "DatabaseChange.commit_timestamp", "DatabaseChange.too_large", "DatabaseChange.webhook", "parseDatabaseChange", "DatabaseEngine", "DatabaseChangeType"] }
+go = { file = "database_change.go", symbols = ["DatabaseChange", "DatabaseChange.CommitTimestamp", "DatabaseChange.TooLarge", "DatabaseChange.Webhook", "ParseDatabaseChange"] }
+py = { file = "python/src/opngw/database_change.py", symbols = ["DatabaseChange", "DatabaseChange.commit_timestamp", "DatabaseChange.too_large", "DatabaseChange.webhook", "parse_database_change", "DatabaseEngine", "DatabaseChangeType"] }
+rs = { file = "rust/src/database_change.rs", symbols = ["DatabaseChange", "DatabaseChange.commit_timestamp", "DatabaseChange.too_large", "DatabaseChange.webhook", "DatabaseChange.parse", "DatabaseEngine", "DatabaseChangeType"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+
 # --- KV -----------------------------------------------------------------------------------------
 
 [features.kv-get]

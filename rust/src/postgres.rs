@@ -315,6 +315,56 @@ impl Postgres {
     }
 }
 
+// --- claims for row-level security (opngw ADR-0129) ----------------------------------------------
+
+/// The setting that carries the claims: `auth.uid()`, `auth.role()` and `auth.jwt()` read it.
+pub const CLAIMS_SETTING: &str = "request.jwt.claims";
+
+/// The claims of an identity [`verify_identity`](crate::identity::verify_identity) returned:
+/// `sub`, `role: "authenticated"`, `auth_method`, `scopes`, `permissions`, and `iss`, `tenant`,
+/// `organization`, `key_id` and `client_id` when the identity has them. Never build claims from
+/// the unverified header.
+#[cfg(feature = "identity")]
+pub fn identity_claims(identity: &crate::identity::Identity) -> serde_json::Map<String, Json> {
+    fn put(claims: &mut serde_json::Map<String, Json>, name: &str, value: Option<&str>) {
+        if let Some(v) = value.filter(|v| !v.is_empty()) {
+            claims.insert(name.into(), v.into());
+        }
+    }
+    let mut claims = serde_json::Map::new();
+    claims.insert("sub".into(), identity.subject.as_str().into());
+    claims.insert("role".into(), "authenticated".into());
+    put(&mut claims, "iss", identity.issuer.as_deref());
+    claims.insert("auth_method".into(), identity.auth_method.as_str().into());
+    put(&mut claims, "tenant", identity.tenant.as_deref());
+    put(
+        &mut claims,
+        "organization",
+        identity.organization.as_deref(),
+    );
+    claims.insert("scopes".into(), identity.scopes.clone().into());
+    claims.insert("permissions".into(), identity.permissions.clone().into());
+    put(&mut claims, "key_id", identity.key_id.as_deref());
+    put(&mut claims, "client_id", identity.client_id.as_deref());
+    claims
+}
+
+/// `SELECT set_config('request.jwt.claims', $1, true)` and its parameter, the claims as JSON
+/// text: run it first in a transaction, then its queries see the claims (local to the
+/// transaction, safe with the proxy's pool).
+///
+/// ```ignore
+/// let mut tx = pool.begin().await?; // sqlx
+/// let (sql, params) = opngw::postgres::claims_statement(&identity_claims(&identity));
+/// sqlx::query(&sql).bind(&params[0]).execute(&mut *tx).await?;
+/// ```
+pub fn claims_statement(claims: &serde_json::Map<String, Json>) -> (String, Vec<String>) {
+    (
+        format!("SELECT set_config('{CLAIMS_SETTING}', $1, true)"),
+        vec![Json::Object(claims.clone()).to_string()],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,6 +467,71 @@ mod tests {
                 .unwrap()
                 .user,
             "u"
+        );
+    }
+
+    #[test]
+    fn claims_statement_shape() {
+        assert_eq!(CLAIMS_SETTING, "request.jwt.claims");
+        let mut claims = serde_json::Map::new();
+        claims.insert("sub".into(), "u-1".into());
+        claims.insert("role".into(), "authenticated".into());
+        let (sql, params) = claims_statement(&claims);
+        assert_eq!(sql, "SELECT set_config('request.jwt.claims', $1, true)");
+        assert_eq!(params.len(), 1);
+        let back: serde_json::Value = serde_json::from_str(&params[0]).unwrap();
+        assert_eq!(
+            back,
+            serde_json::json!({ "sub": "u-1", "role": "authenticated" })
+        );
+    }
+
+    #[cfg(feature = "identity")]
+    #[test]
+    fn claims_of_an_identity() {
+        use crate::identity::Identity;
+        let identity = Identity {
+            subject: "u-1".into(),
+            auth_method: "oauth".into(),
+            issuer: Some("https://login.example".into()),
+            tenant: Some("acme".into()),
+            organization: Some("org-1".into()),
+            client_id: Some("web".into()),
+            scopes: vec!["orders:read".into()],
+            permissions: vec!["admin".into()],
+            token_id: Some("jti-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            Json::Object(identity_claims(&identity)),
+            serde_json::json!({
+                "sub": "u-1",
+                "role": "authenticated",
+                "iss": "https://login.example",
+                "auth_method": "oauth",
+                "tenant": "acme",
+                "organization": "org-1",
+                "scopes": ["orders:read"],
+                "permissions": ["admin"],
+                "client_id": "web"
+            })
+        );
+        let key = Identity {
+            subject: "key:k1".into(),
+            auth_method: "api_key".into(),
+            key_id: Some("k1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            Json::Object(identity_claims(&key)),
+            serde_json::json!({
+                "sub": "key:k1",
+                "role": "authenticated",
+                "auth_method": "api_key",
+                "scopes": [],
+                "permissions": [],
+                "key_id": "k1"
+            })
         );
     }
 }

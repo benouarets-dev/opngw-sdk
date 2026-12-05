@@ -81,6 +81,7 @@ from .bucket import (
     Range,
     VersionListing,
 )
+from .database_change import DatabaseChange, parse_database_change
 from .durable_object import DurableObjectId, DurableObjectNamespace, DurableObjectStub
 from .email import EmailAttachment, EmailAuth, EmailMessage
 from .email_binding import (
@@ -118,7 +119,15 @@ from .invocations import (
     is_invocation,
 )
 from .kv import KV, KVKey, KVList, KVValue
-from .postgres import ConnInfo, Postgres, Role, parse_connection_string
+from .postgres import (
+    CLAIMS_SETTING,
+    ConnInfo,
+    Postgres,
+    Role,
+    claims_statement,
+    identity_claims,
+    parse_connection_string,
+)
 from .queue import Message, MessageBatch, Queue, QueueMessage, Retry
 from .service import Service, ServiceResponse
 from .sqlite import (
@@ -167,6 +176,7 @@ __version__ = "0.1.0"
 from . import objects  # needs __version__
 
 __all__ = [
+    "CLAIMS_SETTING",
     "EMAIL_PATH",
     "FIRST_PRIMARY",
     "FIRST_UNCONSTRAINED",
@@ -193,6 +203,7 @@ __all__ = [
     "BusyError",
     "ConfigurationError",
     "ConnInfo",
+    "DatabaseChange",
     "DurableObjectId",
     "DurableObjectNamespace",
     "DurableObjectStub",
@@ -302,14 +313,17 @@ __all__ = [
     "WrongKindError",
     "__version__",
     "aio",
+    "claims_statement",
     "decode_value",
     "encode_value",
     "forward_websocket",
     "from_env",
+    "identity_claims",
     "is_invocation",
     "objects",
     "parse_bindings",
     "parse_connection_string",
+    "parse_database_change",
     "password_variable",
     "run_workflow",
     "run_workflow_async",

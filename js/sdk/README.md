@@ -157,6 +157,38 @@ env.db.owner()` gives the same values for the owner role: drivers that use `clou
 The proxy pools per transaction. Don't use session state: `SET` without `LOCAL`, `LISTEN`, and
 advisory locks held across transactions.
 
+### Row-level security: claims of the caller
+
+Policies name the end user with Supabase's helpers (`auth.uid()`, `auth.role()`, `auth.jwt()`,
+opngw ADR-0129). Set the claims of the verified identity first in each transaction; they end
+with it, so the pool stays safe:
+
+```ts
+import { claimsStatement, identityClaims, identityOf } from "@opngw/sdk"
+
+const identity = await identityOf(request, { keys, audience })
+const { sql, params } = claimsStatement(identityClaims(identity))
+// sql: SELECT set_config('request.jwt.claims', $1, true), params: [<JSON text>]
+
+// pg
+const client = await pool.connect()
+await client.query("BEGIN")
+await client.query(sql, params)
+const { rows } = await client.query("select * from orders") // USING (owner_id = auth.uid())
+await client.query("COMMIT")
+client.release()
+
+// postgres.js
+const orders = await db.begin(async (tx) => {
+  await tx.unsafe(sql, params)
+  return tx`select * from orders`
+})
+```
+
+Applications that sign users in themselves pass any JSON object to `claimsStatement` (only
+`sub`, `role` and `scopes` mean something to the helpers); `CLAIMS_SETTING` is the setting's
+name. A transaction without claims sees `auth.uid()` null.
+
 ## Service bindings
 
 A `kind: service` resource binds another application's component of the same tenant (opngw
@@ -230,6 +262,36 @@ it throws; after the consumer's `retries` a message goes to its dead-letter queu
 least once. A worker can pull instead: `await env.jobs.pull({ batchSize: 10 })` and
 `await env.jobs.ack(messages.map((m) => m.leaseId))`. Messages have at most 128 KiB, a batch 100
 messages and 256 KiB. Locally: `{ kind: "queue", memory: true }` (send and pull).
+
+## Database changes (Database Webhooks-like)
+
+A database resource with `changes.webhooks` (opngw ADR-0128) delivers every change of its
+captured tables to a queue (one message each) or a workflow (one instance each), with Supabase's
+Database Webhooks fields. `parseDatabaseChange` checks the body (an object, or its JSON as a
+string or bytes) and throws `InvalidRequestError` when it is not an event:
+
+```ts
+import { parseDatabaseChange, type MessageBatch } from "@opngw/sdk"
+
+export default {
+  async queue(batch: MessageBatch, env: Env) {
+    for (const message of batch.messages) {
+      const change = parseDatabaseChange(message.body)
+      // change.type: INSERT | UPDATE | DELETE | TRUNCATE; change.engine: sqlite | postgres
+      if (change.table === "orders" && change.type === "INSERT") await notify(change.record)
+      message.ack()
+    }
+  },
+}
+
+// a workflow: the event is its params
+const change = parseDatabaseChange(event.payload)
+```
+
+Fields: `id` (`<resource>:<cursor>`, use it to drop duplicates: delivery is at least once),
+`cursor`, `database`, `engine`, `type`, `schema`, `table`, `commit_timestamp`, `primary_key`,
+`record` (the row after the change, null for `DELETE`), `old_record` (the primary key before an
+`UPDATE` or `DELETE`), `too_large` (an event over 64 KiB without its rows) and `webhook`.
 
 ## Vector search (Vectorize-like)
 

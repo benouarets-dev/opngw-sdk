@@ -31,6 +31,7 @@
 pub mod body;
 pub mod browser;
 pub mod bucket;
+pub mod database_change;
 #[cfg(feature = "dev")]
 pub mod dev;
 pub mod durable_object;
@@ -62,6 +63,7 @@ pub use crate::browser::{
     Browser, BrowserHistoryEntry, BrowserLimits, BrowserSession, LiveView, LiveViewOptions,
     QuickActionResponse, ScrapeResult, ScrapedAttribute, ScrapedElement,
 };
+pub use crate::database_change::{DatabaseChange, DatabaseChangeType, DatabaseEngine};
 pub use crate::durable_object::{DurableObjectId, DurableObjectNamespace, DurableObjectStub};
 pub use crate::email::{EmailAttachment, EmailAuth, EmailMessage, EmailReply};
 #[allow(deprecated)]
@@ -76,6 +78,9 @@ pub use crate::images::{
     ImageTransformer, ImagesBinding,
 };
 pub use crate::invocations::{InvocationResponse, Invocations, ScheduledController, is_invocation};
+#[cfg(feature = "identity")]
+pub use crate::postgres::identity_claims;
+pub use crate::postgres::{CLAIMS_SETTING, claims_statement};
 pub use crate::vectorize::{
     ReturnMetadata, Vector, VectorIndexInfo, VectorMatch, VectorMatches, VectorMutation,
     VectorQuery, VectorizeIndex,

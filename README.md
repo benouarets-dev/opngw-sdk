@@ -325,6 +325,38 @@ security of Strata's migrations). Documentation: [strata.opngw.com](https://stra
 `integration/testschema` holds code Strata generated, run against SQLite (modernc.org/sqlite),
 the SQLite binding (contract tests) and PostgreSQL.
 
+## Database changes and row-level security
+
+Every SDK parses the change events of a database (opngw ADR-0128) that a webhook delivers as a
+queue message body or a workflow's params, and builds the claims for PostgreSQL's row-level
+security (ADR-0129) from a verified identity: TypeScript `parseDatabaseChange`,
+`identityClaims`, `claimsStatement`; Python `parse_database_change`, `identity_claims`,
+`claims_statement`; Rust `DatabaseChange::parse`, `identity_claims`, `claims_statement`. In Go:
+
+```go
+Queue: func(ctx context.Context, b *opngw.MessageBatch) error {
+	for _, m := range b.Messages {
+		change, err := opngw.ParseDatabaseChange(m.Body) // or ev.Payload in a workflow
+		if err != nil {
+			return err // errors.Is(err, opngw.ErrInvalid)
+		}
+		if change.Table == "orders" && change.Type == "INSERT" {
+			notify(change.Record) // nil for DELETE; change.ID drops duplicates
+		}
+	}
+	return nil
+},
+
+// Policies with auth.uid(), auth.role(), auth.jwt(): set the claims first in each transaction.
+tx, err := pool.Begin(ctx) // pgx
+sql, args, err := opngw.ClaimsStatement(opngw.IdentityClaims(identity))
+_, err = tx.Exec(ctx, sql, args...) // SELECT set_config('request.jwt.claims', $1, true)
+rows, err := tx.Query(ctx, "select * from orders") // USING (owner_id = auth.uid())
+err = tx.Commit(ctx)
+```
+
+The claims are local to the transaction, so the bindings proxy's pool stays safe.
+
 ## Layout
 
 ```

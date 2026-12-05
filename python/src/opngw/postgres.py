@@ -16,9 +16,11 @@ psycopg 3, pass ``prepare_threshold=None`` to stay pooled.
 
 from __future__ import annotations
 
+import json
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, unquote, urlsplit
 
 from ._errors import ConfigurationError, UnavailableError, invalid
@@ -26,8 +28,17 @@ from ._http import Call, decode_json, response_error
 
 if TYPE_CHECKING:
     from ._env import BindingConfig, Env
+    from .identity import Identity
 
-__all__ = ["ConnInfo", "Postgres", "Role", "parse_connection_string"]
+__all__ = [
+    "CLAIMS_SETTING",
+    "ConnInfo",
+    "Postgres",
+    "Role",
+    "claims_statement",
+    "identity_claims",
+    "parse_connection_string",
+]
 
 Role = Literal["app", "owner"]
 """``app``: the application role (row-level security applies). ``owner``: for migrations."""
@@ -184,3 +195,57 @@ class Postgres:
 def password_variable(name: str) -> str:
     """The variable of a PostgreSQL entry's password: ``OPNGW_BINDING_<NAME>_PASSWORD``."""
     return "OPNGW_BINDING_" + name.replace("-", "_").replace(".", "_").upper() + "_PASSWORD"
+
+
+# --- claims for row-level security (opngw ADR-0129) ---------------------------------------------
+
+#: The setting that carries the claims (``auth.uid()``, ``auth.role()`` and ``auth.jwt()``).
+CLAIMS_SETTING = "request.jwt.claims"
+_CLAIMS_SQL = {
+    "numeric": "SELECT set_config('request.jwt.claims', $1, true)",
+    "format": "SELECT set_config('request.jwt.claims', %s, true)",
+}
+
+
+def identity_claims(identity: Identity) -> dict[str, Any]:
+    """The claims of an identity :func:`verify_identity` returned: ``sub``,
+    ``role: "authenticated"``, ``auth_method``, ``scopes``, ``permissions``, and ``iss``,
+    ``tenant``, ``organization``, ``key_id`` and ``client_id`` when the identity has them. Never
+    build claims from the unverified header."""
+    claims: dict[str, Any] = {"sub": identity.subject, "role": "authenticated"}
+    if identity.issuer:
+        claims["iss"] = identity.issuer
+    claims["auth_method"] = identity.auth_method
+    if identity.tenant:
+        claims["tenant"] = identity.tenant
+    if identity.organization:
+        claims["organization"] = identity.organization
+    claims["scopes"] = list(identity.scopes)
+    claims["permissions"] = list(identity.permissions)
+    if identity.key_id:
+        claims["key_id"] = identity.key_id
+    if identity.client_id:
+        claims["client_id"] = identity.client_id
+    return claims
+
+
+def claims_statement(
+    claims: Mapping[str, Any], paramstyle: Literal["numeric", "format"] = "numeric"
+) -> tuple[str, list[str]]:
+    """``SELECT set_config('request.jwt.claims', $1, true)`` and its parameter, the claims as JSON
+    text: run it first in a transaction, then its queries see the claims (local to the
+    transaction, safe with the proxy's pool). ``paramstyle`` ``"numeric"`` (``$1``, asyncpg) or
+    ``"format"`` (``%s``, psycopg)::
+
+        with conn.transaction():  # psycopg
+            conn.execute(*claims_statement(identity_claims(identity), "format"))
+            rows = conn.execute("select * from orders").fetchall()
+
+    Raises :class:`InvalidRequestError` when ``claims`` is not a mapping and :class:`ValueError`
+    for another ``paramstyle``."""
+    sql = _CLAIMS_SQL.get(paramstyle)
+    if sql is None:
+        raise ValueError(f"paramstyle {paramstyle!r}: numeric or format")
+    if not isinstance(claims, Mapping):
+        raise invalid(None, "claims are a JSON object")
+    return sql, [json.dumps(dict(claims), separators=(",", ":"), ensure_ascii=False)]

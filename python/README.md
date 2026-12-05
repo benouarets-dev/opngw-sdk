@@ -158,6 +158,40 @@ function with an internal `BaseException` (like `asyncio.CancelledError`), so do
 `BaseException`. Full examples: [`examples/fastapi_app.py`](https://github.com/benouarets-dev/opngw-sdk/blob/main/python/examples/fastapi_app.py),
 [`examples/flask_app.py`](https://github.com/benouarets-dev/opngw-sdk/blob/main/python/examples/flask_app.py).
 
+## Database changes and row-level security
+
+A database resource with `changes.webhooks` (opngw ADR-0128) delivers every change of its
+captured tables to a queue (one message each) or a workflow (its `params`), with Supabase's
+Database Webhooks fields. `parse_database_change` takes the decoded body (or its JSON as `str` or
+`bytes`) and raises `InvalidRequestError` when it is not an event:
+
+```python
+def ship(batch: opngw.MessageBatch) -> None:
+    for message in batch.messages:
+        change = opngw.parse_database_change(message.body)  # or event.payload in a workflow
+        if change.table == "orders" and change.type == "INSERT":
+            notify(change.record)  # None for DELETE; change.id drops duplicates
+```
+
+PostgreSQL policies name the end user with Supabase's helpers (`auth.uid()`, `auth.role()`,
+`auth.jwt()`, ADR-0129). Set the claims of the verified identity first in each transaction:
+
+```python
+claims = opngw.identity_claims(identity)  # from opngw.verify_identity
+
+with psycopg.connect(dsn, prepare_threshold=None) as conn, conn.transaction():
+    conn.execute(*opngw.claims_statement(claims, paramstyle="format"))  # %s
+    rows = conn.execute("select * from orders").fetchall()  # USING (owner_id = auth.uid())
+
+async with pool.acquire() as conn, conn.transaction():  # asyncpg
+    sql, params = opngw.claims_statement(claims)  # $1
+    await conn.execute(sql, *params)
+    rows = await conn.fetch("select * from orders")
+```
+
+The setting (`opngw.CLAIMS_SETTING`, `request.jwt.claims`) is local to the transaction, so the
+pool stays safe; other sign-ins pass any mapping (only `sub`, `role` and `scopes` matter).
+
 ## Errors
 
 Every error is an `opngw.OpngwError` with `code`, `message`, `status` and `binding`; its class

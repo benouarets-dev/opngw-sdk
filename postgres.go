@@ -218,3 +218,51 @@ func ParseConnectionString(connectionString string) (ConnInfo, error) {
 	}
 	return info, nil
 }
+
+// ClaimsSetting is the setting that carries the claims for row-level security (opngw
+// ADR-0129): auth.uid(), auth.role() and auth.jwt() read it.
+const ClaimsSetting = "request.jwt.claims"
+
+// IdentityClaims are the claims of an identity [VerifyIdentity] returned: sub, role
+// "authenticated", auth_method, scopes, permissions, and iss, tenant, organization, key_id and
+// client_id when the identity has them. Never build claims from the unverified header.
+func IdentityClaims(identity Identity) map[string]any {
+	claims := map[string]any{
+		"sub":         identity.Subject,
+		"role":        "authenticated",
+		"auth_method": identity.AuthMethod,
+		"scopes":      append([]string{}, identity.Scopes...),
+		"permissions": append([]string{}, identity.Permissions...),
+	}
+	for name, value := range map[string]string{
+		"iss":          identity.Issuer,
+		"tenant":       identity.Tenant,
+		"organization": identity.Organization,
+		"key_id":       identity.KeyID,
+		"client_id":    identity.ClientID,
+	} {
+		if value != "" {
+			claims[name] = value
+		}
+	}
+	return claims
+}
+
+// ClaimsStatement is SELECT set_config('request.jwt.claims', $1, true) with the claims as JSON
+// text: run it first in a transaction, then its queries see the claims (local to the
+// transaction, safe with the proxy's pool). Claims are any value that encodes to a JSON object
+// (the map of [IdentityClaims], a struct); anything else fails with ErrInvalid.
+//
+//	tx, err := pool.Begin(ctx) // pgx
+//	sql, args, err := opngw.ClaimsStatement(opngw.IdentityClaims(identity))
+//	_, err = tx.Exec(ctx, sql, args...)
+func ClaimsStatement(claims any) (string, []any, error) {
+	data, err := json.Marshal(claims)
+	if err != nil {
+		return "", nil, invalid("", "claims: %v", err)
+	}
+	if len(data) == 0 || data[0] != '{' {
+		return "", nil, invalid("", "claims are a JSON object")
+	}
+	return "SELECT set_config('" + ClaimsSetting + "', $1, true)", []any{string(data)}, nil
+}

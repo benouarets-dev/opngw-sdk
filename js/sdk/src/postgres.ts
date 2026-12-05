@@ -1,4 +1,5 @@
-import { ConfigurationError } from "./errors.js"
+import { ConfigurationError, InvalidRequestError } from "./errors.js"
+import type { Identity } from "./identity.js"
 import type { PostgresRole } from "./transport.js"
 
 /** Everything a native PostgreSQL driver needs (node-postgres, postgres.js, …). */
@@ -139,5 +140,58 @@ export class PostgresBinding {
   }
   get password(): string {
     return this.current().password
+  }
+}
+
+// --- claims for row-level security (opngw ADR-0129) ----------------------------------------------
+
+/** The setting that carries the claims: `auth.uid()`, `auth.role()` and `auth.jwt()` read it. */
+export const CLAIMS_SETTING = "request.jwt.claims"
+
+/** The claims object of ADR-0129 §2; any JSON object (only `sub`, `role` and `scopes` matter). */
+export type PostgresClaims = Record<string, unknown>
+
+/** The statement that sets the claims for the rest of the transaction, with its parameter. */
+export interface ClaimsStatement {
+  sql: string
+  params: [string]
+}
+
+/**
+ * The claims of an identity `verifyIdentity` returned: `sub`, `role: "authenticated"`,
+ * `auth_method`, `scopes`, `permissions`, and `iss`, `tenant`, `organization`, `key_id` and
+ * `client_id` when the identity has them. Never build claims from the unverified header.
+ */
+export function identityClaims(identity: Identity): PostgresClaims {
+  const claims: PostgresClaims = { sub: identity.subject, role: "authenticated" }
+  if (identity.issuer) claims.iss = identity.issuer
+  claims.auth_method = identity.authMethod
+  if (identity.tenant) claims.tenant = identity.tenant
+  if (identity.organization) claims.organization = identity.organization
+  claims.scopes = [...identity.scopes]
+  claims.permissions = [...identity.permissions]
+  if (identity.keyId) claims.key_id = identity.keyId
+  if (identity.clientId) claims.client_id = identity.clientId
+  return claims
+}
+
+/**
+ * `SELECT set_config('request.jwt.claims', $1, true)` with the claims as JSON text: run it first
+ * in a transaction, then its queries see the claims (local to the transaction, safe with the
+ * proxy's pool). Throws {@link InvalidRequestError} when `claims` is not a JSON object.
+ *
+ * ```ts
+ * await client.query("BEGIN")
+ * const { sql, params } = claimsStatement(identityClaims(identity))
+ * await client.query(sql, params)
+ * ```
+ */
+export function claimsStatement(claims: PostgresClaims): ClaimsStatement {
+  if (typeof claims !== "object" || claims === null || Array.isArray(claims)) {
+    throw new InvalidRequestError("invalid", "claims are a JSON object")
+  }
+  return {
+    sql: `SELECT set_config('${CLAIMS_SETTING}', $1, true)`,
+    params: [JSON.stringify(claims)],
   }
 }
