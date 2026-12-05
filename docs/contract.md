@@ -4,20 +4,22 @@ The authoritative contract is ADR-0083 ("SDK endpoint (bindings RPC, version 1)"
 Decision) in the opngw repository. This page records how the SDKs read it and where they still
 differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts` for TypeScript;
 `transport.go` (HTTP and errors) with `sqlite.go`, `bucket.go`, `postgres.go`, `service.go`,
-`kv.go`, `queue.go`, `workflow_binding.go` and `email_binding.go` for Go; `python/src/opngw/_http.py` (HTTP and
+`kv.go`, `queue.go`, `workflow_binding.go`, `email_binding.go` and `vectorize.go` for Go; `python/src/opngw/_http.py` (HTTP and
 errors) with one module per binding (`sqlite.py`, `bucket.py`, …) for Python;
 `rust/src/rpc.rs` (HTTP and errors) with one module per binding for Rust. KV and queues
 are ADR-0090's additions within v1, workflow bindings ADR-0091's, email bindings ADR-0108's
-(§8); Durable Objects (ADR-0091)
+(§8), vector indexes ADR-0126's (§5); Durable Objects (ADR-0091)
 are not part of it.
 
 ## Discovery
 
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
   `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
-  "queue" | "workflow" | "email"}}`; a workflow entry also names its component: `{"kind": "workflow",
-  "workflow": "<component>"}`; a Durable Object namespace is `{"kind": "durable_object",
-  "class_name", "component"}`, see below). PostgreSQL entries
+  "queue" | "workflow" | "email" | "vectorize"}}`; a workflow entry also names its component:
+  `{"kind": "workflow", "workflow": "<component>"}`; a vector index carries its settings:
+  `{"kind": "vectorize", "dimensions": <int> | null, "metric": "cosine" | "euclidean" |
+  "dot-product"}`; a Durable Object namespace is `{"kind": "durable_object", "class_name",
+  "component"}`, see below). PostgreSQL entries
   (bindings and the environment's own instances) also carry the application role's `host`,
   `port`, `database` and `user`; the password is in `OPNGW_BINDING_<NAME>_PASSWORD` (the name in
   upper case, `-` as `_`).
@@ -270,6 +272,56 @@ token, which only it holds, and passes the answer back unchanged (status, body,
   25 MiB, header rules) and codes, apply the policy (`E_SENDER_NOT_VERIFIED`,
   `E_RECIPIENT_NOT_ALLOWED`) and keep every message as `<dir>/email/<binding>/<id>.eml` instead
   of sending it.
+
+## Vector indexes (ADR-0126)
+
+ADR-0126 §5–§8: a `kind: vectorize` binding is a vector index like Cloudflare Vectorize, kept in
+pgvector in the environment's own PostgreSQL instance; the proxy runs the SQL (the control plane
+is not in the data path). JSON with Cloudflare's field names. Its dimensions are the manifest's
+or fixed by the first write, its metric `cosine` (default), `euclidean` or `dot-product`, its
+metadata indexes (property → `string` | `number` | `boolean`) decide what `returnMetadata:
+"indexed"` returns. Mutations are synchronous: the next query sees them.
+
+- `POST /v1/vectorize/{name}/insert` and `…/upsert` with `{"vectors": [{"id", "values":
+  [numbers], "namespace"?, "metadata"? (an object)}]}` → `200 {"mutationId": "<decimal
+  string>", "count", "ids"}`. `insert` keeps an id the index has (it is not in `ids` or
+  `count`), `upsert` replaces the vector in full; within one call an insert keeps the first of
+  a repeated id, an upsert the last.
+- `POST /v1/vectorize/{name}/query` with `{"vector": [..]}` or `{"id"}` (`queryById`; an unknown
+  id finds nothing) plus `"topK"?` (default 5, 1–100, at most 50 with `returnValues` or
+  `returnMetadata: "all"`), `"namespace"?`, `"returnValues"?` (bool), `"returnMetadata"?`
+  (`"none"` | `"indexed"` | `"all"`, or a bool), `"filter"?` → `{"count", "matches": [{"id",
+  "score", "values"?, "namespace"?, "metadata"?}]}`, best first. Scores: cosine similarity
+  (higher is closer), Euclidean distance, the negative dot product (lower is closer); `null`
+  where it is no number (a cosine with a zero vector).
+- `POST /v1/vectorize/{name}/get_by_ids` with `{"ids"}` → `{"vectors": [{"id", "values",
+  "namespace"?, "metadata"?}]}` in the order asked for, each id once, unknown ids left out.
+- `POST /v1/vectorize/{name}/delete_by_ids` with `{"ids"}` → the mutation shape, with the ids
+  that were there.
+- `GET /v1/vectorize/{name}` → `{"dimensions" (0 while none are fixed), "metric",
+  "vectorCount", "processedUpToDatetime" (Unix ms of the last mutation, 0 before any),
+  "processedUpToMutation"}`.
+- Filters (§6): keys are dot paths (`a.b`; a number indexes an array, negative from the end),
+  keys combine with AND; `{k: x}` is `$eq`; `$eq`/`$ne` take a string, number, boolean or null,
+  `$in`/`$nin` a list of those, `$lt`/`$lte`/`$gt`/`$gte` a string (byte order, only string
+  values match) or a number (numeric order, only number values match). A missing key matches
+  `$ne` and `$nin`; `$eq: null` matches a missing key or JSON null; numbers compare by value
+  (`1999` = `1999.0`), booleans are no numbers. On one key either one of `$eq`, `$ne`, `$in`,
+  `$nin`, or a lower and/or an upper bound; keys are 1–512 characters without `"` or `|`, not
+  starting with `$`; the compact filter is non-empty and under 2048 bytes. Every property can
+  be filtered, not only indexed ones.
+- Limits (§7): ids 1–64 bytes, namespaces at most 64 bytes, 1–1536 finite values (32-bit floats),
+  metadata an object of at most 10 KiB as compact JSON, at most 1000 vectors per insert or upsert
+  and 1000 ids per call. Errors as every call: `400 invalid` (shape, limits, dimensions other
+  than the index's, filter), `404 binding_not_found`, `409 wrong_kind`, `413 too_large` (a batch
+  over the limit), `502 unavailable` (the store), `504 timeout` (statements over 30 s). The SDKs
+  check the limits before they send a call (`invalid`, or `too_large` for a batch).
+- SDK shape: `vectorize(name)` / `Env.Vectorize` / `env.vectorize` / `Env::vectorize` with
+  insert, upsert, query, queryById (`QueryByID`, `query_by_id`), getByIds, deleteByIds and
+  describe; Python also as `AsyncVectorizeIndex` in `opngw.aio`. The dev runtimes search
+  exhaustively with the same scores, filters and limits and keep the vectors in the state
+  database (tables `vector_indexes` and `vectors`, values as little-endian 32-bit floats); a dev
+  binding takes `dimensions`, `metric` and `metadata_indexes` as the manifest has them.
 
 ## Durable Objects
 

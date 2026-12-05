@@ -254,6 +254,7 @@ impl Runtime {
             "queue" => "queue",
             "workflow" => "workflow",
             "email" => "email",
+            "vectorize" => "vectorize",
             _ => return Err(unknown_call()),
         };
         let b = self.lookup(&name, kind)?;
@@ -266,6 +267,7 @@ impl Runtime {
             "kv" => self.serve_kv(parts, &q, b, tail, &body),
             "queue" => self.serve_queue(parts, b, tail, &body),
             "email" => self.serve_email(parts, b, tail, &body),
+            "vectorize" => self.serve_vectorize(parts, b, tail, &body),
             _ => self.serve_workflow(parts, b, tail, &body),
         }
     }

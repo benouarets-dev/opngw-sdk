@@ -3,9 +3,10 @@
 
 SQLite bindings on files or in memory (D1's semantics), buckets with conditions, ranges,
 metadata and versions, KV with expiration, queues with consumers, retries and dead-letter
-queues, a workflow engine, cron, service and PostgreSQL bindings, all behind a bindings RPC
-server (version 1). The SDK in this process (:meth:`Runtime.env`), any other SDK, or a container
-(``OPNGW_BINDINGS_URL`` from :meth:`Runtime.environ`) uses it unchanged::
+queues, a workflow engine, cron, service, PostgreSQL, email and vector index bindings, all
+behind a bindings RPC server (version 1). The SDK in this process (:meth:`Runtime.env`), any
+other SDK, or a container (``OPNGW_BINDINGS_URL`` from :meth:`Runtime.environ`) uses it
+unchanged::
 
     from opngw import Invocations
     from opngw.dev import Binding, Consumer, Runtime
@@ -22,7 +23,7 @@ server (version 1). The SDK in this process (:meth:`Runtime.env`), any other SDK
         env.queue("jobs").send({"id": 1})
         dev.drain()
 
-State lives in memory, or under ``dir`` (``state.sqlite`` for buckets, KV and queues,
+State lives in memory, or under ``dir`` (``state.sqlite`` for buckets, KV, queues and vectors,
 ``<name>.sqlite`` per SQLite binding: the same tables in every SDK's dev runtime). Workflow
 instances always live in memory. A :class:`Clock` (virtual) lets tests move time with
 :meth:`Runtime.drain` and :meth:`Clock.advance`.
@@ -39,10 +40,12 @@ import hashlib
 import http.client
 import http.server
 import json
+import math
 import os
 import re
 import secrets
 import sqlite3
+import struct
 import sys
 import threading
 import time
@@ -155,6 +158,14 @@ class Binding:
     destination_address: str | None = None
     #: Email: the recipients a message may have; ``None`` allows any.
     allowed_destination_addresses: list[str] | None = None
+    #: Vector index (kind ``vectorize``, ADR-0126): 1–1536 dimensions, or ``None`` to let the
+    #: first write fix them.
+    dimensions: int | None = None
+    #: Vector index: ``cosine`` (the default), ``euclidean`` or ``dot-product``.
+    metric: str | None = None
+    #: Vector index: the manifest's metadata indexes, property (a dot path) to type (``string``,
+    #: ``number`` or ``boolean``): what ``return_metadata="indexed"`` returns.
+    metadata_indexes: dict[str, str] | None = None
 
 
 # --- errors and helpers ------------------------------------------------------------------------
@@ -227,6 +238,12 @@ CREATE TABLE IF NOT EXISTS messages (
   body BLOB NOT NULL, content_type TEXT NOT NULL, attempts INTEGER NOT NULL,
   enqueued_at INTEGER NOT NULL, visible_at INTEGER NOT NULL, lease TEXT, lease_until INTEGER);
 CREATE INDEX IF NOT EXISTS messages_queue ON messages (queue, visible_at, seq);
+CREATE TABLE IF NOT EXISTS vector_indexes (
+  name TEXT PRIMARY KEY, dimensions INTEGER, mutation INTEGER NOT NULL DEFAULT 0,
+  processed_at INTEGER);
+CREATE TABLE IF NOT EXISTS vectors (
+  vector_index TEXT NOT NULL, id TEXT NOT NULL, namespace TEXT, vector BLOB NOT NULL,
+  metadata TEXT, PRIMARY KEY (vector_index, id));
 """
 
 
@@ -419,7 +436,7 @@ class _QueueSettings:
 
 
 class _State:
-    """Buckets, KV and queues in one SQLite database; calls are serialized."""
+    """Buckets, KV, queues and vector indexes in one SQLite database; calls are serialized."""
 
     def __init__(self, directory: str | None, clock: Clock) -> None:
         self.db = _open_db(os.path.join(directory, "state.sqlite") if directory else None)
@@ -1482,6 +1499,8 @@ class Runtime:
                     f"binding {name}: destination_address and allowed_destination_addresses "
                     "exclude each other"
                 )
+        elif b.kind == "vectorize":
+            _check_vector_binding(name, b)
         elif b.kind not in ("bucket", "kv", "queue", "service", "postgres"):
             raise ValueError(f"binding {name}: kind {b.kind!r} is not served by the dev runtime")
         if b.consumer is not None and b.kind != "queue":
@@ -1521,6 +1540,9 @@ class Runtime:
             entry: dict[str, Any] = {"kind": b.config.kind}
             if b.engine is not None:
                 entry["workflow"] = b.engine.name
+            if b.config.kind == "vectorize":
+                entry["dimensions"] = b.config.dimensions
+                entry["metric"] = b.config.metric or "cosine"
             out[name] = entry
         return out
 
@@ -1784,6 +1806,7 @@ class Runtime:
             "queue": "queue",
             "workflow": "workflow",
             "email": "email",
+            "vectorize": "vectorize",
         }
         if area not in kinds:
             raise _Fail(404, "unknown_call", "no such call")
@@ -2281,6 +2304,602 @@ class Runtime:
             if key is not None:
                 b.sent[key] = (body, answer)
         return self._json(200, answer)
+
+    def _rpc_vectorize(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: Any,
+        headers: dict[str, str],
+        body: bytes,
+        _: str,
+    ) -> Any:
+        call = tail or ""
+        if call == "":
+            self._allow(method, "GET")
+        elif call in ("insert", "upsert", "query", "get_by_ids", "delete_by_ids"):
+            self._allow(method, "POST")
+        else:
+            raise _Fail(404, "unknown_call", "no such call")
+        data: Any = None
+        if call:
+            if len(body) > _VECTOR_MAX_REQUEST:
+                raise _Fail(413, "too_large", "the request is too large")
+            data = _vector_json(body)
+        index = _VectorIndex(self._state, b.name, b.config)
+        if call == "":
+            answer = index.describe()
+        elif call in ("insert", "upsert"):
+            answer = index.write(data, upsert=call == "upsert")
+        elif call == "query":
+            answer = index.query(data)
+        elif call == "get_by_ids":
+            answer = index.get(data)
+        else:
+            answer = index.delete(data)
+        return self._json(200, answer)
+
+
+# --- vector indexes ----------------------------------------------------------------------------
+
+# Vectorize's limits (ADR-0126 §7), as the proxy applies them.
+_VECTOR_MAX_DIMENSIONS = 1536
+_VECTOR_MAX_BATCH = 1000
+_VECTOR_MAX_IDS = 1000
+_VECTOR_MAX_ID = 64
+_VECTOR_MAX_METADATA = 10 << 10
+_VECTOR_MAX_TOP_K = 100
+_VECTOR_MAX_TOP_K_WITH_DATA = 50
+_VECTOR_DEFAULT_TOP_K = 5
+_VECTOR_MAX_FILTER = 2048
+_VECTOR_MAX_KEY = 512
+_VECTOR_INDEXED_STRING = 64
+_VECTOR_MAX_INDEXES = 10
+_VECTOR_MAX_REQUEST = 24 << 20
+_METRICS = ("cosine", "euclidean", "dot-product")
+
+
+def _check_vector_binding(name: str, b: Binding) -> None:
+    if (b.metric or "cosine") not in _METRICS:
+        raise ValueError(f"binding {name}: metric is cosine, euclidean or dot-product")
+    if b.dimensions is not None and not 1 <= b.dimensions <= _VECTOR_MAX_DIMENSIONS:
+        raise ValueError(f"binding {name}: dimensions are 1–{_VECTOR_MAX_DIMENSIONS}")
+    indexes = b.metadata_indexes or {}
+    if len(indexes) > _VECTOR_MAX_INDEXES:
+        raise ValueError(f"binding {name}: at most {_VECTOR_MAX_INDEXES} metadata indexes")
+    for prop, kind in indexes.items():
+        if not _valid_filter_key(prop):
+            raise ValueError(f"binding {name}: metadata index {prop!r} is no valid property")
+        if kind not in ("string", "number", "boolean"):
+            raise ValueError(
+                f"binding {name}: metadata index {prop} is string, number or boolean, not {kind!r}"
+            )
+
+
+def _no_constant(text: str) -> Any:
+    raise ValueError(f"{text} is no JSON number")
+
+
+def _vector_json(body: bytes) -> Any:
+    try:
+        return json.loads(body, parse_constant=_no_constant)
+    except (ValueError, RecursionError) as error:
+        raise _invalid(f"the body is no JSON: {error}") from None
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _valid_vector_id(value: Any) -> bool:
+    return isinstance(value, str) and 1 <= len(value.encode()) <= _VECTOR_MAX_ID
+
+
+def _vector_values(value: Any) -> list[float]:
+    """1–1536 finite numbers, as the 32-bit floats the index keeps."""
+    if not isinstance(value, list):
+        raise ValueError("values are a list of numbers")
+    if not 1 <= len(value) <= _VECTOR_MAX_DIMENSIONS:
+        raise ValueError(f"1–{_VECTOR_MAX_DIMENSIONS} values")
+    out = []
+    for v in value:
+        if not _is_number(v):
+            raise ValueError("values are finite numbers")
+        try:
+            (f,) = struct.unpack("<f", struct.pack("<f", float(v)))
+        except OverflowError:
+            raise ValueError("values are finite numbers") from None
+        if not math.isfinite(f):
+            raise ValueError("values are finite numbers")
+        out.append(f)
+    return out
+
+
+def _pack(values: list[float]) -> bytes:
+    return struct.pack(f"<{len(values)}f", *values)
+
+
+def _unpack(data: bytes) -> list[float]:
+    return list(struct.unpack(f"<{len(data) // 4}f", data))
+
+
+def _parse_vector(value: Any) -> tuple[str, str | None, list[float], str | None]:
+    """A vector to write: id, namespace, values, metadata as compact JSON."""
+    if not isinstance(value, dict):
+        raise ValueError("a vector is an object")
+    for key in sorted(value):
+        if key not in ("id", "values", "namespace", "metadata"):
+            raise ValueError(f"unknown field {key}")
+    if not _valid_vector_id(value.get("id")):
+        raise ValueError("id is 1–64 bytes of text")
+    if "values" not in value:
+        raise ValueError("values are missing")
+    values = _vector_values(value["values"])
+    namespace = value.get("namespace")
+    if namespace is not None and (
+        not isinstance(namespace, str) or len(namespace.encode()) > _VECTOR_MAX_ID
+    ):
+        raise ValueError("namespace is text of at most 64 bytes")
+    metadata = value.get("metadata")
+    text = None
+    if metadata is not None:
+        if not isinstance(metadata, dict):
+            raise ValueError("metadata is an object")
+        text = _compact(metadata)
+        if len(text.encode()) > _VECTOR_MAX_METADATA:
+            raise ValueError("metadata is at most 10 KiB")
+    return value["id"], namespace, values, text
+
+
+def _vector_ids(data: Any) -> list[str]:
+    ids = data.get("ids") if isinstance(data, dict) else None
+    if not isinstance(ids, list):
+        raise _invalid("ids is a list of ids")
+    if len(ids) > _VECTOR_MAX_IDS:
+        raise _Fail(413, "too_large", f"at most {_VECTOR_MAX_IDS} ids per call")
+    if not all(_valid_vector_id(i) for i in ids):
+        raise _invalid("an id is 1–64 bytes of text")
+    return list(dict.fromkeys(ids))
+
+
+def _valid_filter_key(key: str) -> bool:
+    return (
+        0 < len(key) <= _VECTOR_MAX_KEY
+        and not key.startswith("$")
+        and '"' not in key
+        and "|" not in key
+        and all(key.split("."))
+    )
+
+
+_MISSING = object()
+
+
+def _lookup_path(metadata: Any, path: list[str]) -> Any:
+    """``metadata #> path``: object keys, and array positions (negative from the end)."""
+    v = metadata
+    if v is None:
+        return _MISSING
+    for part in path:
+        if isinstance(v, dict):
+            if part not in v:
+                return _MISSING
+            v = v[part]
+        elif isinstance(v, list):
+            try:
+                i = int(part)
+            except ValueError:
+                return _MISSING
+            if i < 0:
+                i += len(v)
+            if not 0 <= i < len(v):
+                return _MISSING
+            v = v[i]
+        else:
+            return _MISSING
+    return v
+
+
+def _json_equal(stored: Any, want: Any) -> bool:
+    """jsonb equality of a stored value and a filter's scalar (numbers by value)."""
+    if _is_number(want):
+        return _is_number(stored) and stored == want
+    if isinstance(want, bool):
+        return isinstance(stored, bool) and stored == want
+    if isinstance(want, str):
+        return isinstance(stored, str) and stored == want
+    return False
+
+
+def _is_scalar(value: Any) -> bool:
+    return value is None or isinstance(value, (str, bool)) or _is_number(value)
+
+
+_Condition = Callable[[Any], bool]
+
+
+def _compile_filter(spec: dict[str, Any]) -> list[_Condition]:
+    """The conditions of a Vectorize filter (ADR-0126 §6, the proxy's ``filter_sql``)."""
+    out: list[_Condition] = []
+    for key in sorted(spec):
+        if not _valid_filter_key(key):
+            raise _invalid(
+                f'filter key {key!r}: 1–512 characters, without " or |, not starting with $'
+            )
+        path = key.split(".")
+        condition = spec[key]
+        ops: dict[str, Any] = condition if isinstance(condition, dict) else {"$eq": condition}
+        if not ops:
+            raise _invalid(f"filter key {key}: no operator")
+        equality = sum(op in ("$eq", "$ne", "$in", "$nin") for op in ops)
+        lower = sum(op in ("$gt", "$gte") for op in ops)
+        upper = sum(op in ("$lt", "$lte") for op in ops)
+        if equality + lower + upper != len(ops):
+            raise _invalid(
+                f"filter key {key}: operators are $eq, $ne, $in, $nin, $lt, $lte, $gt and $gte"
+            )
+        if (equality and len(ops) > 1) or lower > 1 or upper > 1:
+            raise _invalid(
+                f"filter key {key}: one of $eq, $ne, $in, $nin, or a lower and/or an upper bound"
+            )
+        for op in sorted(ops):
+            out.append(_condition(key, path, op, ops[op]))
+    return out
+
+
+def _condition(key: str, path: list[str], op: str, value: Any) -> _Condition:
+    if op in ("$eq", "$ne"):
+        if not _is_scalar(value):
+            raise _invalid(f"filter key {key}: {op} takes a string, number, boolean or null")
+
+        def eq(m: Any) -> bool:
+            v = _lookup_path(m, path)
+            if value is None:
+                return v is _MISSING or v is None
+            return v is not _MISSING and _json_equal(v, value)
+
+        return eq if op == "$eq" else (lambda m: not eq(m))
+    if op in ("$in", "$nin"):
+        if not isinstance(value, list) or not all(_is_scalar(x) for x in value):
+            raise _invalid(
+                f"filter key {key}: {op} takes a list of strings, numbers, booleans or null"
+            )
+        nulls = any(x is None for x in value)
+        listed = [x for x in value if x is not None]
+
+        def contained(m: Any) -> bool:
+            v = _lookup_path(m, path)
+            if nulls and (v is _MISSING or v is None):
+                return True
+            return v is not _MISSING and any(_json_equal(v, x) for x in listed)
+
+        return contained if op == "$in" else (lambda m: not contained(m))
+    holds: Callable[[int], bool] = {
+        "$lt": lambda c: c < 0,
+        "$lte": lambda c: c <= 0,
+        "$gt": lambda c: c > 0,
+        "$gte": lambda c: c >= 0,
+    }[op]
+
+    def cmp(a: Any, b: Any) -> int:
+        return int(a > b) - int(a < b)
+
+    if _is_number(value):
+
+        def number(m: Any) -> bool:
+            v = _lookup_path(m, path)
+            return _is_number(v) and holds(cmp(v, value))
+
+        return number
+    if isinstance(value, str):
+
+        def text(m: Any) -> bool:
+            v = _lookup_path(m, path)
+            # Code point order is UTF-8's byte order (COLLATE "C").
+            return isinstance(v, str) and holds(cmp(v, value))
+
+        return text
+    raise _invalid(f"filter key {key}: {op} takes a string or a number")
+
+
+def _indexed(metadata: dict[str, Any], indexes: Mapping[str, str]) -> dict[str, Any]:
+    """The indexed properties of ``metadata``, strings cut to their first 64 bytes on a
+    character boundary (``returnMetadata: "indexed"``)."""
+    out: dict[str, Any] = {}
+    for prop in sorted(indexes):
+        path = prop.split(".")
+        v: Any = metadata
+        for part in path:
+            v = v.get(part, _MISSING) if isinstance(v, dict) else _MISSING
+            if v is _MISSING:
+                break
+        if v is _MISSING:
+            continue
+        if isinstance(v, str) and len(v.encode()) > _VECTOR_INDEXED_STRING:
+            v = v.encode()[:_VECTOR_INDEXED_STRING].decode(errors="ignore")
+        target = out
+        for i, part in enumerate(path):
+            if i + 1 == len(path):
+                target[part] = v
+                break
+            nxt = target.setdefault(part, {})
+            if not isinstance(nxt, dict):
+                break
+            target = nxt
+    return out
+
+
+def _distance(metric: str, a: list[float], b: list[float]) -> float:
+    """pgvector's operator for the metric: cosine distance, L2 distance, negative inner product
+    (lower is closer); NaN for a cosine with a zero vector."""
+    if metric == "euclidean":
+        return math.sqrt(sum((x - y) * (x - y) for x, y in zip(a, b, strict=True)))
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    if metric == "dot-product":
+        return -dot
+    norms = math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
+    if norms == 0:
+        return math.nan
+    return 1 - max(-1.0, min(1.0, dot / norms))
+
+
+def _score(metric: str, distance: float) -> float | None:
+    score = 1 - distance if metric == "cosine" else distance
+    return score if math.isfinite(score) else None
+
+
+class _VectorIndex:
+    """One vector index binding's calls on the runtime's state."""
+
+    def __init__(self, state: _State, name: str, config: Binding) -> None:
+        self.state, self.db, self.name = state, state.db, name
+        self.dimensions = config.dimensions
+        self.metric = config.metric or "cosine"
+        self.indexes = config.metadata_indexes or {}
+
+    def ensure(self, first: int | None) -> int | None:
+        """The index's dimensions (``None`` while none are fixed), fixing them to ``first``
+        when neither the state nor the binding has any. The caller holds the state's lock."""
+        row = self.db.execute(
+            "SELECT dimensions FROM vector_indexes WHERE name = ?", (self.name,)
+        ).fetchone()
+        stored = row[0] if row else None
+        if stored is not None and self.dimensions is not None and stored != self.dimensions:
+            raise _invalid(
+                f"the index {self.name} stores {stored} dimensions, its manifest asks for "
+                f"{self.dimensions}; an index's dimensions do not change"
+            )
+        dimensions = stored or self.dimensions or first
+        self.db.execute(
+            "INSERT INTO vector_indexes (name, dimensions) VALUES (?, ?) ON CONFLICT (name) "
+            "DO UPDATE SET dimensions = coalesce(vector_indexes.dimensions, excluded.dimensions)",
+            (self.name, dimensions),
+        )
+        return dimensions
+
+    def mutation(self, db: sqlite3.Connection) -> int:
+        db.execute(
+            "UPDATE vector_indexes SET mutation = mutation + 1, processed_at = ? WHERE name = ?",
+            (self.state.clock.ms(), self.name),
+        )
+        row = db.execute(
+            "SELECT mutation FROM vector_indexes WHERE name = ?", (self.name,)
+        ).fetchone()
+        return int(row[0])
+
+    def write(self, data: Any, *, upsert: bool) -> dict[str, Any]:
+        vectors = data.get("vectors") if isinstance(data, dict) else None
+        if not isinstance(vectors, list):
+            raise _invalid("vectors is a list of vectors")
+        if len(vectors) > _VECTOR_MAX_BATCH:
+            raise _Fail(413, "too_large", f"at most {_VECTOR_MAX_BATCH} vectors per call")
+        parsed = []
+        for i, v in enumerate(vectors):
+            try:
+                parsed.append(_parse_vector(v))
+            except ValueError as error:
+                raise _invalid(f"vectors[{i}]: {error}") from None
+        # One per id: an insert keeps the first, an upsert the last (at the place of the last).
+        kept: dict[str, Any] = {}
+        for v in reversed(parsed) if upsert else parsed:
+            kept.setdefault(v[0], v)
+        rows = list(kept.values())
+        if upsert:
+            rows.reverse()
+        first = len(rows[0][2]) if rows else None
+        for v in rows:
+            if len(v[2]) != first:
+                raise _invalid(f"vector {v[0]} has {len(v[2])} dimensions, the others {first}")
+        conflict = (
+            "DO UPDATE SET namespace = excluded.namespace, vector = excluded.vector, "
+            "metadata = excluded.metadata"
+            if upsert
+            else "DO NOTHING"
+        )
+        with self.state.tx() as db:
+            dimensions = self.ensure(first)
+            if dimensions is not None and first is not None and dimensions != first:
+                raise _invalid(f"the index has {dimensions} dimensions, the vectors {first}")
+            ids = []
+            for id_, namespace, values, metadata in rows:
+                cursor = db.execute(
+                    "INSERT INTO vectors (vector_index, id, namespace, vector, metadata) "
+                    f"VALUES (?, ?, ?, ?, ?) ON CONFLICT (vector_index, id) {conflict}",
+                    (self.name, id_, namespace, _pack(values), metadata),
+                )
+                if cursor.rowcount > 0:
+                    ids.append(id_)
+            mutation = self.mutation(db)
+        return {"mutationId": str(mutation), "count": len(ids), "ids": ids}
+
+    def query(self, data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise _invalid("the query is an object")
+        top_k, namespace, values, metadata, spec = _query_options(data)
+        vector: list[float] | None = None
+        if "vector" in data and "id" not in data:
+            try:
+                vector = _vector_values(data["vector"])
+            except ValueError as error:
+                raise _invalid(f"vector: {error}") from None
+        elif "id" in data and "vector" not in data:
+            if not _valid_vector_id(data["id"]):
+                raise _invalid("id is 1–64 bytes of text")
+        else:
+            raise _invalid("give vector or id")
+        empty: dict[str, Any] = {"count": 0, "matches": []}
+        with self.state.tx() as db:
+            dimensions = self.ensure(None)
+            if dimensions is None:
+                return empty
+            if vector is not None:
+                if len(vector) != dimensions:
+                    raise _invalid(
+                        f"the index has {dimensions} dimensions, the query vector {len(vector)}"
+                    )
+            else:
+                row = db.execute(
+                    "SELECT vector FROM vectors WHERE vector_index = ? AND id = ?",
+                    (self.name, data["id"]),
+                ).fetchone()
+                if row is None:
+                    return empty
+                vector = _unpack(row[0])
+            conditions = _compile_filter(spec) if spec is not None else []
+            sql = "SELECT id, namespace, vector, metadata FROM vectors WHERE vector_index = ?"
+            args: list[Any] = [self.name]
+            if namespace is not None:
+                sql += " AND namespace = ?"
+                args.append(namespace)
+            rows = db.execute(sql, args).fetchall()
+        found = []
+        for id_, ns, blob, text in rows:
+            meta = json.loads(text) if text is not None else None
+            if not all(c(meta) for c in conditions):
+                continue
+            stored = _unpack(blob)
+            if len(stored) != len(vector):
+                continue
+            found.append((_distance(self.metric, stored, vector), id_, ns, stored, meta))
+        found.sort(key=lambda f: (math.isnan(f[0]), 0.0 if math.isnan(f[0]) else f[0], f[1]))
+        matches = []
+        for distance, id_, ns, stored, meta in found[:top_k]:
+            match: dict[str, Any] = {"id": id_, "score": _score(self.metric, distance)}
+            if values:
+                match["values"] = stored
+            if ns is not None:
+                match["namespace"] = ns
+            if metadata != "none" and meta is not None:
+                match["metadata"] = _indexed(meta, self.indexes) if metadata == "indexed" else meta
+            matches.append(match)
+        return {"count": len(matches), "matches": matches}
+
+    def get(self, data: Any) -> dict[str, Any]:
+        ids = _vector_ids(data)
+        vectors = []
+        with self.state.tx() as db:
+            if self.ensure(None) is None:
+                return {"vectors": []}
+            for id_ in ids:
+                row = db.execute(
+                    "SELECT namespace, vector, metadata FROM vectors "
+                    "WHERE vector_index = ? AND id = ?",
+                    (self.name, id_),
+                ).fetchone()
+                if row is None:
+                    continue
+                v: dict[str, Any] = {"id": id_, "values": _unpack(row[1])}
+                if row[0] is not None:
+                    v["namespace"] = row[0]
+                if row[2] is not None:
+                    v["metadata"] = json.loads(row[2])
+                vectors.append(v)
+        return {"vectors": vectors}
+
+    def delete(self, data: Any) -> dict[str, Any]:
+        ids = _vector_ids(data)
+        with self.state.tx() as db:
+            self.ensure(None)
+            deleted = [
+                id_
+                for id_ in ids
+                if db.execute(
+                    "DELETE FROM vectors WHERE vector_index = ? AND id = ?", (self.name, id_)
+                ).rowcount
+                > 0
+            ]
+            mutation = self.mutation(db)
+        return {"mutationId": str(mutation), "count": len(deleted), "ids": deleted}
+
+    def describe(self) -> dict[str, Any]:
+        with self.state.tx() as db:
+            dimensions = self.ensure(None)
+            mutation, at = db.execute(
+                "SELECT mutation, processed_at FROM vector_indexes WHERE name = ?", (self.name,)
+            ).fetchone()
+            (count,) = db.execute(
+                "SELECT count(*) FROM vectors WHERE vector_index = ?", (self.name,)
+            ).fetchone()
+        return {
+            "dimensions": dimensions or 0,
+            "metric": self.metric,
+            "vectorCount": count,
+            "processedUpToDatetime": at or 0,
+            "processedUpToMutation": mutation,
+        }
+
+
+def _query_options(
+    data: dict[str, Any],
+) -> tuple[int, str | None, bool, str, dict[str, Any] | None]:
+    """topK, namespace, returnValues, returnMetadata and filter of a query."""
+    for key in sorted(data):
+        if key not in (
+            "vector",
+            "id",
+            "topK",
+            "namespace",
+            "returnValues",
+            "returnMetadata",
+            "filter",
+        ):
+            raise _invalid(f"unknown field {key}")
+    values = data.get("returnValues")
+    if values is None:
+        values = False
+    if not isinstance(values, bool):
+        raise _invalid("returnValues is true or false")
+    metadata = data.get("returnMetadata")
+    if metadata is None or metadata is False:
+        metadata = "none"
+    elif metadata is True:
+        metadata = "all"
+    elif metadata not in ("none", "indexed", "all"):
+        raise _invalid("returnMetadata is none, indexed or all")
+    most = _VECTOR_MAX_TOP_K_WITH_DATA if values or metadata == "all" else _VECTOR_MAX_TOP_K
+    top_k = data.get("topK")
+    if top_k is None:
+        top_k = _VECTOR_DEFAULT_TOP_K
+    elif isinstance(top_k, bool) or not isinstance(top_k, int) or not 1 <= top_k <= most:
+        suffix = " with returnValues or returnMetadata: all" if most < _VECTOR_MAX_TOP_K else ""
+        raise _invalid(f"topK is 1–{most}{suffix}")
+    namespace = data.get("namespace")
+    if namespace is not None and (
+        not isinstance(namespace, str) or len(namespace.encode()) > _VECTOR_MAX_ID
+    ):
+        raise _invalid("namespace is text of at most 64 bytes")
+    spec = data.get("filter")
+    if spec is not None:
+        if not isinstance(spec, dict):
+            raise _invalid("filter is an object")
+        if not spec or len(_compact(spec).encode()) >= _VECTOR_MAX_FILTER:
+            raise _invalid("a filter is non-empty and under 2048 bytes")
+    return top_k, namespace, values, metadata, spec
 
 
 # --- email -------------------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 Bindings to the data services of an application's environment on [opngw](https://opngw.com):
 SQLite (like D1), buckets (like R2), PostgreSQL (like Hyperdrive), KV (like Workers KV), queues
 (like Cloudflare Queues), workflows (like Cloudflare Workflows), email sending (like Cloudflare's
-`send_email`), service bindings, and the
+`send_email`), vector indexes (like Cloudflare Vectorize), service bindings, and the
 invocations opngw sends to a component (cron fires, queue batches, received mail, workflow calls).
 
 The crate is `opngw-sdk`, the library `opngw`. Async on tokio, typed rows through serde, the
@@ -77,6 +77,12 @@ async fn demo() -> opngw::Result<()> {
         .send(opngw::EmailMessageBuilder::new("noreply@example.com", "Receipt").to("ada@example.org").text("Thanks"))
         .await?;
     let status = mail.status(&sent.message_id).await?; // events: queued, sent, delivered, …
+
+    // Vector indexes, like Cloudflare Vectorize (ADR-0126).
+    let docs = env.vectorize("docs")?;
+    docs.upsert(&[opngw::Vector::new("a", vec![0.1, 0.2, 0.3]).namespace("guides")]).await?;
+    let query = opngw::VectorQuery { top_k: Some(3), return_metadata: opngw::ReturnMetadata::All, ..Default::default() };
+    let found = docs.query(&[0.1, 0.2, 0.3], &query).await?; // best first; query_by_id, get_by_ids, …
 
     // Service bindings, like a Workers service binding.
     let response = env.service("payments")?
@@ -176,7 +182,8 @@ own (`impl WorkflowEntrypoint for Checkout`, served by `Workflow::from_entrypoin
   invocations, clock, .. })` is a local opngw — SQLite with D1 semantics, buckets with versions,
   KV with expiration, queues with consumers and dead-letter queues, a workflow engine, cron,
   service and PostgreSQL bindings, email bindings with the manifest's sender and recipient
-  policy that keep each message as `<dir>/email/<binding>/<id>.eml` — behind a bindings RPC server: `runtime.env()` for this
+  policy that keep each message as `<dir>/email/<binding>/<id>.eml`, vector indexes like
+  Vectorize — behind a bindings RPC server: `runtime.env()` for this
   process, `runtime.environ()` for another SDK or a container. On a virtual `Clock`,
   `runtime.drain(0)` runs sleeps, retries and delayed messages to their end in milliseconds; the
   state (`state.sqlite`) has the same tables as the other SDKs' dev runtimes.

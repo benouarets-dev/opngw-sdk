@@ -14,6 +14,7 @@ export {
   queue,
   workflow,
   email,
+  vectorize,
   durableObject,
   type Env,
   type EnvOptions,
@@ -122,6 +123,25 @@ export {
 // ADR-0108's shapes, deprecated (removed in 0.3.0).
 // eslint-disable-next-line @typescript-eslint/no-deprecated
 export type { OutgoingAttachment, OutgoingEmail } from "./email-binding.js"
+export {
+  VectorizeIndex,
+  VECTORIZE_MAX_BATCH,
+  VECTORIZE_MAX_DIMENSIONS,
+  VECTORIZE_MAX_IDS,
+  VECTORIZE_MAX_TOP_K,
+  VECTORIZE_MAX_TOP_K_WITH_DATA,
+  type VectorizeAsyncMutation,
+  type VectorizeBackend,
+  type VectorizeDistanceMetric,
+  type VectorizeIndexInfo,
+  type VectorizeMatch,
+  type VectorizeMatches,
+  type VectorizeMetadataFilter,
+  type VectorizeMetadataRetrievalLevel,
+  type VectorizeQueryOptions,
+  type VectorizeVector,
+  type VectorizeVectorMetadata,
+} from "./vectorize.js"
 export { DurableObjectClient, ObjectId } from "./durable-objects.js"
 export { encodeValue, decodeValue, type WireValue } from "./rpc-value.js"
 export type {

@@ -20,7 +20,15 @@ import asyncio
 import datetime as dt
 import functools
 import json as jsonlib
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from typing import Any, ParamSpec, TypeVar
 
 from . import _env
@@ -50,6 +58,14 @@ from .postgres import ConnInfo, Postgres, Role
 from .queue import ContentType, Message, Queue, QueueMessage, Retry
 from .service import RequestContent, Service, ServiceResponse
 from .sqlite import ExecResult, Result, Session, SQLite, SQLiteValue, Statement
+from .vectorize import (
+    ReturnMetadata,
+    Vector,
+    VectorIndexInfo,
+    VectorizeIndex,
+    VectorMatches,
+    VectorMutation,
+)
 from .workflow_binding import _NO_PARAMS, InstanceStatus, WorkflowBinding, WorkflowInstance
 
 __all__ = [
@@ -68,6 +84,7 @@ __all__ = [
     "AsyncServiceResponse",
     "AsyncSession",
     "AsyncStatement",
+    "AsyncVectorizeIndex",
     "AsyncWorkflowBinding",
     "AsyncWorkflowInstance",
     "from_env",
@@ -531,6 +548,73 @@ class AsyncEmailBinding:
         return await _thread(self.sync.status, id)
 
 
+class AsyncVectorizeIndex:
+    """A vector index with ``async`` methods; see :class:`opngw.VectorizeIndex`."""
+
+    def __init__(self, index: VectorizeIndex) -> None:
+        self.sync = index
+        self.name = index.name
+
+    async def insert(self, vectors: Sequence[Vector | Mapping[str, Any]]) -> VectorMutation:
+        return await _thread(self.sync.insert, vectors)
+
+    async def upsert(self, vectors: Sequence[Vector | Mapping[str, Any]]) -> VectorMutation:
+        return await _thread(self.sync.upsert, vectors)
+
+    async def query(
+        self,
+        vector: Iterable[float],
+        *,
+        top_k: int = 5,
+        namespace: str | None = None,
+        return_values: bool = False,
+        return_metadata: ReturnMetadata | bool = "none",
+        filter: Mapping[str, Any] | None = None,  # noqa: A002
+    ) -> VectorMatches:
+        return await _thread(
+            functools.partial(
+                self.sync.query,
+                list(vector),
+                top_k=top_k,
+                namespace=namespace,
+                return_values=return_values,
+                return_metadata=return_metadata,
+                filter=filter,
+            )
+        )
+
+    async def query_by_id(
+        self,
+        id: str,  # noqa: A002
+        *,
+        top_k: int = 5,
+        namespace: str | None = None,
+        return_values: bool = False,
+        return_metadata: ReturnMetadata | bool = "none",
+        filter: Mapping[str, Any] | None = None,  # noqa: A002
+    ) -> VectorMatches:
+        return await _thread(
+            functools.partial(
+                self.sync.query_by_id,
+                id,
+                top_k=top_k,
+                namespace=namespace,
+                return_values=return_values,
+                return_metadata=return_metadata,
+                filter=filter,
+            )
+        )
+
+    async def get_by_ids(self, ids: Sequence[str]) -> list[Vector]:
+        return await _thread(self.sync.get_by_ids, ids)
+
+    async def delete_by_ids(self, ids: Sequence[str]) -> VectorMutation:
+        return await _thread(self.sync.delete_by_ids, ids)
+
+    async def describe(self) -> VectorIndexInfo:
+        return await _thread(self.sync.describe)
+
+
 class AsyncServiceResponse:
     """The target's answer with an ``async`` body; ``async with`` closes it."""
 
@@ -626,6 +710,9 @@ class AsyncEnv:
 
     def email(self, name: str) -> AsyncEmailBinding:
         return AsyncEmailBinding(self.sync.email(name))
+
+    def vectorize(self, name: str) -> AsyncVectorizeIndex:
+        return AsyncVectorizeIndex(self.sync.vectorize(name))
 
     def service(self, name: str) -> AsyncService:
         return AsyncService(self.sync.service(name))

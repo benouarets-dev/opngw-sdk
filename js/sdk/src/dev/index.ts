@@ -40,6 +40,7 @@ import {
 } from "../testing/workflow-engine.js"
 import { Cron } from "./cron.js"
 import { checkEmailPolicy, DevMailbox } from "./email.js"
+import { DevVectorIndex } from "./vectorize.js"
 import {
   httpDate,
   invalid,
@@ -86,7 +87,16 @@ export interface DevConsumer {
 
 /** One binding of the dev runtime. */
 export interface DevBinding {
-  kind: "sqlite" | "bucket" | "kv" | "queue" | "workflow" | "service" | "postgres" | "email"
+  kind:
+    | "sqlite"
+    | "bucket"
+    | "kv"
+    | "queue"
+    | "workflow"
+    | "service"
+    | "postgres"
+    | "email"
+    | "vectorize"
   /** SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`. */
   file?: string
   /** Bucket: keep every version of the objects (opngw ADR-0107). */
@@ -114,6 +124,12 @@ export interface DevBinding {
   destinationAddress?: string
   /** Email: the recipients the binding allows. */
   allowedDestinationAddresses?: string[]
+  /** Vector index (opngw ADR-0126): fixed dimensions; without, the first write fixes them. */
+  dimensions?: number | null
+  /** Vector index: cosine (default), euclidean or dot-product. */
+  metric?: string
+  /** Vector index: properties with a metadata index and their types. */
+  metadataIndexes?: Record<string, string>
 }
 
 export interface DevRuntimeOptions<E = unknown> {
@@ -148,6 +164,7 @@ interface Bound {
   sqlite?: LocalSqliteExecutor
   engine?: WorkflowTestEngine
   mailbox?: DevMailbox
+  vectors?: DevVectorIndex
   instances: Map<string, WorkflowTestInstance>
   settings: QueueSettings
 }
@@ -162,6 +179,7 @@ const KINDS: Record<string, string> = {
   queue: "queue",
   workflow: "workflow",
   email: "email",
+  vectorize: "vectorize",
 }
 
 function parseExact(text: string): unknown {
@@ -234,6 +252,16 @@ export class DevRuntime<E = unknown> {
     else if (config.kind === "email") {
       checkEmailPolicy(name, config)
       bound.mailbox = new DevMailbox(name, config, this.options.dir, () => this.clock.now())
+    } else if (config.kind === "vectorize") {
+      bound.vectors = new DevVectorIndex(
+        name,
+        {
+          dimensions: config.dimensions,
+          metric: config.metric,
+          metadataIndexes: config.metadataIndexes,
+        },
+        () => this.clock.now(),
+      )
     } else if (!["bucket", "kv", "queue", "service", "postgres"].includes(config.kind)) {
       throw new Error(
         `binding ${name}: kind ${config.kind as string} is not served by the dev runtime`,
@@ -273,11 +301,15 @@ export class DevRuntime<E = unknown> {
     return this
   }
 
-  private discovery(): Record<string, Record<string, string>> {
-    const out: Record<string, Record<string, string>> = {}
+  private discovery(): Record<string, Record<string, unknown>> {
+    const out: Record<string, Record<string, unknown>> = {}
     for (const [name, b] of this.bound) {
       out[name] = { kind: b.config.kind }
       if (b.engine) out[name].workflow = b.engine.name
+      if (b.vectors) {
+        out[name].dimensions = b.config.dimensions ?? null
+        out[name].metric = b.config.metric ?? "cosine"
+      }
     }
     return out
   }
@@ -758,6 +790,28 @@ export class DevRuntime<E = unknown> {
         if (!tail?.startsWith("messages/") || tail.split("/").length !== 2) throw unknown()
         allow("GET")
         return json(200, mailbox.status(decodeURIComponent(tail.slice("messages/".length))))
+      }
+      case "vectorize": {
+        const index = b.vectors!
+        if (tail === undefined) {
+          allow("GET")
+          return json(200, index.describe())
+        }
+        allow("POST")
+        switch (tail) {
+          case "insert":
+            return json(200, index.insert(await body()))
+          case "upsert":
+            return json(200, index.upsert(await body()))
+          case "query":
+            return json(200, index.query(await body()))
+          case "get_by_ids":
+            return json(200, index.getByIds(await body()))
+          case "delete_by_ids":
+            return json(200, index.deleteByIds(await body()))
+          default:
+            throw unknown()
+        }
       }
       case "postgres": {
         if (tail !== undefined) throw unknown()

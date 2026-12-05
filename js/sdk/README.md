@@ -231,6 +231,30 @@ least once. A worker can pull instead: `await env.jobs.pull({ batchSize: 10 })` 
 `await env.jobs.ack(messages.map((m) => m.leaseId))`. Messages have at most 128 KiB, a batch 100
 messages and 256 KiB. Locally: `{ kind: "queue", memory: true }` (send and pull).
 
+## Vector search (Vectorize-like)
+
+A `kind: vectorize` resource (opngw ADR-0126) is a vector index with Cloudflare Vectorize's API,
+stored with pgvector in the application's PostgreSQL resource:
+
+```ts
+import { vectorize } from "@opngw/sdk"
+
+const index = vectorize("embeddings") // env.embeddings; in isolates env.<binding>
+await index.upsert([{ id: "doc-1", values: embedding, metadata: { genre: "drama" } }])
+const { matches } = await index.query(queryEmbedding, {
+  topK: 5,
+  returnMetadata: "all",
+  filter: { genre: { $in: ["drama", "comedy"] } },
+})
+await index.getByIds(["doc-1"])
+await index.deleteByIds(["doc-1"])
+const { vectorCount, dimensions } = await index.describe()
+```
+
+Mutations are synchronous on opngw (`{ mutationId, count, ids }`). The dev runtime keeps vectors
+in memory (`{ kind: "vectorize", dimensions?, metric?, metadataIndexes? }`) with the same scores,
+filters and limits.
+
 ## Local development and tests
 
 The same binding names can point at local resources, through `createEnv({ bindings })` or through

@@ -25,6 +25,9 @@ const (
 	KindWorkflow Kind = "workflow"
 	// KindEmail is an email binding (opngw ADR-0108): [Env.Email].
 	KindEmail Kind = "email"
+	// KindVectorize is a vector index like Cloudflare Vectorize (opngw ADR-0126):
+	// [Env.Vectorize].
+	KindVectorize Kind = "vectorize"
 	// KindDurableObject is a Durable Object namespace (opngw ADR-0091, ADR-0121):
 	// [Env.DurableObject].
 	KindDurableObject Kind = "durable_object"

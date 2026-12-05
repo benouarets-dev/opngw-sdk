@@ -56,6 +56,12 @@ sent = mail.send(
 mail.send_raw("noreply@example.com", ["ada@example.com"], mime_bytes)  # a whole MIME message
 mail.status(sent.message_id).events  # opngw's: queued, sent, delivered, bounced, …
 
+docs = env.vectorize("docs")  # a vector index like Cloudflare Vectorize (ADR-0126)
+docs.upsert([opngw.Vector("a", embedding, namespace="guides", metadata={"genre": "doc"})])
+found = docs.query(embedding, top_k=3, filter={"genre": "doc"}, return_metadata="all")
+[(m.id, m.score) for m in found.matches]  # best first; query_by_id, get_by_ids, delete_by_ids
+docs.describe().vector_count
+
 res = env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})
 ```
 

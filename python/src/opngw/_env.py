@@ -19,6 +19,7 @@ from .postgres import Postgres, password_variable
 from .queue import Queue
 from .service import Service
 from .sqlite import SQLite
+from .vectorize import VectorizeIndex
 from .workflow_binding import WorkflowBinding
 
 if TYPE_CHECKING:
@@ -35,7 +36,16 @@ __all__ = [
 ]
 
 Kind = Literal[
-    "sqlite", "bucket", "postgres", "service", "kv", "queue", "workflow", "durable_object", "email"
+    "sqlite",
+    "bucket",
+    "postgres",
+    "service",
+    "kv",
+    "queue",
+    "workflow",
+    "durable_object",
+    "email",
+    "vectorize",
 ]
 """The kind of a binding. Other strings may come from a newer runner."""
 
@@ -49,6 +59,7 @@ KINDS: tuple[str, ...] = (
     "workflow",
     "durable_object",
     "email",
+    "vectorize",
 )
 
 _B = TypeVar("_B")
@@ -304,6 +315,10 @@ class Env:
     def email(self, name: str) -> EmailBinding:
         """The email binding of that name (like Cloudflare's ``send_email`` binding)."""
         return self._binding(name, "email", lambda c: EmailBinding(self, name, c))
+
+    def vectorize(self, name: str) -> VectorizeIndex:
+        """The vector index of that name (like a Cloudflare Vectorize binding, ADR-0126)."""
+        return self._binding(name, "vectorize", lambda c: VectorizeIndex(self, name, c))
 
     def service(self, name: str) -> Service:
         """The service binding of that name (like a Workers service binding)."""

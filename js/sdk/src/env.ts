@@ -20,6 +20,7 @@ import { SqliteBinding, type SqliteExecutor } from "./sqlite.js"
 import { BindingsRpc, postSqliteQuery, type FetchLike, type PostgresRole } from "./transport.js"
 import { WorkflowBinding } from "./workflow-binding.js"
 import { EmailBinding } from "./email-binding.js"
+import { VectorizeIndex } from "./vectorize.js"
 
 /**
  * How one binding is reached. `{ kind }` alone uses the bindings RPC (what the runner injects);
@@ -69,6 +70,8 @@ export type BindingConfig =
   | { kind: "workflow"; url?: string }
   /** An email binding over the bindings RPC (ADR-0117): Cloudflare's `send_email`. */
   | { kind: "email"; url?: string }
+  /** A vector index over the bindings RPC (ADR-0126), like Cloudflare Vectorize. */
+  | { kind: "vectorize"; url?: string; dimensions?: number | null; metric?: string }
   /**
    * A Durable Object namespace (ADR-0091, ADR-0121): in isolates workerd's own binding for its
    * classes, handed out unchanged; elsewhere a {@link DurableObjectClient} over the bindings RPC.
@@ -91,6 +94,7 @@ export type Binding =
   | QueueBinding
   | WorkflowBinding
   | EmailBinding
+  | VectorizeIndex
   | DurableObjectNamespace
 
 /**
@@ -131,6 +135,7 @@ const KINDS = new Set([
   "queue",
   "workflow",
   "email",
+  "vectorize",
   "durable_object",
 ])
 
@@ -357,6 +362,13 @@ class EnvState {
           status: (id) => rpcFor().emailStatus(name, id),
         })
       }
+      case "vectorize": {
+        const rpcFor = () => this.rpc(name, config.url)
+        return new VectorizeIndex(name, {
+          call: (op, body) => rpcFor().vectorizeCall(name, op, body),
+          describe: () => rpcFor().vectorizeDescribe(name),
+        })
+      }
       case "durable_object":
         return new DurableObjectClient(name, config, () => this.rpc(name, config.url))
       case "service": {
@@ -508,6 +520,14 @@ export function service(name: string, e: Env = env): ServiceBinding {
 /** The KV namespace of that name (ADR-0090); throws when it is missing or of another kind. */
 export function kv(name: string, e: Env = env): KvNamespace {
   return typed<KvNamespace>(e, name, "kv")
+}
+
+/**
+ * The vector index of that name (ADR-0126), like Cloudflare's Vectorize binding; throws when it is
+ * missing or of another kind.
+ */
+export function vectorize(name: string, e: Env = env): VectorizeIndex {
+  return typed<VectorizeIndex>(e, name, "vectorize")
 }
 
 /** The queue of that name (ADR-0090); throws when it is missing or of another kind. */

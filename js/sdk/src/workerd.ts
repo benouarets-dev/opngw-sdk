@@ -11,6 +11,7 @@ import { BucketBinding, rpcBucketBackend } from "./bucket.js"
 import { DurableObjectClient } from "./durable-objects.js"
 import { ConfigurationError } from "./errors.js"
 import { KvNamespace } from "./kv.js"
+import { VectorizeIndex } from "./vectorize.js"
 import { PostgresBinding, type PostgresConnectionInfo } from "./postgres.js"
 import { QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
@@ -60,6 +61,15 @@ export function kv(env: WrappedEnv): KvNamespace {
     put: (k, v, o) => rpc.kvPut(env.name, k, v, o),
     delete: (k) => rpc.kvDelete(env.name, k),
     list: (o) => rpc.kvList(env.name, o),
+  })
+}
+
+/** `kind: vectorize` (opngw ADR-0126): `env.<name>.query(vector)` like Cloudflare Vectorize. */
+export function vectorize(env: WrappedEnv): VectorizeIndex {
+  const rpc = rpcOf(env)
+  return new VectorizeIndex(env.name, {
+    call: (op, body) => rpc.vectorizeCall(env.name, op, body),
+    describe: () => rpc.vectorizeDescribe(env.name),
   })
 }
 

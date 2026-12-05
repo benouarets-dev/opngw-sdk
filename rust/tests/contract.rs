@@ -5,7 +5,9 @@
 //! bindings: files (bucket), archive (a bucket with versioning, ADR-0107), cache (SQLite), gone (SQLite without a database), db (PostgreSQL),
 //! payments (a service binding to an echo server), down (a service binding without a target),
 //! config (a KV namespace), jobs and jobs-dlq (queues), checkout (a workflow binding to a
-//! stand-in of the control plane, whose status answers carry the params and events as output).
+//! stand-in of the control plane, whose status answers carry the params and events as output);
+//! in some setups also mail (an email binding) and vectors (a vector index: 3 dimensions,
+//! cosine, a metadata index on genre).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -118,8 +120,14 @@ impl<I: Iterator + Unpin> futures_core::Stream for Iter<I> {
 async fn discovery_and_calls() {
     let url = contract!();
     let env = contract_env(&url, &[]).await;
+    // mail (an email binding) and vectors (a vector index) are there in some setups only.
+    let names: Vec<String> = env
+        .names()
+        .into_iter()
+        .filter(|n| n != "mail" && n != "vectors")
+        .collect();
     assert_eq!(
-        env.names(),
+        names,
         [
             "archive", "cache", "checkout", "config", "db", "down", "files", "gone", "jobs",
             "jobs-dlq", "payments"
@@ -1296,4 +1304,220 @@ async fn concurrency() {
         assert_eq!(h.await.unwrap(), 1 << 20);
     }
     files.delete([key]).await.unwrap();
+}
+
+/// The vector index calls (ADR-0126) when the test server has a vector index `vectors` (3
+/// dimensions, cosine, a metadata index on genre). Every SDK's suite uses the same index, so this
+/// one touches only ids rs-…, filters on lang = rs and cleans up.
+#[tokio::test]
+async fn vectorize() {
+    use opngw::{ReturnMetadata, Vector, VectorMatches, VectorQuery};
+    let url = contract!();
+    let env = contract_env(&url, &[]).await;
+    assert_eq!(
+        env.vectorize("config").unwrap_err().kind(),
+        ErrorKind::WrongKind
+    );
+    if env.kind("vectors").as_deref() != Some("vectorize") {
+        eprintln!("the test server has no vector index vectors: skipped");
+        return;
+    }
+    let index = env.vectorize("vectors").unwrap();
+    let every = ["rs-1", "rs-2", "rs-3", "rs-4", "rs-5"];
+    let task = index.clone();
+    let task_url = url.clone();
+    let result = async move {
+        let (index, url) = (task, task_url);
+        let object = |v: Json| v.as_object().cloned().unwrap();
+        let mine = || object(json!({"lang": "rs"}));
+        let m = index
+            .upsert(&[
+                Vector::new("rs-1", vec![1.0, 0.0, 0.0])
+                    .namespace("rs-a")
+                    .metadata(object(json!({"genre": "doc", "year": 2001, "lang": "rs"}))),
+                Vector::new("rs-2", vec![0.9, 0.1, 0.0])
+                    .metadata(object(json!({"genre": "news", "year": 2005, "lang": "rs"}))),
+                Vector::new("rs-3", vec![0.0, 1.0, 0.0])
+                    .namespace("rs-b")
+                    .metadata(object(json!({"genre": "doc", "year": 1999, "lang": "rs"}))),
+                Vector::new("rs-4", vec![0.0, 0.0, 1.0]).metadata(mine()),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            (m.count, m.ids.clone()),
+            (
+                4,
+                every[..4].iter().map(|s| s.to_string()).collect::<Vec<_>>()
+            )
+        );
+        let m2 = index
+            .insert(&[
+                Vector::new("rs-1", vec![0.0, 0.0, 1.0]),
+                Vector::new("rs-5", vec![0.5, 0.5, 0.0]).metadata(mine()),
+            ])
+            .await
+            .unwrap();
+        assert_eq!((m2.count, m2.ids), (1, vec!["rs-5".to_string()]));
+        assert!(m2.mutation_id.parse::<i64>().unwrap() > m.mutation_id.parse::<i64>().unwrap());
+
+        let ids = |found: &VectorMatches| -> Vec<String> {
+            found.matches.iter().map(|m| m.id.clone()).collect()
+        };
+        let q = |filter: Json| VectorQuery {
+            top_k: Some(10),
+            filter: Some(object(filter)),
+            ..Default::default()
+        };
+        let found = index
+            .query(
+                &[1.0, 0.0, 0.0],
+                &VectorQuery {
+                    top_k: Some(3),
+                    filter: Some(mine()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&found), ["rs-1", "rs-2", "rs-5"]);
+        assert_eq!(found.count, 3);
+        assert!((found.matches[0].score - 1.0).abs() < 1e-5);
+        assert!(found.matches[0].score >= found.matches[1].score);
+        assert!(found.matches[0].values.is_none() && found.matches[0].metadata.is_none());
+        assert_eq!(found.matches[0].namespace.as_deref(), Some("rs-a"));
+        let v = [1.0, 0.0, 0.0];
+        let found = index
+            .query(&v, &q(json!({"lang": "rs", "genre": "doc"})))
+            .await
+            .unwrap();
+        assert_eq!(ids(&found), ["rs-1", "rs-3"]);
+        let found = index
+            .query(&v, &q(json!({"lang": "rs", "year": {"$gte": 2000}})))
+            .await
+            .unwrap();
+        assert_eq!(ids(&found), ["rs-1", "rs-2"]);
+        // rs-4 and rs-5 have no genre: a missing key matches $ne.
+        let found = index
+            .query(&v, &q(json!({"lang": "rs", "genre": {"$ne": "doc"}})))
+            .await
+            .unwrap();
+        assert_eq!(ids(&found), ["rs-2", "rs-5", "rs-4"]);
+        let found = index
+            .query(
+                &v,
+                &VectorQuery {
+                    namespace: Some("rs-b".into()),
+                    return_values: true,
+                    return_metadata: ReturnMetadata::All,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&found), ["rs-3"]);
+        assert_eq!(
+            found.matches[0].values.as_deref(),
+            Some(&[0.0, 1.0, 0.0][..])
+        );
+        assert_eq!(
+            found.matches[0].metadata,
+            Some(object(json!({"genre": "doc", "year": 1999, "lang": "rs"})))
+        );
+        let found = index
+            .query(
+                &v,
+                &VectorQuery {
+                    top_k: Some(1),
+                    filter: Some(mine()),
+                    return_metadata: ReturnMetadata::Indexed,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&found), ["rs-1"]);
+        assert_eq!(
+            found.matches[0].metadata,
+            Some(object(json!({"genre": "doc"})))
+        );
+        let found = index
+            .query_by_id(
+                "rs-3",
+                &VectorQuery {
+                    top_k: Some(1),
+                    filter: Some(mine()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&found), ["rs-3"]);
+        assert!((found.matches[0].score - 1.0).abs() < 1e-5);
+        let none = index
+            .query_by_id("rs-missing", &VectorQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(none.count, 0);
+
+        let got = index
+            .get_by_ids(["rs-3", "rs-missing", "rs-1"])
+            .await
+            .unwrap();
+        assert_eq!(
+            got.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            ["rs-3", "rs-1"]
+        );
+        assert_eq!(got[1].values, [1.0, 0.0, 0.0]);
+        assert_eq!(got[1].namespace.as_deref(), Some("rs-a"));
+        let m3 = index.delete_by_ids(["rs-4", "rs-missing"]).await.unwrap();
+        assert_eq!((m3.count, m3.ids), (1, vec!["rs-4".to_string()]));
+        let info = index.describe().await.unwrap();
+        assert_eq!((info.dimensions, info.metric.as_str()), (3, "cosine"));
+        assert!(info.vector_count >= 4);
+        assert!(info.processed_up_to_mutation >= 3 && info.processed_up_to_datetime > 0);
+
+        let kind = |e: opngw::Error| e.kind();
+        assert_eq!(
+            kind(
+                index
+                    .query(&[1.0, 0.0], &VectorQuery::default())
+                    .await
+                    .unwrap_err()
+            ),
+            ErrorKind::Invalid
+        );
+        assert_eq!(
+            kind(
+                index
+                    .upsert(&[Vector::new("rs-1", vec![1.0, 0.0])])
+                    .await
+                    .unwrap_err()
+            ),
+            ErrorKind::Invalid
+        );
+        assert_eq!(
+            kind(
+                index
+                    .query(&v, &q(json!({"genre": {"$eq": "a", "$ne": "b"}})))
+                    .await
+                    .unwrap_err()
+            ),
+            ErrorKind::Invalid
+        );
+        let body = Some(r#"{"vector":[1,0,0]}"#);
+        assert_eq!(
+            raw(&url, "POST", "/v1/vectorize/config/query", body).await,
+            (409, "wrong_kind".to_string())
+        );
+        assert_eq!(
+            raw(&url, "POST", "/v1/vectorize/nope/query", body).await,
+            (404, "binding_not_found".to_string())
+        );
+    };
+    let outcome = tokio::spawn(result).await;
+    index.delete_by_ids(every).await.unwrap();
+    if let Err(e) = outcome {
+        std::panic::resume_unwind(e.into_panic());
+    }
 }

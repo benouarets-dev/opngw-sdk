@@ -5,7 +5,9 @@ Set OPNGW_SDK_TEST_RPC_URL (e.g. http://127.0.0.1:7787); skipped otherwise. The 
 bindings: files (bucket), cache (SQLite), gone (SQLite without a database), db (PostgreSQL),
 payments (a service binding to an echo server), down (a service binding without a target),
 config (a KV namespace), jobs and jobs-dlq (queues), checkout (a workflow binding to a stand-in
-of the control plane, whose status answers carry the params and events as the output).
+of the control plane, whose status answers carry the params and events as the output); in some
+setups also mail (an email binding) and vectors (a vector index: 3 dimensions, cosine, a metadata
+index on genre).
 """
 
 from __future__ import annotations
@@ -53,7 +55,8 @@ def repeat(byte: int, size: int, chunk: int = 1 << 20) -> Iterator[bytes]:
 
 
 def test_discovery_and_calls() -> None:
-    assert contract_env().names() == [
+    # mail (an email binding) and vectors (a vector index) are there in some setups only.
+    assert [n for n in contract_env().names() if n not in ("mail", "vectors")] == [
         "archive", "cache", "checkout", "config", "db", "down", "files", "gone", "jobs",
         "jobs-dlq", "payments",
     ]  # fmt: skip
@@ -484,6 +487,104 @@ def test_email() -> None:
         mail.status("00000000-0000-4000-8000-000000000000")
     assert raw("POST", "/v1/email/config/messages", b"{}") == (409, "wrong_kind")
     assert raw("POST", "/v1/email/nope/messages", b"{}") == (404, "binding_not_found")
+
+
+def test_vectorize() -> None:
+    """The vector index calls (ADR-0126) when the test server has a vector index vectors (3
+    dimensions, cosine, a metadata index on genre). Every SDK's suite uses the same index, so this
+    one touches only ids py-…, filters on lang = py and cleans up."""
+    env = contract_env()
+    with pytest.raises(opngw.WrongKindError):
+        env.vectorize("config")
+    if env.kind("vectors") != "vectorize":
+        pytest.skip("the test server has no vector index vectors")
+    index = env.vectorize("vectors")
+    mine = {"lang": "py"}
+    every = ["py-1", "py-2", "py-3", "py-4", "py-5"]
+    try:
+        m = index.upsert(
+            [
+                opngw.Vector(
+                    "py-1", [1, 0, 0], "py-a", {"genre": "doc", "year": 2001, "lang": "py"}
+                ),
+                opngw.Vector(
+                    "py-2", [0.9, 0.1, 0], None, {"genre": "news", "year": 2005, "lang": "py"}
+                ),
+                opngw.Vector(
+                    "py-3", [0, 1, 0], "py-b", {"genre": "doc", "year": 1999, "lang": "py"}
+                ),
+                opngw.Vector("py-4", [0, 0, 1], None, {"lang": "py"}),
+            ]
+        )
+        assert (m.count, m.ids) == (4, every[:4])
+        m2 = index.insert(
+            [
+                opngw.Vector("py-1", [0, 0, 1]),
+                opngw.Vector("py-5", [0.5, 0.5, 0], metadata={"lang": "py"}),
+            ]
+        )
+        assert (m2.count, m2.ids) == (1, ["py-5"])
+        assert int(m2.mutation_id) > int(m.mutation_id)
+
+        found = index.query([1, 0, 0], top_k=3, filter=mine)
+        assert [x.id for x in found.matches] == ["py-1", "py-2", "py-5"]
+        assert found.count == 3
+        assert found.matches[0].score == pytest.approx(1, abs=1e-5)
+        assert found.matches[0].score >= found.matches[1].score
+        assert (found.matches[0].values, found.matches[0].metadata) == (None, None)
+        assert found.matches[0].namespace == "py-a"
+
+        def matched(**options: Any) -> list[str]:
+            return [x.id for x in index.query([1, 0, 0], top_k=10, **options).matches]
+
+        assert matched(filter={**mine, "genre": "doc"}) == ["py-1", "py-3"]
+        assert matched(filter={**mine, "year": {"$gte": 2000}}) == ["py-1", "py-2"]
+        # py-4 and py-5 have no genre: a missing key matches $ne.
+        assert matched(filter={**mine, "genre": {"$ne": "doc"}}) == ["py-2", "py-5", "py-4"]
+        found = index.query([1, 0, 0], namespace="py-b", return_values=True, return_metadata="all")
+        assert [x.id for x in found.matches] == ["py-3"]
+        assert found.matches[0].values == [0, 1, 0]
+        assert found.matches[0].metadata == {"genre": "doc", "year": 1999, "lang": "py"}
+        assert found.matches[0].namespace == "py-b"
+        found = index.query([1, 0, 0], top_k=1, filter=mine, return_metadata="indexed")
+        assert found.matches[0].id == "py-1"
+        assert found.matches[0].metadata == {"genre": "doc"}
+        found = index.query_by_id("py-3", top_k=1, filter=mine)
+        assert [x.id for x in found.matches] == ["py-3"]
+        assert found.matches[0].score == pytest.approx(1, abs=1e-5)
+        assert index.query_by_id("py-missing").count == 0
+
+        got = index.get_by_ids(["py-3", "py-missing", "py-1"])
+        assert [v.id for v in got] == ["py-3", "py-1"]
+        assert got[1] == opngw.Vector(
+            "py-1", [1, 0, 0], "py-a", {"genre": "doc", "year": 2001, "lang": "py"}
+        )
+        m3 = index.delete_by_ids(["py-4", "py-missing"])
+        assert (m3.count, m3.ids) == (1, ["py-4"])
+        info = index.describe()
+        assert (info.dimensions, info.metric) == (3, "cosine")
+        assert info.vector_count >= 4
+        assert info.processed_up_to_mutation >= 3
+        assert info.processed_up_to_datetime > 0
+
+        with pytest.raises(opngw.InvalidRequestError):
+            index.query([1, 0])
+        with pytest.raises(opngw.InvalidRequestError):
+            index.upsert([opngw.Vector("py-1", [1, 0])])
+        with pytest.raises(opngw.InvalidRequestError):
+            index.query([1, 0, 0], filter={"genre": {"$eq": "a", "$ne": "b"}})
+        body = b'{"vector":[1,0,0]}'
+        assert raw("POST", "/v1/vectorize/config/query", body) == (409, "wrong_kind")
+        assert raw("POST", "/v1/vectorize/nope/query", body) == (404, "binding_not_found")
+
+        async def main() -> None:
+            aindex = env.aio.vectorize("vectors")
+            found = await aindex.query_by_id("py-1", top_k=1, filter=mine)
+            assert [x.id for x in found.matches] == ["py-1"]
+
+        asyncio.run(main())
+    finally:
+        index.delete_by_ids(every)
 
 
 def test_async_api() -> None:

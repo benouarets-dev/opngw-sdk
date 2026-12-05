@@ -12,6 +12,7 @@ package speaks the bindings RPC (version 1) of opngw's ADR-0083 to the host's bi
     env.queue("jobs").send({"order": 7})
     env.workflow("checkout").create(id="order-7", params={"order": 7})
     env.email("mail").send_raw("noreply@example.com", "a@example.com", mime_bytes)
+    env.vectorize("docs").query(embedding, top_k=3, filter={"genre": "doc"})
 
 Every method has an ``async`` twin in :mod:`opngw.aio` (``opngw.aio.from_env()`` or
 ``env.aio``). :class:`Invocations` answers cron fires, queue batches, received mail and
@@ -119,6 +120,14 @@ from .sqlite import (
     SQLiteValue,
     Statement,
     to_int,
+)
+from .vectorize import (
+    Vector,
+    VectorIndexInfo,
+    VectorizeIndex,
+    VectorMatch,
+    VectorMatches,
+    VectorMutation,
 )
 from .workflow_binding import (
     InstanceError,
@@ -250,6 +259,12 @@ __all__ = [
     "Undefined",
     "UnknownCallError",
     "UnsupportedError",
+    "Vector",
+    "VectorIndexInfo",
+    "VectorMatch",
+    "VectorMatches",
+    "VectorMutation",
+    "VectorizeIndex",
     "VersionListing",
     "WorkflowBinding",
     "WorkflowEntrypoint",

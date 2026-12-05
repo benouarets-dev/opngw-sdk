@@ -14,6 +14,7 @@ import {
   bindingNames,
   bucket,
   email,
+  vectorize,
   InstanceExistsError,
   InstanceFinishedError,
   InstanceNotFoundError,
@@ -48,7 +49,13 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
   test("discovery", async () => {
     env = await loadEnv({ vars: { OPNGW_BINDINGS_URL: url } })
     files = bucket("files", env)
-    expect(bindingNames(env).sort()).toEqual([
+    // mail and vectors are optional bindings of the test server (email, a vector store).
+    const optional = new Set(["mail", "vectors"])
+    expect(
+      bindingNames(env)
+        .filter((n) => !optional.has(n))
+        .sort(),
+    ).toEqual([
       "archive",
       "cache",
       "checkout",
@@ -603,6 +610,68 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
       ])
     }
     expect(() => workflow("config", env)).toThrow(WrongKindError)
+  })
+
+  test("vectorize (ADR-0126), when the server has a vector index vectors", async (ctx) => {
+    expect(() => vectorize("config", env)).toThrow(WrongKindError)
+    if (!bindingNames(env).includes("vectors")) return ctx.skip()
+    const index = vectorize("vectors", env)
+    const ids = ["ts-1", "ts-2", "ts-3"]
+    try {
+      const written = await index.upsert([
+        { id: "ts-1", values: [1, 0, 0], metadata: { genre: "ts-drama", n: 1 } },
+        {
+          id: "ts-2",
+          values: new Float32Array([0, 1, 0]),
+          namespace: "ts",
+          metadata: { genre: "ts-comedy" },
+        },
+        { id: "ts-3", values: [0, 0, 1], metadata: { genre: "ts-drama", n: 3 } },
+      ])
+      expect(written.count).toBe(3)
+      expect(Number(written.mutationId)).toBeGreaterThan(0)
+      expect((await index.insert([{ id: "ts-1", values: [0, 1, 0] }])).count).toBe(0)
+      const near = await index.query([1, 0.05, 0], {
+        topK: 1,
+        returnValues: true,
+        returnMetadata: "all",
+        filter: { genre: "ts-drama" },
+      })
+      expect(near.matches[0]).toMatchObject({
+        id: "ts-1",
+        values: [1, 0, 0],
+        metadata: { genre: "ts-drama", n: 1 },
+      })
+      expect(near.matches[0]!.score).toBeCloseTo(0.99875, 3)
+      const ranged = await index.query([0, 0, 1], {
+        topK: 5,
+        filter: { genre: "ts-drama", n: { $gte: 2 } },
+      })
+      expect(ranged.matches.map((m) => m.id)).toEqual(["ts-3"])
+      const indexed = await index.query([1, 0, 0], {
+        topK: 1,
+        filter: { genre: "ts-drama" },
+        returnMetadata: "indexed",
+      })
+      expect(indexed.matches[0]!.metadata).toEqual({ genre: "ts-drama" })
+      const spaced = await index.query([0, 1, 0], { namespace: "ts" })
+      expect(spaced.matches.map((m) => m.id)).toEqual(["ts-2"])
+      expect(
+        (await index.queryById("ts-3", { topK: 1, filter: { genre: { $in: ["ts-drama"] } } }))
+          .matches[0]!.id,
+      ).toBe("ts-3")
+      expect((await index.getByIds(["ts-2", "ts-none", "ts-1"])).map((v) => v.id)).toEqual([
+        "ts-2",
+        "ts-1",
+      ])
+      await expect(index.query([1, 0])).rejects.toBeInstanceOf(InvalidRequestError)
+      const info = await index.describe()
+      expect(info.dimensions).toBe(3)
+      expect(info.vectorCount).toBeGreaterThanOrEqual(3)
+    } finally {
+      const deleted = await index.deleteByIds(ids)
+      expect(deleted.ids?.sort()).toEqual(ids)
+    }
   })
 
   test("email (ADR-0108), when the server has an email binding mail", async (ctx) => {

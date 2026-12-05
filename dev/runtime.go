@@ -63,6 +63,15 @@ type Binding struct {
 	DestinationAddress string
 	// AllowedDestinationAddresses are the recipients an email binding allows; empty allows any.
 	AllowedDestinationAddresses []string
+
+	// Dimensions (1–1536) fix a vector index's dimensions (kind vectorize, opngw ADR-0126); 0
+	// lets the first write fix them. Metric is cosine (the default), euclidean or dot-product.
+	// MetadataIndexes are the manifest's metadata indexes, property (a dot path) to type
+	// (string, number or boolean): what a query's returnMetadata "indexed" returns. Vectors are
+	// kept in the state database and searched exhaustively.
+	Dimensions      int
+	Metric          string
+	MetadataIndexes map[string]string
 }
 
 // Consumer is a queue's consumer (the manifest's triggers.queues entry).
@@ -111,6 +120,8 @@ type binding struct {
 	engine *WorkflowEngine
 	// mailbox keeps an email binding's messages.
 	mailbox *mailbox
+	// vectors are a vector index's settings.
+	vectors *vectorIndex
 }
 
 func (b *binding) queueSettings() queueSettings {
@@ -126,9 +137,10 @@ func (b *binding) queueSettings() queueSettings {
 
 // Runtime is a local opngw for development and tests: SQLite bindings on files or in memory, a
 // bucket with conditions, ranges, metadata and versions, KV with expiration, queues with
-// consumers, retries and dead-letter queues, a workflow engine, cron, service and PostgreSQL
-// bindings, all behind a bindings RPC server, so the SDK in this process ([Runtime.Env]), any
-// other SDK, or a container (OPNGW_BINDINGS_URL from [Runtime.Environ]) uses it unchanged.
+// consumers, retries and dead-letter queues, a workflow engine, cron, service, PostgreSQL,
+// email and vector index bindings, all behind a bindings RPC server, so the SDK in this process
+// ([Runtime.Env]), any other SDK, or a container (OPNGW_BINDINGS_URL from [Runtime.Environ]) uses
+// it unchanged.
 type Runtime struct {
 	opts     Options
 	clock    *Clock
@@ -232,6 +244,12 @@ func (r *Runtime) add(name string, b Binding) error {
 			return err
 		}
 		nb.mailbox = newMailbox()
+	case opngw.KindVectorize:
+		ix, err := newVectorIndex(name, b)
+		if err != nil {
+			return err
+		}
+		nb.vectors = ix
 	case opngw.KindBucket, opngw.KindKV, opngw.KindQueue, opngw.KindService, opngw.KindPostgres:
 	default:
 		return fmt.Errorf("dev: binding %s: kind %q is not served by the dev runtime", name, b.Kind)
@@ -286,6 +304,12 @@ func (r *Runtime) discovery() map[string]any {
 		entry := map[string]any{"kind": b.config.Kind}
 		if b.config.Kind == opngw.KindWorkflow {
 			entry["workflow"] = b.engine.name
+		}
+		if b.config.Kind == opngw.KindVectorize {
+			entry["dimensions"], entry["metric"] = nil, b.vectors.metric
+			if b.vectors.dimensions != 0 {
+				entry["dimensions"] = b.vectors.dimensions
+			}
 		}
 		out[name] = entry
 	}

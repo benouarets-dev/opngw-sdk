@@ -38,7 +38,7 @@ import type { WireEmailSent, WireEmailView } from "./email-binding.js"
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 export type BindingKind =
-  "sqlite" | "bucket" | "postgres" | "service" | "kv" | "queue" | "workflow" | "email"
+  "sqlite" | "bucket" | "postgres" | "service" | "kv" | "queue" | "workflow" | "email" | "vectorize"
 
 /** `GET /v1/bindings`. */
 export interface BindingsListing {
@@ -811,6 +811,34 @@ export class BindingsRpc {
     const url = `${this.baseUrl}/v1/email/${encodeURIComponent(name)}/messages/${encodeURIComponent(id)}`
     const res = await this.expectOk(await this.call(url, {}, ctx), ctx)
     return (await res.json()) as WireEmailView
+  }
+
+  // --- Vector indexes (ADR-0126) -----------------------------------------------------------
+
+  /** `POST /v1/vectorize/{name}/{op}` with the call's JSON; the answer's JSON. */
+  async vectorizeCall(name: string, op: string, body: Record<string, unknown>): Promise<unknown> {
+    const ctx = `vectorize ${name}`
+    const res = await this.expectOk(
+      await this.call(
+        `${this.baseUrl}/v1/vectorize/${encodeURIComponent(name)}/${op}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        ctx,
+      ),
+      ctx,
+    )
+    return res.json()
+  }
+
+  /** `GET /v1/vectorize/{name}`: dimensions, metric, vector count, last mutation. */
+  async vectorizeDescribe(name: string): Promise<unknown> {
+    const ctx = `vectorize ${name}`
+    const url = `${this.baseUrl}/v1/vectorize/${encodeURIComponent(name)}`
+    const res = await this.expectOk(await this.call(url, {}, ctx), ctx)
+    return res.json()
   }
 
   // --- Services -----------------------------------------------------------------------------

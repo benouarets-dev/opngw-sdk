@@ -1,8 +1,10 @@
 //! A local opngw for development and tests (feature `dev`): SQLite bindings on files or in
 //! memory, buckets with conditions, ranges, metadata and versions, KV with expiration, queues
 //! with consumers, retries and dead-letter queues, a workflow engine, cron, service and
-//! PostgreSQL bindings, email bindings that keep their messages as `.eml` files, all behind a bindings RPC server (version 1), so the SDK in this process
-//! ([`Runtime::env`]), any other SDK, or a container ([`Runtime::environ`]) uses it unchanged.
+//! PostgreSQL bindings, email bindings that keep their messages as `.eml` files, vector indexes
+//! like Vectorize (exhaustive search), all behind a bindings RPC server (version 1), so the SDK
+//! in this process ([`Runtime::env`]), any other SDK, or a container ([`Runtime::environ`]) uses
+//! it unchanged.
 //!
 //! The state lives in one SQLite database (`<dir>/state.sqlite`, or memory), with the same
 //! tables as the dev runtimes of the other SDKs, so one state file serves them all.
@@ -40,6 +42,7 @@ mod runtime;
 mod server;
 mod sqlite;
 mod state;
+mod vectorize;
 mod workflows;
 
 pub use cron::Cron;

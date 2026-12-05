@@ -18,10 +18,11 @@ use crate::queue::Queue;
 use crate::rpc::{Call, Transport, decode_json, send_ok};
 use crate::service::Service;
 use crate::sqlite::Sqlite;
+use crate::vectorize::VectorizeIndex;
 use crate::workflow_binding::WorkflowBinding;
 
 /// The kinds of bindings this SDK knows; a newer runner may send others.
-pub const KINDS: [&str; 9] = [
+pub const KINDS: [&str; 10] = [
     "sqlite",
     "bucket",
     "postgres",
@@ -31,6 +32,7 @@ pub const KINDS: [&str; 9] = [
     "workflow",
     "durable_object",
     "email",
+    "vectorize",
 ];
 
 /// How one binding is reached: an entry of `OPNGW_BINDINGS`.
@@ -41,7 +43,7 @@ pub const KINDS: [&str; 9] = [
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct BindingConfig {
     /// `sqlite`, `bucket`, `postgres`, `service`, `kv`, `queue`, `workflow`, `durable_object`,
-    /// `email`.
+    /// `email`, `vectorize`.
     pub kind: String,
     /// Overrides the bindings RPC endpoint (`OPNGW_BINDINGS_URL`) for this binding.
     pub url: Option<String>,
@@ -507,6 +509,15 @@ impl Env {
             self.clone(),
             name,
             self.binding(name, "email")?,
+        ))
+    }
+
+    /// The vector index of that name (opngw ADR-0126, like a Cloudflare Vectorize binding).
+    pub fn vectorize(&self, name: &str) -> Result<VectorizeIndex> {
+        Ok(VectorizeIndex::new(
+            self.clone(),
+            name,
+            self.binding(name, "vectorize")?,
         ))
     }
 

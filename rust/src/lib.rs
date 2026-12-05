@@ -16,6 +16,7 @@
 //! env.workflow("checkout")?.create(CreateOptions::id("order-7")).await?;
 //! env.email("mail")?.send(opngw::EmailMessageBuilder::new("noreply@example.com", "Hi").to("ada@example.org").text("Hello")).await?;
 //! let dsn = env.postgres("db")?.connection_string(opngw::postgres::Role::App).await?;
+//! let found = env.vectorize("docs")?.query(&[0.1, 0.2, 0.3], &Default::default()).await?;
 //! # Ok(()) }
 //! ```
 //!
@@ -49,6 +50,7 @@ pub mod sqlite;
 #[cfg(feature = "tower")]
 pub mod tower;
 mod util;
+pub mod vectorize;
 pub mod workflow_binding;
 pub mod workflows;
 
@@ -63,6 +65,10 @@ pub use crate::email_binding::{
 pub use crate::env::{BindingConfig, Env, EnvBuilder, KINDS, parse_bindings, password_variable};
 pub use crate::error::{BoxError, Error, ErrorKind, OptionalExt, Result};
 pub use crate::invocations::{InvocationResponse, Invocations, ScheduledController, is_invocation};
+pub use crate::vectorize::{
+    ReturnMetadata, Vector, VectorIndexInfo, VectorMatch, VectorMatches, VectorMutation,
+    VectorQuery, VectorizeIndex,
+};
 pub use ::http;
 pub use bytes::Bytes;
 

@@ -14,8 +14,9 @@ import (
 	_ "modernc.org/sqlite" // the "sqlite" driver
 )
 
-// stateSchema holds buckets (every version of every object), KV namespaces and queues. The same
-// tables in every SDK's dev runtime, so one state file serves them all.
+// stateSchema holds buckets (every version of every object), KV namespaces, queues and vector
+// indexes (vectors as little-endian 32-bit floats). The same tables in every SDK's dev runtime,
+// so one state file serves them all.
 const stateSchema = `
 CREATE TABLE IF NOT EXISTS objects (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -32,6 +33,12 @@ CREATE TABLE IF NOT EXISTS messages (
   body BLOB NOT NULL, content_type TEXT NOT NULL, attempts INTEGER NOT NULL,
   enqueued_at INTEGER NOT NULL, visible_at INTEGER NOT NULL, lease TEXT, lease_until INTEGER);
 CREATE INDEX IF NOT EXISTS messages_queue ON messages (queue, visible_at, seq);
+CREATE TABLE IF NOT EXISTS vector_indexes (
+  name TEXT PRIMARY KEY, dimensions INTEGER, mutation INTEGER NOT NULL DEFAULT 0,
+  processed_at INTEGER);
+CREATE TABLE IF NOT EXISTS vectors (
+  vector_index TEXT NOT NULL, id TEXT NOT NULL, namespace TEXT, vector BLOB NOT NULL,
+  metadata TEXT, PRIMARY KEY (vector_index, id));
 `
 
 // state is the runtime's store of buckets, KV and queues: one SQLite database, in memory or in

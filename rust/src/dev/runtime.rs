@@ -38,7 +38,8 @@ pub type ServiceHandler = Arc<
 /// One binding of the dev runtime.
 #[derive(Clone, Default)]
 pub struct Binding {
-    /// `sqlite`, `bucket`, `kv`, `queue`, `workflow`, `service`, `postgres` or `email`.
+    /// `sqlite`, `bucket`, `kv`, `queue`, `workflow`, `service`, `postgres`, `email` or
+    /// `vectorize`.
     pub kind: String,
     /// SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`.
     pub file: Option<PathBuf>,
@@ -70,6 +71,14 @@ pub struct Binding {
     /// Email: the recipients allowed (`allowed_destination_addresses`); excludes
     /// `destination_address`.
     pub allowed_destination_addresses: Vec<String>,
+    /// Vector index (opngw ADR-0126): 1–1536 dimensions, or `None` to let the first write fix
+    /// them.
+    pub dimensions: Option<usize>,
+    /// Vector index: `cosine` (the default), `euclidean` or `dot-product`.
+    pub metric: Option<String>,
+    /// Vector index: the manifest's metadata indexes, property (a dot path) to type (`string`,
+    /// `number` or `boolean`): what `ReturnMetadata::Indexed` returns.
+    pub metadata_indexes: BTreeMap<String, String>,
 }
 
 impl fmt::Debug for Binding {
@@ -82,6 +91,8 @@ impl fmt::Debug for Binding {
             .field("workflow", &self.workflow)
             .field("target", &self.target)
             .field("handler", &self.handler.is_some())
+            .field("dimensions", &self.dimensions)
+            .field("metric", &self.metric)
             .finish_non_exhaustive()
     }
 }
@@ -124,9 +135,9 @@ pub struct Consumer {
 /// Options of [`Runtime::start`].
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    /// Keeps the state (`state.sqlite` for buckets, KV and queues; `<name>.sqlite` per SQLite
-    /// binding) across runs; `None` keeps everything in memory. Workflow instances always live
-    /// in memory.
+    /// Keeps the state (`state.sqlite` for buckets, KV, queues and vectors; `<name>.sqlite` per
+    /// SQLite binding) across runs; `None` keeps everything in memory. Workflow instances always
+    /// live in memory.
     pub dir: Option<PathBuf>,
     /// The bindings by name.
     pub bindings: BTreeMap<String, Binding>,
@@ -297,6 +308,9 @@ impl Runtime {
                         )));
                     }
                 }
+                "vectorize" => {
+                    super::vectorize::check_binding(name, b).map_err(config_error)?;
+                }
                 "workflow" | "bucket" | "kv" | "queue" | "service" | "postgres" => {}
                 other => {
                     return Err(config_error(format!(
@@ -410,6 +424,10 @@ impl Runtime {
             let mut entry = json!({ "kind": b.config.kind });
             if let Some(e) = &b.engine {
                 entry["workflow"] = json!(e.name());
+            }
+            if b.config.kind == "vectorize" {
+                entry["dimensions"] = json!(b.config.dimensions);
+                entry["metric"] = json!(b.config.metric.as_deref().unwrap_or("cosine"));
             }
             out.insert(name.clone(), entry);
         }

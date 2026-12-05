@@ -7,7 +7,8 @@ package integration
 // (PostgreSQL), payments (a service binding to an echo server), down (a service binding
 // without a target), config (a KV namespace), jobs and jobs-dlq (queues; nothing pushes to
 // consumers there), checkout (a workflow binding to a stand-in of the control plane, whose
-// status answers carry the params and events as the output).
+// status answers carry the params and events as the output); in some setups also mail (an email
+// binding) and vectors (a vector index: 3 dimensions, cosine, a metadata index on genre).
 
 import (
 	"bytes"
@@ -66,7 +67,8 @@ func codeOf(err error) string {
 
 func TestContractDiscoveryAndCalls(t *testing.T) {
 	env := contractEnv(t, nil)
-	names := env.Names()
+	// mail (an email binding) and vectors (a vector index) are there in some setups only.
+	names := slices.DeleteFunc(env.Names(), func(n string) bool { return n == "mail" || n == "vectors" })
 	if !slices.Equal(names, []string{"archive", "cache", "checkout", "config", "db", "down", "files", "gone", "jobs", "jobs-dlq", "payments"}) {
 		t.Fatalf("names = %v", names)
 	}
@@ -847,4 +849,137 @@ func TestContractEmail(t *testing.T) {
 			t.Errorf("POST %s = %d %q, want %d %q", c.path, res.StatusCode, res.Header.Get("x-opngw-error"), c.status, c.code)
 		}
 	}
+}
+
+// TestContractVectorize runs the vector index calls (ADR-0126) when the test server has a vector
+// index named vectors (3 dimensions, cosine, a metadata index on genre). Every SDK's suite uses
+// the same index, so this one touches only ids go-…, filters on lang = go and cleans up.
+func TestContractVectorize(t *testing.T) {
+	env := contractEnv(t, nil)
+	ctx := context.Background()
+	if _, err := env.Vectorize("config"); !errors.Is(err, opngw.ErrWrongKind) {
+		t.Fatalf("kind: %v", err)
+	}
+	if kind, ok := env.Kind("vectors"); !ok || kind != opngw.KindVectorize {
+		t.Skip("the test server has no vector index vectors")
+	}
+	index, err := env.Vectorize("vectors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := []string{"go-1", "go-2", "go-3", "go-4", "go-5"}
+	t.Cleanup(func() { _, _ = index.DeleteByIDs(context.Background(), all) })
+	mine := map[string]any{"lang": "go"}
+	m, err := index.Upsert(ctx, []opngw.Vector{
+		{ID: "go-1", Values: []float32{1, 0, 0}, Namespace: "go-a", Metadata: map[string]any{"genre": "doc", "year": 2001, "lang": "go"}},
+		{ID: "go-2", Values: []float32{0.9, 0.1, 0}, Metadata: map[string]any{"genre": "news", "year": 2005, "lang": "go"}},
+		{ID: "go-3", Values: []float32{0, 1, 0}, Namespace: "go-b", Metadata: map[string]any{"genre": "doc", "year": 1999, "lang": "go"}},
+		{ID: "go-4", Values: []float32{0, 0, 1}, Metadata: map[string]any{"lang": "go"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Count != 4 || !slices.Equal(m.IDs, all[:4]) || m.MutationID == "" {
+		t.Fatalf("upsert = %+v", m)
+	}
+	m2, err := index.Insert(ctx, []opngw.Vector{
+		{ID: "go-1", Values: []float32{0, 0, 1}},
+		{ID: "go-5", Values: []float32{0.5, 0.5, 0}, Metadata: map[string]any{"lang": "go"}},
+	})
+	if err != nil || m2.Count != 1 || !slices.Equal(m2.IDs, []string{"go-5"}) || m2.MutationID == m.MutationID {
+		t.Fatalf("insert = %+v, %v", m2, err)
+	}
+	found, err := index.Query(ctx, []float32{1, 0, 0}, opngw.VectorQuery{TopK: 3, Filter: mine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.Count != 3 || len(found.Matches) != 3 || found.Matches[0].ID != "go-1" || found.Matches[1].ID != "go-2" ||
+		found.Matches[2].ID != "go-5" || math.Abs(found.Matches[0].Score-1) > 1e-5 || found.Matches[0].Score < found.Matches[1].Score {
+		t.Fatalf("query = %+v", found)
+	}
+	if found.Matches[0].Values != nil || found.Matches[0].Metadata != nil || found.Matches[0].Namespace != "go-a" {
+		t.Fatalf("query without values or metadata = %+v", found.Matches[0])
+	}
+	matchIDs := func(found opngw.VectorMatches) []string {
+		out := []string{}
+		for _, m := range found.Matches {
+			out = append(out, m.ID)
+		}
+		return out
+	}
+	found, err = index.Query(ctx, []float32{1, 0, 0}, opngw.VectorQuery{TopK: 10, Filter: map[string]any{"lang": "go", "genre": "doc"}})
+	if err != nil || !slices.Equal(matchIDs(found), []string{"go-1", "go-3"}) {
+		t.Fatalf("filter genre = %v, %v", matchIDs(found), err)
+	}
+	found, err = index.Query(ctx, []float32{1, 0, 0}, opngw.VectorQuery{TopK: 10, Filter: map[string]any{"lang": "go", "year": map[string]any{"$gte": 2000}}})
+	if err != nil || !slices.Equal(matchIDs(found), []string{"go-1", "go-2"}) {
+		t.Fatalf("filter year = %v, %v", matchIDs(found), err)
+	}
+	found, err = index.Query(ctx, []float32{1, 0, 0}, opngw.VectorQuery{TopK: 10, Filter: map[string]any{"lang": "go", "genre": map[string]any{"$ne": "doc"}}})
+	// go-4 and go-5 have no genre: a missing key matches $ne.
+	if err != nil || !slices.Equal(matchIDs(found), []string{"go-2", "go-5", "go-4"}) {
+		t.Fatalf("filter $ne = %v, %v", matchIDs(found), err)
+	}
+	found, err = index.Query(ctx, []float32{1, 0, 0}, opngw.VectorQuery{Namespace: "go-b", ReturnValues: true, ReturnMetadata: "all"})
+	if err != nil || len(found.Matches) != 1 || found.Matches[0].ID != "go-3" || !slices.Equal(found.Matches[0].Values, []float32{0, 1, 0}) ||
+		found.Matches[0].Metadata["genre"] != "doc" || found.Matches[0].Metadata["year"] != 1999.0 || found.Matches[0].Namespace != "go-b" {
+		t.Fatalf("namespace = %+v, %v", found, err)
+	}
+	found, err = index.Query(ctx, []float32{1, 0, 0}, opngw.VectorQuery{TopK: 1, Filter: mine, ReturnMetadata: "indexed"})
+	if err != nil || len(found.Matches) != 1 || found.Matches[0].ID != "go-1" || !reflectEqual(found.Matches[0].Metadata, map[string]any{"genre": "doc"}) {
+		t.Fatalf("indexed metadata = %+v, %v", found, err)
+	}
+	found, err = index.QueryByID(ctx, "go-3", opngw.VectorQuery{TopK: 1, Filter: mine})
+	if err != nil || len(found.Matches) != 1 || found.Matches[0].ID != "go-3" || math.Abs(found.Matches[0].Score-1) > 1e-5 {
+		t.Fatalf("queryById = %+v, %v", found, err)
+	}
+	if found, err = index.QueryByID(ctx, "go-missing", opngw.VectorQuery{}); err != nil || found.Count != 0 {
+		t.Fatalf("queryById unknown = %+v, %v", found, err)
+	}
+	got, err := index.GetByIDs(ctx, []string{"go-3", "go-missing", "go-1"})
+	if err != nil || len(got) != 2 || got[0].ID != "go-3" || got[1].ID != "go-1" || !slices.Equal(got[1].Values, []float32{1, 0, 0}) ||
+		got[1].Namespace != "go-a" || got[1].Metadata["genre"] != "doc" {
+		t.Fatalf("getByIds = %+v, %v", got, err)
+	}
+	m3, err := index.DeleteByIDs(ctx, []string{"go-4", "go-missing"})
+	if err != nil || m3.Count != 1 || !slices.Equal(m3.IDs, []string{"go-4"}) {
+		t.Fatalf("deleteByIds = %+v, %v", m3, err)
+	}
+	info, err := index.Describe(ctx)
+	if err != nil || info.Dimensions != 3 || info.Metric != opngw.VectorCosine || info.VectorCount < 4 ||
+		info.ProcessedUpToMutation < 3 || info.ProcessedUpToDatetime <= 0 {
+		t.Fatalf("describe = %+v, %v", info, err)
+	}
+	if _, err := index.Query(ctx, []float32{1, 0}, opngw.VectorQuery{}); !errors.Is(err, opngw.ErrInvalid) {
+		t.Fatalf("wrong dimensions: %v", err)
+	}
+	if _, err := index.Upsert(ctx, []opngw.Vector{{ID: "go-1", Values: []float32{1, 0}}}); !errors.Is(err, opngw.ErrInvalid) {
+		t.Fatalf("wrong dimensions: %v", err)
+	}
+	if _, err := index.Query(ctx, []float32{1, 0, 0}, opngw.VectorQuery{Filter: map[string]any{"genre": map[string]any{"$eq": "a", "$ne": "b"}}}); !errors.Is(err, opngw.ErrInvalid) {
+		t.Fatalf("invalid filter: %v", err)
+	}
+	for _, c := range []struct {
+		path   string
+		status int
+		code   string
+	}{
+		{"/v1/vectorize/config/query", 409, "wrong_kind"},
+		{"/v1/vectorize/nope/query", 404, "binding_not_found"},
+	} {
+		res, err := http.Post(rpcURL(t)+c.path, "application/json", strings.NewReader(`{"vector":[1,0,0]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != c.status || res.Header.Get("x-opngw-error") != c.code {
+			t.Errorf("POST %s = %d %q, want %d %q", c.path, res.StatusCode, res.Header.Get("x-opngw-error"), c.status, c.code)
+		}
+	}
+}
+
+func reflectEqual(a, b map[string]any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
 }

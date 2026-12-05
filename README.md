@@ -24,7 +24,9 @@ Every SDK also has:
 - **A dev runtime** for development and tests: SQLite bindings on files or in memory (D1's
   semantics), buckets with conditions, ranges, metadata and versions, KV with expiration, queues
   with consumers, retries and a dead-letter queue, a workflow engine, cron, service,
-  PostgreSQL and email bindings (messages kept as `.eml` files), behind a bindings RPC server that other SDKs and containers use too
+  PostgreSQL and email bindings (messages kept as `.eml` files), vector indexes like Vectorize
+  (exhaustive search with the proxy's scores and filters), behind a bindings RPC server that
+  other SDKs and containers use too
   (`@opngw/sdk/dev`, the Go module `github.com/benouarets-dev/opngw-sdk/dev`, `opngw.dev`,
   Rust feature `dev`).
 - **Bucket versions** (opngw ADR-0107): get, head and delete by version id, the version listing.
@@ -41,6 +43,7 @@ const carts = await env.cache.prepare("select * from carts where id = ?").bind(i
 await env.files.put(`receipts/${id}.pdf`, body) // bucket, like R2
 const pool = new pg.Pool({ connectionString: (await env.db.info()).connectionString }) // PostgreSQL, like Hyperdrive
 await env.mail.send({ from: "noreply@example.com", to: "a@example.org", subject: "Hi", text: "Hello" }) // email, Cloudflare's send_email (ADR-0117)
+const { matches } = await env.docs.query(embedding, { topK: 3, filter: { genre: "doc" } }) // vector index, like Vectorize (ADR-0126)
 ```
 
 Durable Objects (opngw ADR-0091, ADR-0121): isolates keep workerd's namespace binding
@@ -102,6 +105,10 @@ status, err := instance.Status(ctx) // status.Status, status.Output; Pause/Resum
 mail, err := env.Email("mail") // Cloudflare's send_email (ADR-0117); refusals: errors.Is(err, opngw.ErrEmail), Code "E_…"
 sent, err := mail.Send(ctx, &opngw.EmailMessageBuilder{From: opngw.EmailAddress{Email: "noreply@example.com"}, To: opngw.Addresses("a@example.org"), Subject: "Hi", Text: "Hello"}) // sent.MessageID
 delivery, err := mail.Status(ctx, sent.ID) // SendRaw for a MIME message; ErrRejected, ErrRateLimited
+
+docs, err := env.Vectorize("docs") // a vector index like Cloudflare Vectorize (ADR-0126)
+_, err = docs.Upsert(ctx, []opngw.Vector{{ID: "a", Values: embedding, Metadata: map[string]any{"genre": "doc"}}})
+found, err := docs.Query(ctx, embedding, opngw.VectorQuery{TopK: 3, Filter: map[string]any{"genre": "doc"}, ReturnMetadata: "all"})
 
 counters, err := env.DurableObject("counters") // Durable Objects in isolates or class hosts (ADR-0121)
 res, err := counters.GetByName("lobby").Call(ctx, "increment", 1) // *opngw.ObjectError when it threw
@@ -222,6 +229,7 @@ env.kv("config").put("flags", "{}", expiration_ttl=3600)
 env.queue("jobs").send({"order": 7})
 env.workflow("checkout").create(id="order-7", params={"order": 7})
 env.email("mail").send(opngw.EmailMessageBuilder(from_="noreply@example.com", to="a@example.org", subject="Hi", text="Hello"))
+env.vectorize("docs").query(embedding, top_k=3, filter={"genre": "doc"})  # like Vectorize (ADR-0126)
 env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})
 
 app = opngw.Invocations(scheduled=clean_up, queue=ship, workflow=checkout).asgi(fastapi_app)
@@ -248,6 +256,7 @@ env.kv("config")?.put("flags", "{}", Default::default()).await?;
 env.queue("jobs")?.send_json(&json!({"order": 7})).await?;
 env.workflow("checkout")?.create(CreateOptions::id("order-7")).await?;
 env.email("mail")?.send(EmailMessageBuilder::new("noreply@example.com", "Hi").to("a@example.org").text("Hello")).await?; // Cloudflare's send_email
+let found = env.vectorize("docs")?.query(&embedding, &VectorQuery { top_k: Some(3), ..Default::default() }).await?; // like Vectorize
 let res = env.service("payments")?.fetch(http::Request::post("http://payments/charges").body(body)?).await?;
 
 let app = axum::Router::new().route("/", get(home)).layer(invocations.layer()); // feature "tower"

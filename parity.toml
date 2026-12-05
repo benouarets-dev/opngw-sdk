@@ -35,10 +35,10 @@ rs = { file = "rust/src/env.rs", symbols = ["Env.discover"] }
 
 [features.binding-accessors]
 description = "One accessor per kind; a missing binding is binding_not_found, another kind wrong_kind"
-ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service", "email"] }
-go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email"] }
-py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email"] }
-rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email"] }
+ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service", "email", "vectorize"] }
+go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go", "vectorize.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize"] }
+py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize"] }
+rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize"] }
 
 [features.version]
 description = "The SDK's version, the same in every language (one tag releases all)"
@@ -223,6 +223,15 @@ ts = { files = ["js/sdk/src/email-binding.ts", "js/sdk/src/email.ts"], symbols =
 go = { file = "email_binding.go", symbols = ["EmailBinding.Send", "EmailBinding.SendRaw", "EmailBinding.Status", "OutgoingMessage", "EmailMessageBuilder", "EmailAddress", "Addresses", "Attachment", "DispositionAttachment", "DispositionInline", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
 py = { files = ["python/src/opngw/email_binding.py", "python/src/opngw/aio.py"], symbols = ["EmailBinding.send", "EmailBinding.send_raw", "EmailBinding.status", "AsyncEmailBinding.send", "AsyncEmailBinding.send_raw", "AsyncEmailBinding.status", "EmailMessageBuilder", "EmailAddress", "Attachment", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
 rs = { file = "rust/src/email_binding.rs", symbols = ["EmailBinding.send", "EmailBinding.send_raw", "EmailBinding.status", "OutgoingMessage", "EmailMessageBuilder", "EmailAddress", "Attachment", "Disposition", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
+
+# --- vector indexes -----------------------------------------------------------------------------
+
+[features.vectorize]
+description = "Vector indexes like Cloudflare Vectorize (opngw ADR-0126 §5–§8): insert, upsert, query by vector or id (topK, namespace, values, metadata none/indexed/all, metadata filters), getByIds, deleteByIds, describe; Vectorize's limits checked before a call"
+ts = { file = "js/sdk/src/vectorize.ts", symbols = ["VectorizeIndex.describe", "VectorizeIndex.query", "VectorizeIndex.queryById", "VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.deleteByIds", "VectorizeIndex.getByIds", "VectorizeVector", "VectorizeMatch", "VectorizeMatches", "VectorizeQueryOptions", "VectorizeAsyncMutation", "VectorizeIndexInfo", "VectorizeMetadataFilter"] }
+go = { file = "vectorize.go", symbols = ["VectorizeIndex.Insert", "VectorizeIndex.Upsert", "VectorizeIndex.Query", "VectorizeIndex.QueryByID", "VectorizeIndex.GetByIDs", "VectorizeIndex.DeleteByIDs", "VectorizeIndex.Describe", "Vector", "VectorQuery", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
+py = { files = ["python/src/opngw/vectorize.py", "python/src/opngw/aio.py"], symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.query_by_id", "VectorizeIndex.get_by_ids", "VectorizeIndex.delete_by_ids", "VectorizeIndex.describe", "AsyncVectorizeIndex.insert", "AsyncVectorizeIndex.upsert", "AsyncVectorizeIndex.query", "AsyncVectorizeIndex.query_by_id", "AsyncVectorizeIndex.get_by_ids", "AsyncVectorizeIndex.delete_by_ids", "AsyncVectorizeIndex.describe", "Vector", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
+rs = { file = "rust/src/vectorize.rs", symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.query_by_id", "VectorizeIndex.get_by_ids", "VectorizeIndex.delete_by_ids", "VectorizeIndex.describe", "Vector", "VectorQuery", "ReturnMetadata", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 
 # --- writing workflows --------------------------------------------------------------------------
 
@@ -425,6 +434,13 @@ go = { files = ["dev/runtime.go", "dev/email.go", "dev/email_send.go"], symbols 
 py = { file = "python/src/opngw/dev.py", symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime._rpc_email", "Runtime._send_email", "_check_headers"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/email.rs", "rust/src/dev/email_send.rs"], symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime.serve_email", "Runtime.send_cloudflare", "check_headers"] }
 
+[features.vectorize-dev]
+description = "The dev runtime's vector indexes (opngw ADR-0126 §8): the binding's dimensions (or the first write's), metric and metadata indexes, exhaustive search with the proxy's scores, metadata filters and limits, vectors kept in the state database"
+ts = { file = "js/sdk/src/dev/vectorize.ts", symbols = ["DevVectorIndex.insert", "DevVectorIndex.upsert", "DevVectorIndex.query", "DevVectorIndex.getByIds", "DevVectorIndex.deleteByIds", "DevVectorIndex.describe"] }
+go = { files = ["dev/runtime.go", "dev/vectorize.go"], symbols = ["Binding.Dimensions", "Binding.Metric", "Binding.MetadataIndexes", "Runtime.serveVectorize", "compileFilter", "vectorDistance", "indexedMetadata"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime._rpc_vectorize", "_compile_filter", "_distance", "_indexed"] }
+rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/vectorize.rs"], symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime.serve_vectorize", "compile_filter", "distance", "indexed"] }
+
 # --- public names that are no feature of their own ---------------------------------------------
 
 [coverage.ts.ignore]
@@ -436,6 +452,11 @@ WORKFLOW_MAX_BATCH = "limit constant"
 WORKFLOW_MAX_EVENT_TYPE = "limit constant"
 WORKFLOW_MAX_ID = "limit constant"
 WORKFLOW_MAX_JSON = "limit constant"
+VECTORIZE_MAX_BATCH = "limit constant"
+VECTORIZE_MAX_DIMENSIONS = "limit constant"
+VECTORIZE_MAX_IDS = "limit constant"
+VECTORIZE_MAX_TOP_K = "limit constant"
+VECTORIZE_MAX_TOP_K_WITH_DATA = "limit constant"
 SqliteBinding = "covered through its methods"
 
 [coverage.go.ignore]
