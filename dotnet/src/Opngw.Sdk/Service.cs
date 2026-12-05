@@ -131,7 +131,8 @@ public sealed class Service
         BaseAddress = new Uri("http://" + (Uri.CheckHostName(Name) == UriHostNameType.Dns ? Name : "service") + "/"),
     };
 
-    private static string PathAndQuery(Uri? uri)
+    /// <summary>The path and query of a request's URI as it goes out (<c>/</c> without one).</summary>
+    internal static string PathAndQuery(Uri? uri)
     {
         if (uri is null)
         {

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <PackageId>Opngw.Sdk.AspNetCore</PackageId>
+    <RootNamespace>Opngw.Sdk.AspNetCore</RootNamespace>
+    <Description>opngw's invocations (cron fires, queue batches, received mail, workflow calls) and the identity header in front of an ASP.NET Core application.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Public members should carry XML docs; missing ones do not fail the build. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Opngw.Sdk/Opngw.Sdk.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

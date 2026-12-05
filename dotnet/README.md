@@ -156,6 +156,106 @@ number (`ImagesCode`, `Message` reads `IMAGES_TRANSFORM_ERROR <code>: <message>`
 quick action's failure envelope throws with Cloudflare's code as a string (`"2001"`) and the HTTP
 status; `too_many_sessions` is a `RateLimitedException`.
 
+## Invocations, workflows and received mail
+
+opngw calls a component on its own port, never through a route, with
+`authorization: Bearer $OPNGW_INVOCATION_TOKEN`: cron fires (`POST /.opngw/v1/scheduled`), queue
+batches (`/queue`), received mail (`/email`) and workflow calls (`/workflow`). `Invocations`
+answers them; `Opngw.Sdk.AspNetCore` puts it in front of an ASP.NET Core application:
+
+```csharp
+using Opngw.Sdk;
+using Opngw.Sdk.AspNetCore;
+
+var app = WebApplication.CreateBuilder(args).Build();
+app.UseOpngwInvocations(new Invocations
+{
+    Scheduled = (controller, ct) => CleanUpAsync(controller.Cron, ct),   // 200 {"ok": true}, 500 when it throws
+    Queue = async (batch, ct) =>                                           // undecided messages: acked when it
+    {                                                                      // returns, retried when it throws
+        foreach (var message in batch.Messages) { await ShipAsync(message.Json<Order>(), ct); }
+    },
+    Email = (message, ct) =>
+    {
+        if (message.Auth.Dmarc == "fail") { message.SetReject("DMARC failed"); return Task.CompletedTask; }
+        message.Forward("support@example.net", new Dictionary<string, string> { ["X-Ticket"] = "42" });
+        message.Reply(new EmailReply { Subject = $"Re: {message.Subject}", Text = "Thanks, got it." });
+        return Task.CompletedTask;
+    },
+    Workflow = new Checkout(env),                                          // or Workflows by name
+});
+app.MapGet("/", () => "hello");
+app.Run();
+// Elsewhere: await invocations.HandleAsync(new InvocationRequest(method, path, headers, body)) (null: not one)
+```
+
+A workflow (opngw ADR-0087) is replayed from the start on every call: recorded steps return their
+output without running again, new steps run until the first one that sleeps, waits or fails.
+Keep side effects and anything non-deterministic inside steps.
+
+```csharp
+sealed class Checkout(Env env) : WorkflowEntrypoint(env)
+{
+    public override async Task<object?> RunAsync(WorkflowEvent workflowEvent, WorkflowStep workflowStep)
+    {
+        var order = workflowEvent.Decode<Order>()!;
+        var reservation = await workflowStep.DoAsync("reserve", ct => ReserveAsync(order, ct));
+        await workflowStep.SleepAsync("cool-off", TimeSpan.FromMinutes(10));
+        try
+        {
+            var approval = await workflowStep.WaitForEventAsync("approval", "approved", TimeSpan.FromDays(1));
+        }
+        catch (WorkflowStepException error) when (error.IsTimeout) { return "expired"; }
+        return await workflowStep.DoAsync("pay", () => PayAsync(reservation), new StepConfig
+        {
+            Retries = new RetryConfig { Limit = 5, Delay = TimeSpan.FromSeconds(30), Backoff = WorkflowBackoff.Linear },
+            Timeout = TimeSpan.FromMinutes(1),
+        });
+    }
+}
+```
+
+`NonRetryableException` fails a step without retries; a step out of retries throws
+`WorkflowStepException` at its place in every later call. Outputs go through `System.Text.Json`
+(`WorkflowRunOptions.JsonOptions`), at most 1 MiB each; a call answers with at most 256 KiB of new
+output and 1 MiB in all, the rest runs in the next call. `WorkflowRunner.RunAsync(workflow, body,
+new WorkflowRunOptions { Clock = … })` answers one call directly. A suspended call never
+completes the awaited step; once the answer is fixed that task is canceled, so `finally` blocks run.
+
+Database change events (opngw ADR-0128) arrive as queue messages or workflow params:
+`DatabaseChange.Parse(message.Raw)` (also JSON text or bytes) checks the fields and throws
+`InvalidRequestException` otherwise. Claims for row-level security (opngw ADR-0129) go into a
+transaction before its queries:
+
+```csharp
+var identity = await request.IdentityOfAsync(new VerifyIdentityOptions { Keys = keys, Audience = audience });
+await using var tx = await conn.BeginTransactionAsync();
+var (sql, claims) = Postgres.ClaimsStatement(Postgres.IdentityClaims(identity)); // SELECT set_config('request.jwt.claims', $1, true)
+await using (var set = new NpgsqlCommand(sql, conn, tx) { Parameters = { new() { Value = claims } } })
+{
+    await set.ExecuteNonQueryAsync();
+}
+```
+
+## Durable Objects
+
+Ids are computed locally as workerd computes them; stubs call the object through the bindings
+proxy (`/v1/objects/{binding}/{id}/…`, opngw ADR-0121 §6), wherever its class runs:
+
+```csharp
+var counters = env.DurableObject("counters");
+var stub = counters.GetByName("lobby");                    // or Get(counters.IdFromString(text)), NewUniqueId()
+long n = await stub.CallAsync<long>("increment", [1]);     // ObjectException with the remote Name on a throw
+var raw = await stub.CallAsync("snapshot");                // RpcResult: Raw tagged JSON, Value(), Decode<T>()
+using var answer = await stub.FetchAsync("http://counters/state"); // or SendAsync(request), CreateHandler()
+```
+
+Arguments and results travel as tagged JSON (`RpcValue`): integers beyond 2^53 as `BigInteger`,
+`byte[]`, `DateTimeOffset`, `Undefined.Value`, `RpcMap`/`RpcSet` (dictionaries with other than
+string keys and sets, too), exceptions as `ObjectException`; delegates throw
+`UnsupportedException` (`unsupported_value`). Calls made while `ObjectChain.Current` is set carry
+the event's chain.
+
 ## Errors
 
 Every error of a call is an `OpngwException` with `Code`, `Status` (0 without an answer),
@@ -174,6 +274,7 @@ with .NET's own (`TimeoutException`, `KeyNotFoundException`, Microsoft.Data.Sqli
 using var keys = new RemoteIdentityKeys("https://shop.example/.well-known/opngw/jwks.json");
 var identity = await Identity.VerifyAsync(request.Headers[Identity.Header],
     new VerifyIdentityOptions { Keys = keys, Audience = audience }); // IdentityException.Reason on failure
+// ASP.NET Core (Opngw.Sdk.AspNetCore): await request.IdentityOfAsync(options)
 ```
 
 The signed `X-Opngw-Identity` header (opngw ADR-0011): EdDSA with a managed RFC 8032 verifier

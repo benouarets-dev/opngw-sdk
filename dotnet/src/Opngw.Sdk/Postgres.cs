@@ -15,6 +15,12 @@ public enum PostgresRole
     Owner,
 }
 
+/// <summary>The statement that sets the claims of a transaction (opngw ADR-0129), from
+/// <see cref="Postgres.ClaimsStatement(IReadOnlyDictionary{string, object?})"/>.</summary>
+/// <param name="Sql"><c>SELECT set_config('request.jwt.claims', $1, true)</c>.</param>
+/// <param name="Claims">Its one parameter: the claims as JSON text.</param>
+public sealed record ClaimsStatement(string Sql, string Claims);
+
 /// <summary>Everything a PostgreSQL driver needs. <see cref="ToString"/> leaves the password out.</summary>
 public sealed record PostgresConnectionInfo
 {
@@ -216,6 +222,84 @@ public sealed class Postgres
 
     /// <summary>The binding's name.</summary>
     public string Name { get; }
+
+    /// <summary>The setting that carries the claims of a request for row-level security
+    /// (opngw ADR-0129): <c>auth.jwt()</c>, <c>auth.uid()</c>, <c>auth.role()</c> and
+    /// <c>auth.has_scope()</c> read it.</summary>
+    public const string ClaimsSetting = "request.jwt.claims";
+
+    /// <summary>The claims of an identity <see cref="Identity.VerifyAsync"/> returned:
+    /// <c>sub</c>, <c>role: "authenticated"</c>, <c>auth_method</c>, <c>scopes</c>,
+    /// <c>permissions</c>, and <c>iss</c>, <c>tenant</c>, <c>organization</c>, <c>key_id</c> and
+    /// <c>client_id</c> when the identity has them. Never build claims from the unverified
+    /// header.</summary>
+    public static IReadOnlyDictionary<string, object?> IdentityClaims(Identity identity)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        var claims = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sub"] = identity.Subject,
+            ["role"] = "authenticated",
+        };
+        if (!string.IsNullOrEmpty(identity.Issuer))
+        {
+            claims["iss"] = identity.Issuer;
+        }
+        claims["auth_method"] = identity.AuthMethod;
+        if (!string.IsNullOrEmpty(identity.Tenant))
+        {
+            claims["tenant"] = identity.Tenant;
+        }
+        if (!string.IsNullOrEmpty(identity.Organization))
+        {
+            claims["organization"] = identity.Organization;
+        }
+        claims["scopes"] = identity.Scopes.ToArray();
+        claims["permissions"] = identity.Permissions.ToArray();
+        if (!string.IsNullOrEmpty(identity.KeyId))
+        {
+            claims["key_id"] = identity.KeyId;
+        }
+        if (!string.IsNullOrEmpty(identity.ClientId))
+        {
+            claims["client_id"] = identity.ClientId;
+        }
+        return claims;
+    }
+
+    /// <summary><c>SELECT set_config('request.jwt.claims', $1, true)</c> and its parameter, the
+    /// claims as JSON text: run it first in a transaction, then its queries see the claims (local
+    /// to the transaction, safe with the proxy's pool).
+    /// <code>
+    /// await using var tx = await conn.BeginTransactionAsync();
+    /// var (sql, claims) = Postgres.ClaimsStatement(Postgres.IdentityClaims(identity));
+    /// await using (var set = new NpgsqlCommand(sql, conn, tx) { Parameters = { new() { Value = claims } } })
+    /// {
+    ///     await set.ExecuteNonQueryAsync();
+    /// }
+    /// </code></summary>
+    public static ClaimsStatement ClaimsStatement(IReadOnlyDictionary<string, object?> claims)
+    {
+        if (claims is null)
+        {
+            throw ErrorMap.Invalid(null, "claims are a JSON object");
+        }
+        var text = Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(claims, WorkflowRunner.DefaultJson));
+        return new ClaimsStatement(ClaimsSql, text);
+    }
+
+    /// <summary><see cref="ClaimsStatement(IReadOnlyDictionary{string, object?})"/> of claims
+    /// given as JSON; anything but an object throws <see cref="InvalidRequestException"/>.</summary>
+    public static ClaimsStatement ClaimsStatement(JsonElement claims)
+    {
+        if (claims.ValueKind != JsonValueKind.Object)
+        {
+            throw ErrorMap.Invalid(null, "claims are a JSON object");
+        }
+        return new ClaimsStatement(ClaimsSql, Encoding.UTF8.GetString(Transport.WriteJson(claims.WriteTo)));
+    }
+
+    private const string ClaimsSql = "SELECT set_config('request.jwt.claims', $1, true)";
 
     /// <summary>The variable that holds a PostgreSQL entry's password:
     /// <c>OPNGW_BINDING_&lt;NAME&gt;_PASSWORD</c> (<c>-</c> and <c>.</c> as <c>_</c>, upper case).</summary>

@@ -491,6 +491,12 @@ public sealed class Env : IDisposable
     /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
     public Browser Browser(string name) => Binding(name, BindingKind.Browser, config => new Browser(this, name, config));
 
+    /// <summary>The Durable Object namespace of that name (opngw ADR-0121 §6). Throws
+    /// <see cref="BindingNotFoundException"/>, <see cref="WrongKindException"/>, or
+    /// <see cref="ConfigurationException"/> when <c>OPNGW_BINDINGS</c> has no <c>unique_key</c>
+    /// for it (a runner before agent 0.1.6).</summary>
+    public DurableObjectNamespace DurableObject(string name) => Binding(name, BindingKind.DurableObject, config => new DurableObjectNamespace(this, name, config));
+
     /// <summary>Closes the environment's connections. Bindings taken from it stop working.</summary>
     public void Dispose() => Transport.Dispose();
 
