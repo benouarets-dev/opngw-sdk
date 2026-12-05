@@ -322,7 +322,7 @@ go = { file = "browser.go", symbols = ["Browser.LiveViewURL", "LiveView", "LiveV
 py = { files = ["python/src/opngw/browser.py", "python/src/opngw/aio.py"], symbols = ["Browser.live_view_url", "AsyncBrowser.live_view_url", "LiveView"] }
 rs = { file = "rust/src/browser.rs", symbols = ["Browser.live_view_url", "LiveView", "LiveViewOptions"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Browser.java", "java/sdk/src/main/java/com/opngw/sdk/LiveView.java", "java/sdk/src/main/java/com/opngw/sdk/LiveViewOptions.java"], symbols = ["Browser.liveViewUrl", "LiveView", "LiveViewOptions", "LiveViewOptions.VIEW", "LiveViewOptions.INTERACTIVE"] }
 
 [features.browser-quick-actions]
 description = "The quick actions of a browser binding (opngw ADR-0130 §5) with Cloudflare's bodies: the raw answer (status, headers, bytes) and typed content, markdown, links, scrape, snapshot, json, accessibilityTree, screenshot and pdf; a failure envelope becomes the SDK's error with the first error's code and the HTTP status"

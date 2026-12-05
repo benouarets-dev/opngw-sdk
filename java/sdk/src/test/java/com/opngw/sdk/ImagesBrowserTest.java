@@ -251,6 +251,35 @@ class ImagesBrowserTest {
       assertEquals(
           proxy.url.replace("http://", "ws://") + "/v1/browser/web/v1/devtools/browser/s%201",
           b.webSocketUrl("s 1"));
+      proxy.on(
+          "GET",
+          "/v1/browser/web/v1/devtools/browser/s1/live_view",
+          Answer.json(
+              "{\"liveViewUrl\": \"https://c/l/t\", \"devtoolsFrontendUrl\": \"https://c/l/t\","
+                  + " \"expiresAt\": 5}"));
+      assertEquals(
+          new LiveView("https://c/l/t", "https://c/l/t", 5),
+          b.liveViewUrl(
+              "s1",
+              LiveViewOptions.defaults()
+                  .withTargetId("T1")
+                  .withMode(LiveViewOptions.INTERACTIVE)
+                  .withExpiresInMs(60_000)));
+      assertEquals(
+          "/v1/browser/web/v1/devtools/browser/s1/live_view"
+              + "?mode=interactive&target_id=T1&expires_in_ms=60000",
+          proxy.last().path());
+      b.liveViewUrl("s1");
+      assertEquals(
+          "/v1/browser/web/v1/devtools/browser/s1/live_view?mode=view", proxy.last().path());
+      int before = proxy.requests.size();
+      assertThrows(
+          InvalidRequestException.class,
+          () -> b.liveViewUrl("s1", LiveViewOptions.defaults().withMode("drive")));
+      assertThrows(
+          InvalidRequestException.class,
+          () -> b.liveViewUrl("s1", LiveViewOptions.defaults().withExpiresInMs(3_600_001)));
+      assertEquals(before, proxy.requests.size());
       RateLimitedException busy =
           assertThrows(RateLimitedException.class, () -> env.browser("busy").acquire());
       assertEquals(List.of("too_many_sessions", 429), List.of(busy.code(), busy.status()));

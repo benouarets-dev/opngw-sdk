@@ -260,6 +260,7 @@ String session = browser.acquire(60_000); // keep-alive in ms, 10 000–1 200 00
 String ws = browser.webSocketUrl(session); // ws:// or wss://, for connectOverCDP
 browser.sessions(); browser.history(); browser.limits(); browser.getSession(session); // null when gone
 browser.closeSession(session); // "closing" or "closed"
+LiveView live = browser.liveViewUrl(session, LiveViewOptions.defaults().withMode(LiveViewOptions.INTERACTIVE));
 
 String html = browser.content(Map.of("url", "https://example.com"));
 byte[] png = browser.screenshot(Map.of("url", "https://example.com"));
@@ -270,7 +271,9 @@ QuickActionResponse raw = browser.quickAction("pdf", Map.of("url", "…")); // s
 Quick actions take Cloudflare's bodies (maps, records or JSON trees): `content`, `markdown`,
 `links`, `scrape`, `snapshot`, `json`, `accessibilityTree`, `screenshot` and `pdf`. A failure
 envelope throws with the first error's code (`"2001"`, …) and the HTTP status (429 a
-`RateLimitedException` with `retryAfter()`); `too_many_sessions` is a `RateLimitedException` too.
+`RateLimitedException` with `retryAfter()`); `too_many_sessions` is a `RateLimitedException` too. `liveViewUrl`
+(ADR-0130 L2) returns a signed Live View URL (`liveViewUrl`, `devtoolsFrontendUrl`, `expiresAt`);
+treat it as a credential; mode and lifetime (at most an hour) are checked before the call.
 
 ## Errors
 

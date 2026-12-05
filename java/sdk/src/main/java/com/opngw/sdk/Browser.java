@@ -3,6 +3,7 @@ package com.opngw.sdk;
 import com.opngw.sdk.internal.Call;
 import com.opngw.sdk.internal.Errors;
 import com.opngw.sdk.internal.Response;
+import com.opngw.sdk.internal.Text;
 import com.opngw.sdk.internal.Transport;
 import com.opngw.sdk.json.Json;
 import com.opngw.sdk.json.JsonArray;
@@ -205,6 +206,43 @@ public final class Browser {
       return "ws://" + url.substring("http://".length());
     }
     return url;
+  }
+
+  /** A signed Live View URL of the session, view only, 5 minutes to connect. */
+  public LiveView liveViewUrl(String sessionId) {
+    return liveViewUrl(sessionId, null);
+  }
+
+  /**
+   * A signed Live View URL of the session (Cloudflare's {@code getLiveView}); the interactive mode
+   * lets its holder drive the page (audited).
+   *
+   * @throws InvalidRequestException for a mode other than view or interactive or a lifetime outside
+   *     1–3 600 000 ms (before a call)
+   */
+  public LiveView liveViewUrl(String sessionId, LiveViewOptions options) {
+    LiveViewOptions o = options == null ? LiveViewOptions.defaults() : options;
+    String mode = o.mode() == null ? LiveViewOptions.VIEW : o.mode();
+    if (!mode.equals(LiveViewOptions.VIEW) && !mode.equals(LiveViewOptions.INTERACTIVE)) {
+      throw Errors.invalid(name, "mode is view or interactive");
+    }
+    if (o.expiresInMs() != null && (o.expiresInMs() < 1 || o.expiresInMs() > 3_600_000)) {
+      throw Errors.invalid(name, "expires_in_ms must be 1-3600000");
+    }
+    String query =
+        Text.query(
+            Text.params(
+                "mode",
+                mode,
+                "target_id",
+                o.targetId() == null || o.targetId().isEmpty() ? null : o.targetId(),
+                "expires_in_ms",
+                o.expiresInMs() == null ? null : o.expiresInMs().toString()));
+    JsonObject out = call("GET", sessionPath(sessionId) + "/live_view" + query);
+    return new LiveView(
+        text(out.get("liveViewUrl")),
+        text(out.get("devtoolsFrontendUrl")),
+        integer(out.get("expiresAt")));
   }
 
   // --- quick actions ---------------------------------------------------------------------------
