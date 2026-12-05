@@ -63,12 +63,13 @@ async fn demo() -> opngw::Result<()> {
     let instance = checkout.create(opngw::workflow_binding::CreateOptions::id("order-7")).await?;
     let status = instance.status().await?; // pause/resume/terminate/restart/send_event
 
-    // Email, like Cloudflare's send_email binding: structured, or a whole MIME message.
+    // Email, Cloudflare's send_email binding: the message builder, or a whole MIME message;
+    // refusals are ErrorKind::Email with Cloudflare's E_* code in e.code().
     let mail = env.email("mail")?;
     let sent = mail
-        .send(opngw::OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "Receipt").text("Thanks"))
+        .send(opngw::EmailMessageBuilder::new("noreply@example.com", "Receipt").to("ada@example.org").text("Thanks"))
         .await?;
-    let status = mail.status(&sent.id).await?; // events: queued, sent, delivered, bounced, …
+    let status = mail.status(&sent.message_id).await?; // events: queued, sent, delivered, …
 
     // Service bindings, like a Workers service binding.
     let response = env.service("payments")?

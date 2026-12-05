@@ -40,7 +40,7 @@ import { env } from "@opngw/sdk"
 const carts = await env.cache.prepare("select * from carts where id = ?").bind(id).all() // SQLite, like D1
 await env.files.put(`receipts/${id}.pdf`, body) // bucket, like R2
 const pool = new pg.Pool({ connectionString: (await env.db.info()).connectionString }) // PostgreSQL, like Hyperdrive
-await env.mail.send({ from: "noreply@example.com", to: "a@example.org", subject: "Hi", text: "Hello" }) // email (ADR-0108)
+await env.mail.send({ from: "noreply@example.com", to: "a@example.org", subject: "Hi", text: "Hello" }) // email, Cloudflare's send_email (ADR-0117)
 ```
 
 Durable Objects (opngw ADR-0091, ADR-0121): isolates keep workerd's namespace binding
@@ -92,8 +92,8 @@ checkout, err := env.Workflow("checkout") // like a Cloudflare Workflows binding
 instance, err := checkout.Create(ctx, &opngw.WorkflowCreateOptions{ID: "order-7", Params: order})
 status, err := instance.Status(ctx) // status.Status, status.Output; Pause/Resume/Terminate/Restart/SendEvent
 
-mail, err := env.Email("mail") // send mail through opngw (ADR-0108), like Cloudflare's send_email
-sent, err := mail.Send(ctx, &opngw.OutgoingEmail{From: "noreply@example.com", To: []string{"a@example.org"}, Subject: "Hi", Text: "Hello"})
+mail, err := env.Email("mail") // Cloudflare's send_email (ADR-0117); refusals: errors.Is(err, opngw.ErrEmail), Code "E_…"
+sent, err := mail.Send(ctx, &opngw.EmailMessageBuilder{From: opngw.EmailAddress{Email: "noreply@example.com"}, To: opngw.Addresses("a@example.org"), Subject: "Hi", Text: "Hello"}) // sent.MessageID
 delivery, err := mail.Status(ctx, sent.ID) // SendRaw for a MIME message; ErrRejected, ErrRateLimited
 
 counters, err := env.DurableObject("counters") // Durable Objects in isolates or class hosts (ADR-0121)
@@ -214,7 +214,7 @@ dsn = env.postgres("db").connection_string()            # for psycopg (prepare_t
 env.kv("config").put("flags", "{}", expiration_ttl=3600)
 env.queue("jobs").send({"order": 7})
 env.workflow("checkout").create(id="order-7", params={"order": 7})
-env.email("mail").send(opngw.OutgoingEmail(from_="noreply@example.com", to=["a@example.org"], subject="Hi", text="Hello"))
+env.email("mail").send(opngw.EmailMessageBuilder(from_="noreply@example.com", to="a@example.org", subject="Hi", text="Hello"))
 env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})
 
 app = opngw.Invocations(scheduled=clean_up, queue=ship, workflow=checkout).asgi(fastapi_app)
@@ -240,7 +240,7 @@ let dsn = env.postgres("db")?.connection_string(opngw::postgres::Role::App).awai
 env.kv("config")?.put("flags", "{}", Default::default()).await?;
 env.queue("jobs")?.send_json(&json!({"order": 7})).await?;
 env.workflow("checkout")?.create(CreateOptions::id("order-7")).await?;
-env.email("mail")?.send(OutgoingEmail::new("noreply@example.com", ["a@example.org"], "Hi").text("Hello")).await?;
+env.email("mail")?.send(EmailMessageBuilder::new("noreply@example.com", "Hi").to("a@example.org").text("Hello")).await?; // Cloudflare's send_email
 let res = env.service("payments")?.fetch(http::Request::post("http://payments/charges").body(body)?).await?;
 
 let app = axum::Router::new().route("/", get(home)).layer(invocations.layer()); // feature "tower"

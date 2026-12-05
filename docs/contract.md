@@ -200,28 +200,59 @@ event payloads and outputs are JSON of at most 1 MiB each.
 
 ## Email
 
-ADR-0108 §8, §9: send mail through opngw's email service with the binding's policy from the
-manifest (`allowed_sender_addresses`, `destination_address` or `allowed_destination_addresses`,
-as Cloudflare's `send_email`); the proxy forwards to the control plane with the environment's
-email token, which only it holds.
+ADR-0117 §4 (and ADR-0108 §8, §9): Cloudflare's `send_email` binding. The binding's policy is
+the manifest's (`allowed_sender_addresses`, `destination_address` or
+`allowed_destination_addresses`); the proxy forwards to the control plane's
+`/v1/environments/{application}/{environment}/email/{name}/…` with the environment's email
+token, which only it holds, and passes the answer back unchanged (status, body,
+`x-opngw-error`, `Retry-After`, `Idempotent-Replayed`).
 
-- `POST /v1/email/{name}/messages` with a structured message `{"from", "to": [..], "cc"?,
-  "bcc"?, "reply_to"?, "subject", "text"?, "html"?, "headers"?, "attachments"?: [{"filename",
-  "content" (base64), "content_type"?, "disposition"?, "content_id"?}], "unsubscribe"?}` or a raw
-  one `{"from", "to": [..], "raw" (base64 MIME)}`, optional `Idempotency-Key` (1–255 characters)
-  → `202` with the message view `{"id", "status" (queued | deferred | sent | failed), "from",
-  "recipients", "size", "attempts", "last_error", "created_at", "sent_at", …}`, `200` with
-  `Idempotent-Replayed: true` on a replay.
-- `GET /v1/email/{name}/messages/{id}` → the view plus `"events": [{"id", "type", "recipient"?,
-  "detail"?, "created_at"}]`.
-- Codes besides the generic ones: `403 from_not_allowed`, `403 destination_not_allowed`,
-  `422 domain_not_verified`, `422 recipient_suppressed` (the rejections), `404
-  message_not_found`, `409 idempotency_conflict`, `413 too_large`, `429 rate_limited` and `429
-  queue_full` with `Retry-After`, `503 unavailable`.
-- SDK shape: `email(name)` / `Env.Email` / `env.email` / `Env::email` with `send(message)`
-  (structured, or raw; TypeScript also takes Cloudflare's `EmailMessage` and this SDK's),
-  `sendRaw(from, to, raw)` and `status(id)`. The dev runtimes apply the same policy and keep every
-  message as `<dir>/email/<binding>/<id>.eml` instead of sending it.
+- `POST /v1/email/{name}/send` with Cloudflare's builder in snake case: `{"from": "a@x" |
+  "Name <a@x>" | {"address", "name"?}, "to"?, "cc"?, "bcc"? (one address or an array; together
+  1–50), "reply_to"?, "subject" (1–998 characters), "text"?, "html"? (one of them non-empty),
+  "headers"? (Cloudflare's rules), "attachments"? (at most 32): [{"content" (base64),
+  "filename", "type", "disposition": "attachment" | "inline", "content_id"? (required for
+  inline)}], "unsubscribe"? (opngw)}`; address objects also take `email` for `address`.
+- `POST /v1/email/{name}/send_raw` with `{"from", "recipients": [..], "mime_message"}` (the MIME
+  text itself, not base64).
+- Both take an optional `Idempotency-Key` (1–255 characters; a replay answers the first result
+  with `Idempotent-Replayed: true`) and answer `200 {"message_id": "<…@domain>", "queued":
+  [..], "suppressed_recipients": [..]}`.
+- Refusals: `{"error": {"code": "E_…", "message"}}` and `x-opngw-error: E_…` with ADR-0117 §3's
+  status: `400 E_VALIDATION_ERROR`, `E_TOO_MANY_RECIPIENTS`, `E_TOO_MANY_ATTACHMENTS`,
+  `E_HEADER_NOT_ALLOWED`, `E_HEADER_USE_API_FIELD`, `E_HEADER_VALUE_INVALID`,
+  `E_HEADER_VALUE_TOO_LONG`, `E_HEADER_NAME_INVALID`, `E_HEADERS_TOO_LARGE`,
+  `E_HEADERS_TOO_MANY`, `E_CONTENT_TOO_LARGE`, `E_FIELD_MISSING`, `E_RECIPIENT_SUPPRESSED`;
+  `403 E_SENDER_NOT_VERIFIED`, `E_RECIPIENT_NOT_ALLOWED`, `E_SENDER_DOMAIN_NOT_CONFIGURED`,
+  `E_SENDER_DOMAIN_NOT_AVAILABLE`; `409 E_EMAIL_SENDING_NOT_READY`, `E_VALIDATION_ERROR` (an
+  idempotency key reused for another body); `429 E_RATE_LIMIT_EXCEEDED` with `Retry-After`;
+  `500 E_INTERNAL_SERVER_ERROR`. The proxy's own failures keep their codes
+  (`binding_not_found`, `wrong_kind`, `unavailable`, …); its `413 too_large` is reported by the
+  SDKs as `E_CONTENT_TOO_LARGE`.
+- `GET /v1/email/{name}/messages/{id}` (opngw's) → the message view `{"id", "status" (queued |
+  deferred | sent | failed), "from", "recipients", "size", "attempts", "last_error",
+  "created_at", "sent_at", …, "events": [{"id", "type", "recipient"?, "detail"?,
+  "created_at"}]}`; `404 message_not_found`. The SDKs send a `message_id` of opngw's form
+  (`<{uuid without dashes}@domain>`) as that uuid.
+- Deprecated (ADR-0108, removed in 0.3.0): `POST /v1/email/{name}/messages` with ADR-0108's
+  structured or `{"from", "to", "raw" (base64)}` body → `202` with the message view, and its
+  string codes (`from_not_allowed`, `destination_not_allowed`, `domain_not_verified`,
+  `recipient_suppressed`, `idempotency_conflict`, `rate_limited`, `queue_full`, …). The SDKs no
+  longer call it.
+- SDK shape: `email(name)` / `Env.Email` / `env.email` / `Env::email` with `send(message)` →
+  `{messageId}` / `EmailSendResult{MessageID}` / `EmailSendResult(message_id)` /
+  `EmailSendResult { message_id }` (Cloudflare's builder: TypeScript `EmailMessageBuilder` with
+  `{email, name}` addresses, Go `EmailMessageBuilder`/`EmailAddress`/`Attachment`, Python
+  `EmailMessageBuilder`/`EmailAddress`/`Attachment`, Rust `EmailMessageBuilder`/`EmailAddress`/
+  `Attachment`; or a raw message: TypeScript Cloudflare's `EmailMessage` and this SDK's, the
+  others `RawEmail`), `sendRaw(from, to, raw)` and `status(id)`. Errors: TypeScript
+  `EmailSendError` (an `Error` with `code`), Go `*Error` in `ErrEmail`, Python `EmailSendError`,
+  Rust `ErrorKind::Email`, each with the `E_*` code; argument mismatches are TypeScript and
+  Python `TypeError`, Go `ErrInvalid`, Rust `ErrorKind::Invalid`, before any request. The dev
+  runtimes serve `send` and `send_raw` with the same checks (50 recipients, 32 attachments,
+  25 MiB, header rules) and codes, apply the policy (`E_SENDER_NOT_VERIFIED`,
+  `E_RECIPIENT_NOT_ALLOWED`) and keep every message as `<dir>/email/<binding>/<id>.eml` instead
+  of sending it.
 
 ## Durable Objects
 

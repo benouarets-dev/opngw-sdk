@@ -114,12 +114,11 @@ export {
   type EmailSendResult,
   type EmailStatus,
   type EmailStatusName,
-  // eslint-disable-next-line @typescript-eslint/no-deprecated
-  type OutgoingAttachment,
-  // eslint-disable-next-line @typescript-eslint/no-deprecated
-  type OutgoingEmail,
   type RawEmailLike,
 } from "./email-binding.js"
+// ADR-0108's shapes, deprecated (removed in 0.3.0).
+// eslint-disable-next-line @typescript-eslint/no-deprecated
+export type { OutgoingAttachment, OutgoingEmail } from "./email-binding.js"
 export { DurableObjectClient, ObjectId } from "./durable-objects.js"
 export { encodeValue, decodeValue, type WireValue } from "./rpc-value.js"
 export type {

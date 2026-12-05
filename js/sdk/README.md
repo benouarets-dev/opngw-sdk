@@ -283,34 +283,48 @@ app.use(opngwMiddleware({ scheduled }))
 
 A failed fire (the handler throws: `500`) is not retried; the next fire is the next attempt.
 
-## Sending mail (send_email-like)
+## Sending mail (Cloudflare's send_email)
 
-A `kind: email` resource (opngw ADR-0108) sends mail through opngw's email service; its policy
+A `kind: email` resource is Cloudflare's `send_email` binding (opngw ADR-0117 §4): its policy
 (`allowed_sender_addresses`, `destination_address` or `allowed_destination_addresses`) is the
-manifest's, and the binding holds no key. `send` takes a structured message, or a raw MIME
-message: this SDK's `EmailMessage`, Cloudflare's `EmailMessage` from `cloudflare:email`
-(Workers code runs unchanged) or any `{ from, to, raw }`.
+manifest's, and the binding holds no key. `send` takes Cloudflare's message builder, or a raw
+MIME message: Cloudflare's `EmailMessage` from `cloudflare:email` (Workers code runs unchanged),
+this SDK's `EmailMessage` or any `{ from, to, raw }`. It answers `{ messageId }`.
 
 ```ts
-import { email } from "@opngw/sdk"
+import { email, EmailSendError } from "@opngw/sdk"
 
 const mail = email("mail", env)
-const sent = await mail.send({
-  from: "Shop <noreply@example.com>",
-  to: "a@example.org",
-  subject: "Your receipt",
-  text: "Thanks!",
-  attachments: [{ filename: "receipt.pdf", content: pdf, contentType: "application/pdf" }],
-  idempotencyKey: `receipt-${order}`,
-})
-await mail.sendRaw("noreply@example.com", ["a@example.org"], mime)
-const { status, events } = await mail.status(sent.id) // queued, deferred, sent, failed
+try {
+  const { messageId } = await mail.send({
+    from: { email: "noreply@example.com", name: "Shop" },
+    to: "a@example.org",
+    subject: "Your receipt",
+    text: "Thanks!",
+    attachments: [
+      { content: pdf, filename: "receipt.pdf", type: "application/pdf", disposition: "attachment" },
+    ],
+  })
+  const { status, events } = await mail.status(messageId) // opngw's: queued, sent, failed, …
+} catch (e) {
+  if (e instanceof EmailSendError && e.code === "E_RECIPIENT_SUPPRESSED") {
+    // Cloudflare's E_* codes: E_VALIDATION_ERROR, E_TOO_MANY_RECIPIENTS, E_SENDER_NOT_VERIFIED,
+    // E_RATE_LIMIT_EXCEEDED (retryAfter), E_HEADER_NOT_ALLOWED, …
+  }
+}
+await mail.send(new EmailMessage("noreply@example.com", "a@example.org", mime)) // send_raw
 ```
 
-`send` answers once the message is queued (`replayed` when the idempotency key was used
-before). `RejectedError` means the policy, the domain or the suppression list refused it,
-`RateLimitedError` (`retryAfter`) that too many are on their way. In the dev runtime a
-`{ kind: "email" }` binding applies the same policy and writes each message to
+Addresses are a string or `{ email, name }` (both required); `to`, `cc` and `bcc` take one or
+an array (together 1–50); attachments (at most 32) take a base64 string or bytes
+(`ArrayBuffer`, `ArrayBufferView`) with `type` and `disposition` (`inline` needs `contentId`);
+headers follow Cloudflare's rules. A refusal throws `EmailSendError` (an `Error`) whose `code` is
+Cloudflare's `E_*` code; an argument that does not match the interface throws a `TypeError`
+without a code before any request. opngw's extras: `idempotencyKey` (in the message or as
+`send(message, { idempotencyKey })`), `unsubscribe` and `status(messageId)`. ADR-0108's shape
+(`contentType` attachments with text content, `sendRaw`'s old result) is deprecated and goes in
+0.3.0. In the dev runtime a `{ kind: "email" }` binding applies the same checks (50 recipients,
+32 attachments, 25 MiB, header rules) and policy with the same codes and writes each message to
 `<dir>/email/<name>/<id>.eml` instead of sending it.
 
 ## Receiving mail (Email Workers-like)
@@ -636,6 +650,6 @@ Every error is an `OpngwError` with `code` and `status`. The subclasses are
 `PreconditionFailedError`, `NotModifiedError`, `RangeNotSatisfiableError` (with `size`),
 `TooLargeError`, `FullError`, `InstanceNotFoundError` and `WorkflowNotFoundError` (both
 `NotFoundError`s), `InstanceExistsError`, `InstanceFinishedError`, `InstanceBusyError`,
-`MessageNotFoundError` (a `NotFoundError`), `RejectedError`, `RateLimitedError` (with
-`retryAfter`), `UnavailableError`, `TimeoutError`, `SqliteError` and `ConfigurationError`. See
+`MessageNotFoundError` (a `NotFoundError`), `EmailSendError` (Cloudflare's `E_*` codes,
+`retryAfter`), `RejectedError`, `RateLimitedError` (with `retryAfter`), `UnavailableError`, `TimeoutError`, `SqliteError` and `ConfigurationError`. See
 [docs/contract.md](../../docs/contract.md).
