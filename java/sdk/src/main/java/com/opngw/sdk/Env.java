@@ -284,6 +284,58 @@ public final class Env implements AutoCloseable {
     return binding(name, Kind.SERVICE, Service.class, c -> new Service(this, name, c));
   }
 
+  /**
+   * The workflow binding of that name (like a Cloudflare Workflows binding).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a workflow binding
+   */
+  public WorkflowBinding workflow(String name) {
+    return binding(
+        name, Kind.WORKFLOW, WorkflowBinding.class, c -> new WorkflowBinding(this, name, c));
+  }
+
+  /**
+   * The email binding of that name (Cloudflare's {@code send_email}).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not an email binding
+   */
+  public EmailBinding email(String name) {
+    return binding(name, Kind.EMAIL, EmailBinding.class, c -> new EmailBinding(this, name, c));
+  }
+
+  /**
+   * The vector index of that name (like Cloudflare Vectorize).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a vector index
+   */
+  public VectorizeIndex vectorize(String name) {
+    return binding(
+        name, Kind.VECTORIZE, VectorizeIndex.class, c -> new VectorizeIndex(this, name, c));
+  }
+
+  /**
+   * The images binding of that name (like Cloudflare's images binding).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not an images binding
+   */
+  public ImagesBinding images(String name) {
+    return binding(name, Kind.IMAGES, ImagesBinding.class, c -> new ImagesBinding(this, name, c));
+  }
+
+  /**
+   * The headless browser binding of that name (like Cloudflare Browser Rendering).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a browser binding
+   */
+  public Browser browser(String name) {
+    return binding(name, Kind.BROWSER, Browser.class, c -> new Browser(this, name, c));
+  }
+
   /** Builds an {@link Env}. */
   public static final class Builder {
     private String url;

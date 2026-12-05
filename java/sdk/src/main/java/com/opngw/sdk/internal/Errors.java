@@ -192,7 +192,8 @@ public final class Errors {
     }
   }
 
-  private static Duration retryAfter(Response.Headers headers) {
+  /** The answer's {@code Retry-After} in seconds, {@code null} when it has none or an odd one. */
+  public static Duration retryAfter(Response.Headers headers) {
     String value = headers == null ? null : headers.get("retry-after");
     if (value == null) {
       return null;

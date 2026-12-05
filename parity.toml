@@ -48,7 +48,7 @@ go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "que
 py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser"] }
 rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Env.java"], symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser"] }
 
 [features.version]
 description = "The SDK's version, the same in every language (one tag releases all)"
@@ -269,7 +269,7 @@ go = { file = "workflow_binding.go", symbols = ["WorkflowBinding.Create", "Workf
 py = { file = "python/src/opngw/workflow_binding.py", symbols = ["WorkflowBinding.create", "WorkflowBinding.create_batch", "WorkflowBinding.get", "WorkflowInstance.status", "WorkflowInstance.pause", "WorkflowInstance.resume", "WorkflowInstance.terminate", "WorkflowInstance.restart", "WorkflowInstance.send_event", "valid_instance_id", "InstanceStatus", "InstanceError"] }
 rs = { file = "rust/src/workflow_binding.rs", symbols = ["WorkflowBinding.create", "WorkflowBinding.create_batch", "WorkflowBinding.get", "WorkflowInstance.status", "WorkflowInstance.pause", "WorkflowInstance.resume", "WorkflowInstance.terminate", "WorkflowInstance.restart", "WorkflowInstance.send_event", "valid_instance_id", "CreateOptions", "InstanceStatus", "InstanceError"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/WorkflowBinding.java", "java/sdk/src/main/java/com/opngw/sdk/WorkflowInstance.java", "java/sdk/src/main/java/com/opngw/sdk/WorkflowCreateOptions.java", "java/sdk/src/main/java/com/opngw/sdk/InstanceStatus.java", "java/sdk/src/main/java/com/opngw/sdk/InstanceError.java"], symbols = ["WorkflowBinding.create", "WorkflowBinding.createBatch", "WorkflowBinding.get", "WorkflowBinding.instance", "WorkflowInstance.status", "WorkflowInstance.pause", "WorkflowInstance.resume", "WorkflowInstance.terminate", "WorkflowInstance.restart", "WorkflowInstance.sendEvent", "WorkflowBinding.validInstanceId", "WorkflowCreateOptions", "InstanceStatus", "InstanceError"] }
 
 # --- email bindings -----------------------------------------------------------------------------
 
@@ -280,7 +280,7 @@ go = { file = "email_binding.go", symbols = ["EmailBinding.Send", "EmailBinding.
 py = { files = ["python/src/opngw/email_binding.py", "python/src/opngw/aio.py"], symbols = ["EmailBinding.send", "EmailBinding.send_raw", "EmailBinding.status", "AsyncEmailBinding.send", "AsyncEmailBinding.send_raw", "AsyncEmailBinding.status", "EmailMessageBuilder", "EmailAddress", "Attachment", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
 rs = { file = "rust/src/email_binding.rs", symbols = ["EmailBinding.send", "EmailBinding.send_raw", "EmailBinding.status", "OutgoingMessage", "EmailMessageBuilder", "EmailAddress", "Attachment", "Disposition", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/EmailBinding.java", "java/sdk/src/main/java/com/opngw/sdk/EmailMessageBuilder.java", "java/sdk/src/main/java/com/opngw/sdk/EmailAddress.java", "java/sdk/src/main/java/com/opngw/sdk/Attachment.java", "java/sdk/src/main/java/com/opngw/sdk/RawEmail.java", "java/sdk/src/main/java/com/opngw/sdk/EmailSendResult.java", "java/sdk/src/main/java/com/opngw/sdk/EmailStatus.java", "java/sdk/src/main/java/com/opngw/sdk/EmailEvent.java"], symbols = ["EmailBinding.send", "EmailBinding.sendRaw", "EmailBinding.status", "EmailMessageBuilder", "EmailAddress", "Attachment", "Attachment.ATTACHMENT", "Attachment.INLINE", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
 
 # --- vector indexes -----------------------------------------------------------------------------
 
@@ -291,7 +291,7 @@ go = { file = "vectorize.go", symbols = ["VectorizeIndex.Insert", "VectorizeInde
 py = { files = ["python/src/opngw/vectorize.py", "python/src/opngw/aio.py"], symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.query_by_id", "VectorizeIndex.get_by_ids", "VectorizeIndex.delete_by_ids", "VectorizeIndex.describe", "AsyncVectorizeIndex.insert", "AsyncVectorizeIndex.upsert", "AsyncVectorizeIndex.query", "AsyncVectorizeIndex.query_by_id", "AsyncVectorizeIndex.get_by_ids", "AsyncVectorizeIndex.delete_by_ids", "AsyncVectorizeIndex.describe", "Vector", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 rs = { file = "rust/src/vectorize.rs", symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.query_by_id", "VectorizeIndex.get_by_ids", "VectorizeIndex.delete_by_ids", "VectorizeIndex.describe", "Vector", "VectorQuery", "ReturnMetadata", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/VectorizeIndex.java", "java/sdk/src/main/java/com/opngw/sdk/Vector.java", "java/sdk/src/main/java/com/opngw/sdk/VectorQuery.java", "java/sdk/src/main/java/com/opngw/sdk/VectorMatch.java", "java/sdk/src/main/java/com/opngw/sdk/VectorMatches.java", "java/sdk/src/main/java/com/opngw/sdk/VectorMutation.java", "java/sdk/src/main/java/com/opngw/sdk/VectorIndexInfo.java"], symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.queryById", "VectorizeIndex.getByIds", "VectorizeIndex.deleteByIds", "VectorizeIndex.describe", "Vector", "VectorQuery", "VectorQuery.ReturnMetadata", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 
 # --- images ------------------------------------------------------------------------------------
 
@@ -302,7 +302,7 @@ go = { file = "images.go", symbols = ["ImagesBinding.Info", "ImagesBinding.Input
 py = { files = ["python/src/opngw/images.py", "python/src/opngw/aio.py"], symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageResult.content_type", "ImageResult.image", "ImagesError", "ImageInfo", "AsyncImagesBinding.info", "AsyncImagesBinding.input", "AsyncImagesBinding.text", "AsyncImageTransformer.transform", "AsyncImageTransformer.draw", "AsyncImageTransformer.output"] }
 rs = { files = ["rust/src/images.rs", "rust/src/error.rs"], symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageResult.content_type", "ImageResult.image", "ImageResult.into_bytes", "ImageInfo", "ImageTransform", "ImageDrawOptions", "ImageDrawSource", "ImageOutput", "ErrorKind.Images", "Error.images_code"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/ImagesBinding.java", "java/sdk/src/main/java/com/opngw/sdk/ImageTransformer.java", "java/sdk/src/main/java/com/opngw/sdk/ImageResult.java", "java/sdk/src/main/java/com/opngw/sdk/ImagesException.java", "java/sdk/src/main/java/com/opngw/sdk/ImageInfo.java", "java/sdk/src/main/java/com/opngw/sdk/ImageDrawOptions.java", "java/sdk/src/main/java/com/opngw/sdk/ImageOutput.java"], symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageResult.contentType", "ImageResult.image", "ImageResult.bytes", "ImagesException", "ImagesException.imagesCode", "ImageInfo", "ImageDrawOptions", "ImageOutput"] }
 
 # --- headless browsers -------------------------------------------------------------------------
 
@@ -313,7 +313,7 @@ go = { file = "browser.go", symbols = ["Browser.Acquire", "Browser.Sessions", "B
 py = { files = ["python/src/opngw/browser.py", "python/src/opngw/aio.py"], symbols = ["Browser.acquire", "Browser.sessions", "Browser.history", "Browser.limits", "Browser.get_session", "Browser.close_session", "Browser.websocket_url", "AsyncBrowser.acquire", "AsyncBrowser.sessions", "AsyncBrowser.history", "AsyncBrowser.limits", "AsyncBrowser.get_session", "AsyncBrowser.close_session", "AsyncBrowser.websocket_url", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits"] }
 rs = { file = "rust/src/browser.rs", symbols = ["Browser.acquire", "Browser.sessions", "Browser.history", "Browser.limits", "Browser.get_session", "Browser.close_session", "Browser.websocket_url", "Browser.name", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Browser.java", "java/sdk/src/main/java/com/opngw/sdk/BrowserSession.java", "java/sdk/src/main/java/com/opngw/sdk/BrowserHistoryEntry.java", "java/sdk/src/main/java/com/opngw/sdk/BrowserLimits.java"], symbols = ["Browser.acquire", "Browser.sessions", "Browser.history", "Browser.limits", "Browser.getSession", "Browser.closeSession", "Browser.webSocketUrl", "Browser.name", "BrowserSession", "BrowserHistoryEntry", "BrowserLimits"] }
 
 [features.browser-live-view]
 description = "A signed Live View URL of a browser session (opngw ADR-0130 L2, Cloudflare's getLiveView): target, view or interactive mode, lifetime to connect; liveViewUrl, devtoolsFrontendUrl and expiresAt; the workerd binding's getLiveView"
@@ -331,7 +331,7 @@ go = { file = "browser.go", symbols = ["Browser.QuickAction", "Browser.Content",
 py = { files = ["python/src/opngw/browser.py", "python/src/opngw/aio.py"], symbols = ["Browser.quick_action", "Browser.content", "Browser.markdown", "Browser.links", "Browser.scrape", "Browser.snapshot", "Browser.json", "Browser.accessibility_tree", "Browser.screenshot", "Browser.pdf", "AsyncBrowser.quick_action", "AsyncBrowser.content", "AsyncBrowser.markdown", "AsyncBrowser.links", "AsyncBrowser.scrape", "AsyncBrowser.snapshot", "AsyncBrowser.json", "AsyncBrowser.accessibility_tree", "AsyncBrowser.screenshot", "AsyncBrowser.pdf", "QuickActionResponse", "ScrapeResult", "ScrapedElement", "ScrapedAttribute"] }
 rs = { file = "rust/src/browser.rs", symbols = ["Browser.quick_action", "Browser.content", "Browser.markdown", "Browser.links", "Browser.scrape", "Browser.snapshot", "Browser.json", "Browser.accessibility_tree", "Browser.screenshot", "Browser.pdf", "QuickActionResponse", "ScrapeResult", "ScrapedElement", "ScrapedAttribute"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Browser.java", "java/sdk/src/main/java/com/opngw/sdk/QuickActionResponse.java", "java/sdk/src/main/java/com/opngw/sdk/ScrapeResult.java", "java/sdk/src/main/java/com/opngw/sdk/ScrapedElement.java", "java/sdk/src/main/java/com/opngw/sdk/ScrapedAttribute.java"], symbols = ["Browser.quickAction", "Browser.content", "Browser.markdown", "Browser.links", "Browser.scrape", "Browser.snapshot", "Browser.json", "Browser.accessibilityTree", "Browser.screenshot", "Browser.pdf", "QuickActionResponse", "ScrapeResult", "ScrapedElement", "ScrapedAttribute"] }
 
 [features.browser-dev]
 description = "The dev runtimes accept the kind browser in their bindings and answer every /v1/browser/... call with 501 unsupported_in_dev (browsers run on opngw runners, ADR-0130)"

@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.opngw.sdk.json.Json;
+import com.opngw.sdk.json.JsonArray;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -22,7 +24,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -628,5 +632,252 @@ class ContractTest {
           TooLargeException.class, () -> jobs.send(QueueMessage.text("x".repeat(140_000))));
       assertThrows(WrongKindException.class, () -> env.queue("config"));
     }
+  }
+
+  /** A raw call with a body: its status and x-opngw-error. */
+  static List<Object> raw(String method, String path, String body)
+      throws IOException, InterruptedException {
+    try (HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()) {
+      HttpResponse<Void> r =
+          client.send(
+              HttpRequest.newBuilder(URI.create(URL + path))
+                  .method(
+                      method,
+                      body == null
+                          ? HttpRequest.BodyPublishers.noBody()
+                          : HttpRequest.BodyPublishers.ofString(body))
+                  .build(),
+              HttpResponse.BodyHandlers.discarding());
+      return List.of(r.statusCode(), r.headers().firstValue("x-opngw-error").orElse(""));
+    }
+  }
+
+  @Test
+  void workflow() throws IOException, InterruptedException {
+    try (Env env = contractEnv(Map.of())) {
+      WorkflowBinding checkout = env.workflow("checkout");
+      String instanceId = RUN + "-order";
+      WorkflowInstance instance = checkout.create(instanceId, Map.of("order", 7, "run", RUN));
+      assertEquals(instanceId, instance.id());
+      InstanceStatus status = instance.status();
+      assertEquals("queued", status.status());
+      assertNull(status.error());
+      assertEquals(RUN, status.output().get("params").get("run").asString());
+      assertEquals(JsonArray.EMPTY, status.output().get("events"));
+      InstanceExistsException taken =
+          assertThrows(InstanceExistsException.class, () -> checkout.create(instanceId));
+      assertEquals("instance_exists", taken.code());
+      WorkflowInstance generated = checkout.create();
+      assertTrue(WorkflowBinding.validInstanceId(generated.id()));
+      assertNotEquals(instanceId, generated.id());
+      List<WorkflowInstance> batch =
+          checkout.createBatch(
+              List.of(
+                  WorkflowCreateOptions.defaults().withId(instanceId),
+                  WorkflowCreateOptions.defaults().withId(RUN + "-second")));
+      assertEquals(
+          List.of(instanceId, RUN + "-second"), batch.stream().map(WorkflowInstance::id).toList());
+      assertEquals(instanceId, checkout.get(instanceId).id());
+      assertThrows(InstanceNotFoundException.class, () -> checkout.get(RUN + "-nothing"));
+
+      instance.sendEvent("approved", Map.of("by", "ops"));
+      assertEquals(
+          Json.parse("[{\"payload\": {\"by\": \"ops\"}, \"type\": \"approved\"}]"),
+          instance.status().output().get("events"));
+      List<Map.Entry<Runnable, String>> steps =
+          List.of(
+              Map.entry(instance::pause, "paused"),
+              Map.entry(instance::resume, "queued"),
+              Map.entry(instance::pause, "paused"),
+              Map.entry(instance::restart, "queued"),
+              Map.entry(instance::terminate, "terminated"));
+      for (Map.Entry<Runnable, String> step : steps) {
+        step.getKey().run();
+        assertEquals(step.getValue(), instance.status().status());
+      }
+      assertThrows(InstanceFinishedException.class, instance::pause);
+      assertThrows(InstanceFinishedException.class, instance::resume);
+      assertThrows(InvalidRequestException.class, () -> checkout.create("-" + RUN));
+      Object[][] calls = {
+        {"POST", "/v1/workflow/checkout/instances", "{\"id\":\"-" + RUN + "\"}", "invalid", 400},
+        {"GET", "/v1/workflow/checkout/instances/-" + RUN, null, "instance_not_found", 404},
+        {
+          "POST",
+          "/v1/workflow/checkout/instances/" + instanceId + "/stop",
+          "{}",
+          "unknown_call",
+          404
+        },
+        {"GET", "/v1/workflow/checkout/instances", null, "method_not_allowed", 405},
+        {"POST", "/v1/workflow/config/instances", "{}", "wrong_kind", 409},
+        {"POST", "/v1/workflow/nope/instances", "{}", "binding_not_found", 404},
+      };
+      for (Object[] c : calls) {
+        assertEquals(
+            List.of(c[4], c[3]),
+            raw((String) c[0], (String) c[1], (String) c[2]),
+            c[0] + " " + c[1]);
+      }
+      assertThrows(WrongKindException.class, () -> env.workflow("config"));
+    }
+  }
+
+  @Test
+  void email() throws IOException, InterruptedException {
+    try (Env env = contractEnv(Map.of())) {
+      assertThrows(WrongKindException.class, () -> env.email("config"));
+      Assumptions.assumeTrue(
+          env.kind("mail").equals(Optional.of(Kind.EMAIL)),
+          "the test server has no email binding mail");
+      EmailBinding mail = env.email("mail");
+      assertThrows(
+          MessageNotFoundException.class,
+          () -> mail.status("00000000-0000-4000-8000-000000000000"));
+      assertEquals(List.of(409, "wrong_kind"), raw("POST", "/v1/email/config/messages", "{}"));
+      assertEquals(List.of(404, "binding_not_found"), raw("POST", "/v1/email/nope/messages", "{}"));
+    }
+  }
+
+  /**
+   * The vector index calls (ADR-0126) when the test server has a vector index vectors (3
+   * dimensions, cosine, a metadata index on genre). Every SDK's suite uses the same index, so this
+   * one touches only ids java-…, filters on lang = java and cleans up.
+   */
+  @Test
+  void vectorize() throws IOException, InterruptedException {
+    try (Env env = contractEnv(Map.of())) {
+      assertThrows(WrongKindException.class, () -> env.vectorize("config"));
+      Assumptions.assumeTrue(
+          env.kind("vectors").equals(Optional.of(Kind.VECTORIZE)),
+          "the test server has no vector index vectors");
+      VectorizeIndex index = env.vectorize("vectors");
+      Map<String, Object> mine = Map.of("lang", "java");
+      List<String> every = List.of("java-1", "java-2", "java-3", "java-4", "java-5");
+      try {
+        VectorMutation m =
+            index.upsert(
+                List.of(
+                    Vector.of("java-1", 1, 0, 0)
+                        .withNamespace("java-a")
+                        .withMetadata(Map.of("genre", "doc", "year", 2001, "lang", "java")),
+                    Vector.of("java-2", 0.9f, 0.1f, 0)
+                        .withMetadata(Map.of("genre", "news", "year", 2005, "lang", "java")),
+                    Vector.of("java-3", 0, 1, 0)
+                        .withNamespace("java-b")
+                        .withMetadata(Map.of("genre", "doc", "year", 1999, "lang", "java")),
+                    Vector.of("java-4", 0, 0, 1).withMetadata(mine)));
+        assertEquals(4, m.count());
+        assertEquals(every.subList(0, 4), m.ids());
+        VectorMutation m2 =
+            index.insert(
+                List.of(
+                    Vector.of("java-1", 0, 0, 1),
+                    Vector.of("java-5", 0.5f, 0.5f, 0).withMetadata(mine)));
+        assertEquals(1, m2.count());
+        assertEquals(List.of("java-5"), m2.ids());
+        assertTrue(new BigInteger(m2.mutationId()).compareTo(new BigInteger(m.mutationId())) > 0);
+
+        float[] x = {1, 0, 0};
+        VectorMatches found = index.query(x, VectorQuery.defaults().withTopK(3).withFilter(mine));
+        assertEquals(List.of("java-1", "java-2", "java-5"), ids(found));
+        assertEquals(3, found.count());
+        VectorMatch best = found.matches().get(0);
+        assertEquals(1, best.score(), 1e-5);
+        assertTrue(best.score() >= found.matches().get(1).score());
+        assertNull(best.values());
+        assertNull(best.metadata());
+        assertEquals("java-a", best.namespace());
+
+        assertEquals(
+            List.of("java-1", "java-3"),
+            ids(
+                index.query(
+                    x,
+                    VectorQuery.defaults()
+                        .withTopK(10)
+                        .withFilter(Map.of("lang", "java", "genre", "doc")))));
+        assertEquals(
+            List.of("java-1", "java-2"),
+            ids(
+                index.query(
+                    x,
+                    VectorQuery.defaults()
+                        .withTopK(10)
+                        .withFilter(Map.of("lang", "java", "year", Map.of("$gte", 2000))))));
+        // java-4 and java-5 have no genre: a missing key matches $ne.
+        assertEquals(
+            List.of("java-2", "java-5", "java-4"),
+            ids(
+                index.query(
+                    x,
+                    VectorQuery.defaults()
+                        .withTopK(10)
+                        .withFilter(Map.of("lang", "java", "genre", Map.of("$ne", "doc"))))));
+        found =
+            index.query(
+                x,
+                VectorQuery.defaults()
+                    .withNamespace("java-b")
+                    .withReturnValues(true)
+                    .withReturnMetadata(VectorQuery.ReturnMetadata.ALL));
+        assertEquals(List.of("java-3"), ids(found));
+        assertArrayEquals(new float[] {0, 1, 0}, found.matches().get(0).values());
+        assertEquals(
+            Json.from(Map.of("genre", "doc", "year", 1999, "lang", "java")),
+            found.matches().get(0).metadata());
+        assertEquals("java-b", found.matches().get(0).namespace());
+        found =
+            index.query(
+                x,
+                VectorQuery.defaults()
+                    .withTopK(1)
+                    .withFilter(mine)
+                    .withReturnMetadata(VectorQuery.ReturnMetadata.INDEXED));
+        assertEquals("java-1", found.matches().get(0).id());
+        assertEquals(Json.from(Map.of("genre", "doc")), found.matches().get(0).metadata());
+        found = index.queryById("java-3", VectorQuery.defaults().withTopK(1).withFilter(mine));
+        assertEquals(List.of("java-3"), ids(found));
+        assertEquals(1, found.matches().get(0).score(), 1e-5);
+        assertEquals(0, index.queryById("java-missing").count());
+
+        List<Vector> got = index.getByIds(List.of("java-3", "java-missing", "java-1"));
+        assertEquals(List.of("java-3", "java-1"), got.stream().map(Vector::id).toList());
+        assertEquals(
+            Vector.of("java-1", 1, 0, 0)
+                .withNamespace("java-a")
+                .withMetadata(Map.of("genre", "doc", "year", 2001, "lang", "java")),
+            got.get(1));
+        VectorMutation m3 = index.deleteByIds(List.of("java-4", "java-missing"));
+        assertEquals(1, m3.count());
+        assertEquals(List.of("java-4"), m3.ids());
+        VectorIndexInfo info = index.describe();
+        assertEquals(3, info.dimensions());
+        assertEquals("cosine", info.metric());
+        assertTrue(info.vectorCount() >= 4);
+        assertTrue(info.processedUpToMutation() >= 3);
+        assertTrue(info.processedUpToDatetime() > 0);
+
+        assertThrows(InvalidRequestException.class, () -> index.query(new float[] {1, 0}));
+        assertThrows(
+            InvalidRequestException.class, () -> index.upsert(List.of(Vector.of("java-1", 1, 0))));
+        assertThrows(
+            InvalidRequestException.class,
+            () ->
+                index.query(
+                    x,
+                    VectorQuery.defaults()
+                        .withFilter(Map.of("genre", Map.of("$eq", "a", "$ne", "b")))));
+        String body = "{\"vector\":[1,0,0]}";
+        assertEquals(List.of(409, "wrong_kind"), raw("POST", "/v1/vectorize/config/query", body));
+        assertEquals(
+            List.of(404, "binding_not_found"), raw("POST", "/v1/vectorize/nope/query", body));
+      } finally {
+        index.deleteByIds(every);
+      }
+    }
+  }
+
+  static List<String> ids(VectorMatches found) {
+    return found.matches().stream().map(VectorMatch::id).toList();
   }
 }

@@ -172,6 +172,106 @@ standalone databases ask the proxy once per role. The proxy pools by transaction
 turns off named server-side prepared statements (`prepareThreshold=0`). `ConnInfo.parse` reads a
 `postgres://` URL; a `connectionString` in `OPNGW_BINDINGS` reaches a server directly.
 
+## Workflows (Cloudflare Workflows)
+
+```java
+WorkflowBinding checkout = env.workflow("checkout");
+WorkflowInstance instance = checkout.create("order-7", Map.of("order", 7)); // or create()
+InstanceStatus status = instance.status(); // status(), output() (JsonValue), error()
+instance.sendEvent("approved", Map.of("by", "ops"));
+instance.pause(); instance.resume(); instance.restart(); instance.terminate();
+List<WorkflowInstance> batch = checkout.createBatch(List.of(
+    WorkflowCreateOptions.defaults().withId("a").withParams(1),
+    WorkflowCreateOptions.defaults().withId("b")));
+WorkflowInstance again = checkout.get("order-7"); // InstanceNotFoundException when missing
+```
+
+Instance ids are 1–100 characters of `[A-Za-z0-9_-]`, not starting with `-`
+(`WorkflowBinding.validInstanceId`); params and event payloads are JSON of at most 1 MiB. The SDK
+checks both before a call. `createBatch` (at most 100) is idempotent like Cloudflare's: a taken
+id gives the existing instance. `checkout.instance(id)` names an instance without a call.
+
+## Email (Cloudflare's send_email)
+
+```java
+EmailBinding mail = env.email("mail");
+EmailSendResult sent = mail.send(new EmailMessageBuilder()
+    .from(new EmailAddress("noreply@example.com", "Shop"))
+    .to("ada@example.com")
+    .subject("Receipt")
+    .text("Thanks")
+    .html("<p>Thanks</p>")
+    .attachment(Attachment.of(pdf, "receipt.pdf", "application/pdf"))
+    .idempotencyKey("order-7"));
+mail.sendRaw("noreply@example.com", List.of("ada@example.com"), mime); // or send(RawEmail.of(…))
+EmailStatus status = mail.status(sent.messageId()); // status(), events(), view()
+```
+
+Cloudflare's builder in Java: addresses are strings (`"Shop <a@example.com>"`) or
+`EmailAddress(email, name)`, attachments carry base64 content (`Attachment.of(bytes, …)`,
+`Attachment.base64(text, …)`, `Attachment.inline(bytes, …, contentId)`). The email service's
+refusals throw `EmailSendException` with Cloudflare's `E_*` code (`retryAfter()` on
+`E_RATE_LIMIT_EXCEEDED`; the proxy's own size limit is `E_CONTENT_TOO_LARGE`); a message that does
+not match the interface throws `IllegalArgumentException` before any request. ADR-0108's
+deprecated message shape is not offered.
+
+## Vector indexes (Cloudflare Vectorize)
+
+```java
+VectorizeIndex index = env.vectorize("docs");
+index.upsert(List.of(Vector.of("a", embedding).withNamespace("n").withMetadata(Map.of("genre", "doc"))));
+VectorMatches found = index.query(embedding, VectorQuery.defaults()
+    .withTopK(3)
+    .withFilter(Map.of("genre", "doc", "year", Map.of("$gte", 2000)))
+    .withReturnMetadata(VectorQuery.ReturnMetadata.ALL));
+found.matches().get(0).score();
+index.queryById("a"); index.getByIds(List.of("a")); index.deleteByIds(List.of("a"));
+VectorIndexInfo info = index.describe(); // dimensions, metric, vectorCount, …
+```
+
+Values are `float[]` (the index keeps 32-bit floats). Vectorize's limits are checked before a
+call: ids 1–64 bytes, namespaces at most 64 bytes, 1–1536 finite values, metadata an object of at
+most 10 KiB, `topK` 1–100 (50 with values or all metadata) as `InvalidRequestException`, more than
+1000 vectors or ids as `TooLargeException`. A match's score is NaN where the index has none.
+
+## Images (Cloudflare's images binding)
+
+```java
+ImagesBinding images = env.images("media");
+ImageInfo info = images.info(data); // format, fileSize, width, height (SVG: the format only)
+ImageResult result = images.input(data)
+    .transform(Map.of("width", 200, "fit", "cover"))
+    .draw(images.input(logo).transform(Map.of("width", 32)),
+        ImageDrawOptions.defaults().withOpacity(0.5).withBottom(10).withRight(10))
+    .output(ImageOutput.of("webp").withQuality(80));
+result.contentType(); result.bytes(); result.image(); // image/webp
+```
+
+Inputs are `byte[]` or an `InputStream`. Refusals of the engine throw `ImagesException` with
+Cloudflare's number (`imagesCode()`: 9401, 9412, 9413, 9432, 9520, …) and the message
+`IMAGES_TRANSFORM_ERROR <code>: <message>`; `text(…)`, `rgb`/`rgba` output, a composite other
+than `over` and a drawn chain with draws of its own are refused with 9432 before a call.
+
+## Browsers (Cloudflare Browser Rendering)
+
+```java
+Browser browser = env.browser("browser");
+String session = browser.acquire(60_000); // keep-alive in ms, 10 000–1 200 000
+String ws = browser.webSocketUrl(session); // ws:// or wss://, for connectOverCDP
+browser.sessions(); browser.history(); browser.limits(); browser.getSession(session); // null when gone
+browser.closeSession(session); // "closing" or "closed"
+
+String html = browser.content(Map.of("url", "https://example.com"));
+byte[] png = browser.screenshot(Map.of("url", "https://example.com"));
+List<ScrapeResult> found = browser.scrape(Map.of("url", "…", "elements", List.of(Map.of("selector", "h1"))));
+QuickActionResponse raw = browser.quickAction("pdf", Map.of("url", "…")); // status, headers, body
+```
+
+Quick actions take Cloudflare's bodies (maps, records or JSON trees): `content`, `markdown`,
+`links`, `scrape`, `snapshot`, `json`, `accessibilityTree`, `screenshot` and `pdf`. A failure
+envelope throws with the first error's code (`"2001"`, …) and the HTTP status (429 a
+`RateLimitedException` with `retryAfter()`); `too_many_sessions` is a `RateLimitedException` too.
+
 ## Errors
 
 Every error of a call is an unchecked `OpngwException` with `code()`, `message()`, `status()`
@@ -185,7 +285,8 @@ SDKs: `BindingNotFoundException`, `ObjectNotFoundException`, `KeyNotFoundExcepti
 `EmailSendException` (`retryAfter()`), `UnavailableException`, `TimeoutException`,
 `SQLiteException` (every other code of a SQLite call), `UnknownCallException`,
 `MethodNotAllowedException` (`allow()`), `UnsupportedException`, `ConfigurationException`;
-`ObjectException` is a Durable Object's remote exception. An interrupted call fails with code
+`ObjectException` is a Durable Object's remote exception; `ImagesException` (`imagesCode()`) is
+an error of the image engine. An interrupted call fails with code
 `canceled` and keeps the thread's interrupt flag.
 
 ## Identity
