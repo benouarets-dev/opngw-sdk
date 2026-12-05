@@ -41,6 +41,7 @@ import {
 import { Cron } from "./cron.js"
 import { checkEmailPolicy, DevMailbox } from "./email.js"
 import { DevVectorIndex } from "./vectorize.js"
+import { devImagesInfo, devImagesTransform } from "./images.js"
 import {
   httpDate,
   invalid,
@@ -97,6 +98,7 @@ export interface DevBinding {
     | "postgres"
     | "email"
     | "vectorize"
+    | "images"
   /** SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`. */
   file?: string
   /** Bucket: keep every version of the objects (opngw ADR-0107). */
@@ -180,6 +182,7 @@ const KINDS: Record<string, string> = {
   workflow: "workflow",
   email: "email",
   vectorize: "vectorize",
+  images: "images",
 }
 
 function parseExact(text: string): unknown {
@@ -262,7 +265,7 @@ export class DevRuntime<E = unknown> {
         },
         () => this.clock.now(),
       )
-    } else if (!["bucket", "kv", "queue", "service", "postgres"].includes(config.kind)) {
+    } else if (!["bucket", "kv", "queue", "service", "postgres", "images"].includes(config.kind)) {
       throw new Error(
         `binding ${name}: kind ${config.kind as string} is not served by the dev runtime`,
       )
@@ -812,6 +815,14 @@ export class DevRuntime<E = unknown> {
           default:
             throw unknown()
         }
+      }
+      case "images": {
+        // Low fidelity (ADR-0131 §2): headers read, images passed through.
+        allow("POST")
+        if (tail === "info") return json(200, devImagesInfo(await readBody(req)))
+        if (tail !== "transform") throw unknown()
+        const out = await devImagesTransform(await readBody(req), header("content-type"))
+        return { status: 200, headers: out.headers, body: out.body }
       }
       case "postgres": {
         if (tail !== undefined) throw unknown()

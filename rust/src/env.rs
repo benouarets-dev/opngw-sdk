@@ -12,6 +12,7 @@ use crate::bucket::Bucket;
 use crate::durable_object::DurableObjectNamespace;
 use crate::email_binding::EmailBinding;
 use crate::error::{Error, ErrorKind, Result};
+use crate::images::ImagesBinding;
 use crate::kv::Kv;
 use crate::postgres::{ConnInfo, Postgres};
 use crate::queue::Queue;
@@ -22,7 +23,7 @@ use crate::vectorize::VectorizeIndex;
 use crate::workflow_binding::WorkflowBinding;
 
 /// The kinds of bindings this SDK knows; a newer runner may send others.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 11] = [
     "sqlite",
     "bucket",
     "postgres",
@@ -33,6 +34,7 @@ pub const KINDS: [&str; 10] = [
     "durable_object",
     "email",
     "vectorize",
+    "images",
 ];
 
 /// How one binding is reached: an entry of `OPNGW_BINDINGS`.
@@ -43,7 +45,7 @@ pub const KINDS: [&str; 10] = [
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct BindingConfig {
     /// `sqlite`, `bucket`, `postgres`, `service`, `kv`, `queue`, `workflow`, `durable_object`,
-    /// `email`, `vectorize`.
+    /// `email`, `vectorize`, `images`.
     pub kind: String,
     /// Overrides the bindings RPC endpoint (`OPNGW_BINDINGS_URL`) for this binding.
     pub url: Option<String>,
@@ -509,6 +511,15 @@ impl Env {
             self.clone(),
             name,
             self.binding(name, "email")?,
+        ))
+    }
+
+    /// The images binding of that name (opngw ADR-0131, like Cloudflare's `images` binding).
+    pub fn images(&self, name: &str) -> Result<ImagesBinding> {
+        Ok(ImagesBinding::new(
+            self.clone(),
+            name,
+            self.binding(name, "images")?,
         ))
     }
 

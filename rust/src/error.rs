@@ -37,6 +37,11 @@ pub enum ErrorKind {
     /// Cloudflare's `E_*` codes (`E_VALIDATION_ERROR`, `E_TOO_MANY_RECIPIENTS`,
     /// `E_SENDER_NOT_VERIFIED`, `E_RATE_LIMIT_EXCEEDED` with [`Error::retry_after`], …).
     Email,
+    /// The image engine refused an images binding's call (opngw ADR-0131 §2), like Cloudflare's
+    /// `ImagesError`: [`Error::code`] is `images_<code>` and [`Error::images_code`] Cloudflare's
+    /// number (9401 bad options, 9412 not an image, 9413 too large, 9432 not supported, …); the
+    /// error displays as `IMAGES_TRANSFORM_ERROR <code>: <message>`.
+    Images,
     /// `404 unknown_call`: the proxy does not know the call (an SDK newer than the proxy).
     UnknownCall,
     /// `405 method_not_allowed`: the path exists, the method does not ([`Error::allow`]).
@@ -103,6 +108,9 @@ impl ErrorKind {
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
             return Self::Email;
+        }
+        if images_number(code).is_some() {
+            return Self::Images;
         }
         match code {
             "binding_not_found" => return Self::BindingNotFound,
@@ -266,6 +274,14 @@ impl Error {
         self.inner.retry_after
     }
 
+    /// Cloudflare's number of an [`ErrorKind::Images`] error (9401, 9412, …), else `None`.
+    pub fn images_code(&self) -> Option<u32> {
+        if self.inner.kind != ErrorKind::Images {
+            return None;
+        }
+        images_number(&self.inner.code)
+    }
+
     /// Whether the error is one of the "does not exist" codes (binding, object, key, instance,
     /// workflow, message).
     pub fn is_not_found(&self) -> bool {
@@ -299,8 +315,20 @@ impl fmt::Debug for Error {
     }
 }
 
+/// Cloudflare's number of an `images_<code>` error code.
+fn images_number(code: &str) -> Option<u32> {
+    let n = code.strip_prefix("images_")?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok()
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(code) = self.images_code() {
+            return write!(f, "IMAGES_TRANSFORM_ERROR {code}: {}", self.inner.message);
+        }
         if self.inner.kind == ErrorKind::Object {
             return write!(f, "{}: {}", self.inner.code, self.inner.message);
         }

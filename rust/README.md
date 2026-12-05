@@ -3,7 +3,8 @@
 Bindings to the data services of an application's environment on [opngw](https://opngw.com):
 SQLite (like D1), buckets (like R2), PostgreSQL (like Hyperdrive), KV (like Workers KV), queues
 (like Cloudflare Queues), workflows (like Cloudflare Workflows), email sending (like Cloudflare's
-`send_email`), vector indexes (like Cloudflare Vectorize), service bindings, and the
+`send_email`), vector indexes (like Cloudflare Vectorize), image transformations (like
+Cloudflare's images binding), service bindings, and the
 invocations opngw sends to a component (cron fires, queue batches, received mail, workflow calls).
 
 The crate is `opngw-sdk`, the library `opngw`. Async on tokio, typed rows through serde, the
@@ -83,6 +84,13 @@ async fn demo() -> opngw::Result<()> {
     docs.upsert(&[opngw::Vector::new("a", vec![0.1, 0.2, 0.3]).namespace("guides")]).await?;
     let query = opngw::VectorQuery { top_k: Some(3), return_metadata: opngw::ReturnMetadata::All, ..Default::default() };
     let found = docs.query(&[0.1, 0.2, 0.3], &query).await?; // best first; query_by_id, get_by_ids, …
+
+    // Images, like Cloudflare's images binding (ADR-0131); refusals are ErrorKind::Images
+    // with Cloudflare's number in err.images_code().
+    let images = env.images("IMAGES")?;
+    let mut resize = opngw::ImageTransform::new();
+    resize.insert("width".into(), 200.into());
+    let thumb = images.input(bytes.clone()).transform(resize).output(&opngw::ImageOutput::new("webp")).await?;
 
     // Service bindings, like a Workers service binding.
     let response = env.service("payments")?
@@ -183,7 +191,8 @@ own (`impl WorkflowEntrypoint for Checkout`, served by `Workflow::from_entrypoin
   KV with expiration, queues with consumers and dead-letter queues, a workflow engine, cron,
   service and PostgreSQL bindings, email bindings with the manifest's sender and recipient
   policy that keep each message as `<dir>/email/<binding>/<id>.eml`, vector indexes like
-  Vectorize — behind a bindings RPC server: `runtime.env()` for this
+  Vectorize, images bindings (low fidelity: headers read, images passed through) — behind a
+  bindings RPC server: `runtime.env()` for this
   process, `runtime.environ()` for another SDK or a container. On a virtual `Clock`,
   `runtime.drain(0)` runs sleeps, retries and delayed messages to their end in milliseconds; the
   state (`state.sqlite`) has the same tables as the other SDKs' dev runtimes.

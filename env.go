@@ -28,6 +28,8 @@ const (
 	// KindVectorize is a vector index like Cloudflare Vectorize (opngw ADR-0126):
 	// [Env.Vectorize].
 	KindVectorize Kind = "vectorize"
+	// KindImages is an images binding like Cloudflare's (opngw ADR-0131): [Env.Images].
+	KindImages Kind = "images"
 	// KindDurableObject is a Durable Object namespace (opngw ADR-0091, ADR-0121):
 	// [Env.DurableObject].
 	KindDurableObject Kind = "durable_object"

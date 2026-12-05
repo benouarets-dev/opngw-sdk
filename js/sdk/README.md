@@ -255,6 +255,29 @@ Mutations are synchronous on opngw (`{ mutationId, count, ids }`). The dev runti
 in memory (`{ kind: "vectorize", dimensions?, metric?, metadataIndexes? }`) with the same scores,
 filters and limits.
 
+## Images (Cloudflare's images binding)
+
+A `kind: images` resource (opngw ADR-0131) transforms images with the API of Cloudflare's
+`images` binding; opngw's control plane runs the image engine:
+
+```ts
+import { images, ImagesError } from "@opngw/sdk"
+
+const IMAGES = images("IMAGES") // env.IMAGES; in isolates env.<binding>
+const { format, width, height } = await IMAGES.info(file.stream())
+const result = await IMAGES.input(file.stream())
+  .transform({ width: 400, fit: "cover" })
+  .draw(IMAGES.input(logo.stream()).transform({ width: 64 }), { bottom: 8, right: 8, opacity: 0.8 })
+  .output({ format: "image/avif", quality: 70 })
+return result.response() // or result.image(), result.contentType()
+```
+
+Refusals throw `ImagesError` with Cloudflare's numeric `code` (9401 options, 9412 not an image,
+9413 too large, 9432 not supported, …). Not supported: `text()` overlays, `hosted`, the outputs
+`rgb`/`rgba` and composites other than `over`. The dev runtime (`{ kind: "images" }`) is low
+fidelity, like `wrangler dev`: `info` reads the PNG, JPEG, GIF and WebP headers, and `output`
+returns the input unchanged in its own format (a format conversion is refused with 9432).
+
 ## Local development and tests
 
 The same binding names can point at local resources, through `createEnv({ bindings })` or through

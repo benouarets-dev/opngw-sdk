@@ -38,6 +38,7 @@ mod env;
 mod error;
 #[cfg(feature = "identity")]
 pub mod identity;
+pub mod images;
 pub mod invocations;
 pub mod kv;
 #[cfg(feature = "objects")]
@@ -64,6 +65,10 @@ pub use crate::email_binding::{
 };
 pub use crate::env::{BindingConfig, Env, EnvBuilder, KINDS, parse_bindings, password_variable};
 pub use crate::error::{BoxError, Error, ErrorKind, OptionalExt, Result};
+pub use crate::images::{
+    ImageDrawOptions, ImageDrawSource, ImageInfo, ImageOutput, ImageResult, ImageTransform,
+    ImageTransformer, ImagesBinding,
+};
 pub use crate::invocations::{InvocationResponse, Invocations, ScheduledController, is_invocation};
 pub use crate::vectorize::{
     ReturnMetadata, Vector, VectorIndexInfo, VectorMatch, VectorMatches, VectorMutation,

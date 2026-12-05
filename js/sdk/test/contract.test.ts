@@ -49,8 +49,9 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
   test("discovery", async () => {
     env = await loadEnv({ vars: { OPNGW_BINDINGS_URL: url } })
     files = bucket("files", env)
-    // mail and vectors are optional bindings of the test server (email, a vector store).
-    const optional = new Set(["mail", "vectors"])
+    // mail, vectors and images are optional bindings of the test server (email, a vector store,
+    // images, which opngw serves from the control plane, ADR-0131).
+    const optional = new Set(["mail", "vectors", "images"])
     expect(
       bindingNames(env)
         .filter((n) => !optional.has(n))

@@ -25,7 +25,8 @@ Every SDK also has:
   semantics), buckets with conditions, ranges, metadata and versions, KV with expiration, queues
   with consumers, retries and a dead-letter queue, a workflow engine, cron, service,
   PostgreSQL and email bindings (messages kept as `.eml` files), vector indexes like Vectorize
-  (exhaustive search with the proxy's scores and filters), behind a bindings RPC server that
+  (exhaustive search with the proxy's scores and filters), images bindings (low fidelity like
+  `wrangler dev`: headers read, images passed through), behind a bindings RPC server that
   other SDKs and containers use too
   (`@opngw/sdk/dev`, the Go module `github.com/benouarets-dev/opngw-sdk/dev`, `opngw.dev`,
   Rust feature `dev`).
@@ -44,6 +45,7 @@ await env.files.put(`receipts/${id}.pdf`, body) // bucket, like R2
 const pool = new pg.Pool({ connectionString: (await env.db.info()).connectionString }) // PostgreSQL, like Hyperdrive
 await env.mail.send({ from: "noreply@example.com", to: "a@example.org", subject: "Hi", text: "Hello" }) // email, Cloudflare's send_email (ADR-0117)
 const { matches } = await env.docs.query(embedding, { topK: 3, filter: { genre: "doc" } }) // vector index, like Vectorize (ADR-0126)
+const thumb = await env.IMAGES.input(upload.body).transform({ width: 200 }).output({ format: "image/webp" }) // like Cloudflare's images binding (ADR-0131)
 ```
 
 Durable Objects (opngw ADR-0091, ADR-0121): isolates keep workerd's namespace binding
@@ -109,6 +111,9 @@ delivery, err := mail.Status(ctx, sent.ID) // SendRaw for a MIME message; ErrRej
 docs, err := env.Vectorize("docs") // a vector index like Cloudflare Vectorize (ADR-0126)
 _, err = docs.Upsert(ctx, []opngw.Vector{{ID: "a", Values: embedding, Metadata: map[string]any{"genre": "doc"}}})
 found, err := docs.Query(ctx, embedding, opngw.VectorQuery{TopK: 3, Filter: map[string]any{"genre": "doc"}, ReturnMetadata: "all"})
+
+images, err := env.Images("IMAGES") // like Cloudflare's images binding (ADR-0131); *ImagesError carries Cloudflare's code
+thumb, err := images.Input(upload).Transform(opngw.ImageTransform{"width": 200}).Output(ctx, opngw.ImageOutput{Format: "webp"})
 
 counters, err := env.DurableObject("counters") // Durable Objects in isolates or class hosts (ADR-0121)
 res, err := counters.GetByName("lobby").Call(ctx, "increment", 1) // *opngw.ObjectError when it threw
@@ -230,6 +235,7 @@ env.queue("jobs").send({"order": 7})
 env.workflow("checkout").create(id="order-7", params={"order": 7})
 env.email("mail").send(opngw.EmailMessageBuilder(from_="noreply@example.com", to="a@example.org", subject="Hi", text="Hello"))
 env.vectorize("docs").query(embedding, top_k=3, filter={"genre": "doc"})  # like Vectorize (ADR-0126)
+env.images("IMAGES").input(data).transform({"width": 200}).output("webp").image()  # like Cloudflare's images (ADR-0131)
 env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})
 
 app = opngw.Invocations(scheduled=clean_up, queue=ship, workflow=checkout).asgi(fastapi_app)
@@ -257,6 +263,7 @@ env.queue("jobs")?.send_json(&json!({"order": 7})).await?;
 env.workflow("checkout")?.create(CreateOptions::id("order-7")).await?;
 env.email("mail")?.send(EmailMessageBuilder::new("noreply@example.com", "Hi").to("a@example.org").text("Hello")).await?; // Cloudflare's send_email
 let found = env.vectorize("docs")?.query(&embedding, &VectorQuery { top_k: Some(3), ..Default::default() }).await?; // like Vectorize
+let thumb = env.images("IMAGES")?.input(data).transform(resize).output(&ImageOutput::new("webp")).await?; // like Cloudflare's images
 let res = env.service("payments")?.fetch(http::Request::post("http://payments/charges").body(body)?).await?;
 
 let app = axum::Router::new().route("/", get(home)).layer(invocations.layer()); // feature "tower"

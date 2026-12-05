@@ -4,18 +4,18 @@ The authoritative contract is ADR-0083 ("SDK endpoint (bindings RPC, version 1)"
 Decision) in the opngw repository. This page records how the SDKs read it and where they still
 differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts` for TypeScript;
 `transport.go` (HTTP and errors) with `sqlite.go`, `bucket.go`, `postgres.go`, `service.go`,
-`kv.go`, `queue.go`, `workflow_binding.go`, `email_binding.go` and `vectorize.go` for Go; `python/src/opngw/_http.py` (HTTP and
+`kv.go`, `queue.go`, `workflow_binding.go`, `email_binding.go`, `vectorize.go` and `images.go` for Go; `python/src/opngw/_http.py` (HTTP and
 errors) with one module per binding (`sqlite.py`, `bucket.py`, …) for Python;
 `rust/src/rpc.rs` (HTTP and errors) with one module per binding for Rust. KV and queues
 are ADR-0090's additions within v1, workflow bindings ADR-0091's, email bindings ADR-0108's
-(§8), vector indexes ADR-0126's (§5); Durable Objects (ADR-0091)
+(§8), vector indexes ADR-0126's (§5), images ADR-0131's (§2); Durable Objects (ADR-0091)
 are not part of it.
 
 ## Discovery
 
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
   `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
-  "queue" | "workflow" | "email" | "vectorize"}}`; a workflow entry also names its component:
+  "queue" | "workflow" | "email" | "vectorize" | "images"}}`; a workflow entry also names its component:
   `{"kind": "workflow", "workflow": "<component>"}`; a vector index carries its settings:
   `{"kind": "vectorize", "dimensions": <int> | null, "metric": "cosine" | "euclidean" |
   "dot-product"}`; a Durable Object namespace is `{"kind": "durable_object", "class_name",
@@ -322,6 +322,50 @@ metadata indexes (property → `string` | `number` | `boolean`) decide what `ret
   exhaustively with the same scores, filters and limits and keep the vectors in the state
   database (tables `vector_indexes` and `vectors`, values as little-endian 32-bit floats); a dev
   binding takes `dimensions`, `metric` and `metadata_indexes` as the manifest has them.
+
+## Images (ADR-0131)
+
+ADR-0131 §2: a `kind: images` binding transforms images like Cloudflare's `images` binding. Its
+OPNGW_BINDINGS entry is `{"kind": "images"}` (no settings). The runner's bindings proxy forwards
+the calls to the control plane, which runs the image engine (opngw-images, §1); the calls carry
+no token and touch no tenant data.
+
+- `POST /v1/images/{name}/info`, body: the image → `{"format": "image/png", "fileSize",
+  "width", "height"}`; SVG answers `{"format": "image/svg+xml"}` only.
+- `POST /v1/images/{name}/transform`, `multipart/form-data`: part `options` (JSON
+  `{"transforms": [{…}], "draws": [{"image": "draw-<n>", "transforms": [{…}], "opacity",
+  "repeat", "top", "left", "bottom", "right"}], "output": {"format", "quality", "anim",
+  "background"}}`), part `image` (the input) and parts `draw-<n>` (the overlays, in the order of
+  `draws`) → the image with `content-type`, `x-opngw-images-width` and `x-opngw-images-height`.
+  Transforms carry Cloudflare's options as the caller gave them; `output.format` is always a
+  MIME type (`image/avif`, `image/webp`, `image/jpeg`, `image/png`, `image/gif`): the SDKs map
+  the short names (`avif`, `webp`, `jpeg`/`jpg`, `png`, `gif`).
+- Errors: the RPC's envelope with `code` `images_<Cloudflare code>` (`images_9401` options,
+  `images_9412` not an image, `images_9413` too large, `images_9432` not supported,
+  `images_9520` input format, …) and `x-opngw-error`; status 400, 413, 415, 422 or 500. The SDKs
+  raise Cloudflare's shape: an images error with the numeric `code` and the message
+  `IMAGES_TRANSFORM_ERROR <code>: <message>` (TypeScript `ImagesError` with `code: number`, Go
+  `*ImagesError{Code, Message, Status}`, Python `ImagesError(code, message)`, Rust
+  `ErrorKind::Images` with `Error::images_code()`); any other code is the RPC's usual error
+  (`404 binding_not_found`, `409 wrong_kind`, …).
+- Refused before a call with 9432: `text()` ("text overlays are not supported"), output formats
+  `rgb`/`rgba`, a draw's `composite` other than `over`, and a drawn chain with draws of its own;
+  an unknown or missing output format is 9401. A drawn chain sends its input as the overlay and
+  its transformations as the draw's `transforms`. Hosted images (`hosted`) are not offered.
+- SDK shape: `images(name)` / `Env.Images` / `env.images` / `Env::images` with `info(image)` and
+  `input(image).transform(t).draw(image or chain, options).output({format, quality,
+  background, anim})`, whose result has `contentType()` and `image()` (TypeScript also
+  `response()`, Go `Bytes()`, Rust `into_bytes()`); TypeScript takes `ReadableStream`s (and
+  `encoding: "base64"`) as Cloudflare does and its workerd entry `images` makes `env.<NAME>` the
+  same object in isolates; Python also as `AsyncImagesBinding` in `opngw.aio`.
+- Dev runtimes are low fidelity, like `wrangler dev`: `info` reads format and dimensions from
+  the PNG, JPEG, GIF and WebP headers (SVG: the format only; anything else is 9412); `transform`
+  applies neither transformations nor draws and returns the input unchanged when the output
+  format is the input's (SVG always passes through); a format conversion is refused with 9432
+  ("format conversion … needs opngw (the dev runtime is low fidelity)").
+- Contract tests: the agent's test server does not serve images (the control plane does), so
+  the SDKs test the calls against a fake proxy and the discovery checks ignore an optional
+  `images` binding.
 
 ## Durable Objects
 

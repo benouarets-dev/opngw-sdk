@@ -38,8 +38,8 @@ pub type ServiceHandler = Arc<
 /// One binding of the dev runtime.
 #[derive(Clone, Default)]
 pub struct Binding {
-    /// `sqlite`, `bucket`, `kv`, `queue`, `workflow`, `service`, `postgres`, `email` or
-    /// `vectorize`.
+    /// `sqlite`, `bucket`, `kv`, `queue`, `workflow`, `service`, `postgres`, `email`,
+    /// `vectorize` or `images`.
     pub kind: String,
     /// SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`.
     pub file: Option<PathBuf>,
@@ -311,7 +311,7 @@ impl Runtime {
                 "vectorize" => {
                     super::vectorize::check_binding(name, b).map_err(config_error)?;
                 }
-                "workflow" | "bucket" | "kv" | "queue" | "service" | "postgres" => {}
+                "workflow" | "bucket" | "kv" | "queue" | "service" | "postgres" | "images" => {}
                 other => {
                     return Err(config_error(format!(
                         "dev: binding {name}: kind {other:?} is not served by the dev runtime"

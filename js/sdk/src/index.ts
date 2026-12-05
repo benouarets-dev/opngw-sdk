@@ -15,6 +15,7 @@ export {
   workflow,
   email,
   vectorize,
+  images,
   durableObject,
   type Env,
   type EnvOptions,
@@ -142,6 +143,20 @@ export {
   type VectorizeVector,
   type VectorizeVectorMetadata,
 } from "./vectorize.js"
+export {
+  ImagesBinding,
+  ImagesError,
+  ImageTransformer,
+  ImageTransformationResult,
+  type ImageDrawOptions,
+  type ImageInfoResponse,
+  type ImageInputOptions,
+  type ImageOutputOptions,
+  type ImagesBackend,
+  type ImageTransform,
+  type ImageTransformationOutputOptions,
+  type ImageTransformationResponseOptions,
+} from "./images.js"
 export { DurableObjectClient, ObjectId } from "./durable-objects.js"
 export { encodeValue, decodeValue, type WireValue } from "./rpc-value.js"
 export type {

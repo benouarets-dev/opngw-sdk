@@ -21,6 +21,7 @@ import { BindingsRpc, postSqliteQuery, type FetchLike, type PostgresRole } from 
 import { WorkflowBinding } from "./workflow-binding.js"
 import { EmailBinding } from "./email-binding.js"
 import { VectorizeIndex } from "./vectorize.js"
+import { ImagesBinding } from "./images.js"
 
 /**
  * How one binding is reached. `{ kind }` alone uses the bindings RPC (what the runner injects);
@@ -72,6 +73,8 @@ export type BindingConfig =
   | { kind: "email"; url?: string }
   /** A vector index over the bindings RPC (ADR-0126), like Cloudflare Vectorize. */
   | { kind: "vectorize"; url?: string; dimensions?: number | null; metric?: string }
+  /** Image transformations over the bindings RPC (ADR-0131), like Cloudflare's `images`. */
+  | { kind: "images"; url?: string }
   /**
    * A Durable Object namespace (ADR-0091, ADR-0121): in isolates workerd's own binding for its
    * classes, handed out unchanged; elsewhere a {@link DurableObjectClient} over the bindings RPC.
@@ -95,6 +98,7 @@ export type Binding =
   | WorkflowBinding
   | EmailBinding
   | VectorizeIndex
+  | ImagesBinding
   | DurableObjectNamespace
 
 /**
@@ -136,6 +140,7 @@ const KINDS = new Set([
   "workflow",
   "email",
   "vectorize",
+  "images",
   "durable_object",
 ])
 
@@ -369,6 +374,14 @@ class EnvState {
           describe: () => rpcFor().vectorizeDescribe(name),
         })
       }
+      case "images": {
+        const rpcFor = () => this.rpc(name, config.url)
+        return new ImagesBinding(name, {
+          info: (image) => rpcFor().imagesInfo(name, image),
+          transform: (options, image, draws) =>
+            rpcFor().imagesTransform(name, options, image, draws),
+        })
+      }
       case "durable_object":
         return new DurableObjectClient(name, config, () => this.rpc(name, config.url))
       case "service": {
@@ -528,6 +541,14 @@ export function kv(name: string, e: Env = env): KvNamespace {
  */
 export function vectorize(name: string, e: Env = env): VectorizeIndex {
   return typed<VectorizeIndex>(e, name, "vectorize")
+}
+
+/**
+ * The images binding of that name (ADR-0131), like Cloudflare's `images` binding; throws when it
+ * is missing or of another kind.
+ */
+export function images(name: string, e: Env = env): ImagesBinding {
+  return typed<ImagesBinding>(e, name, "images")
 }
 
 /** The queue of that name (ADR-0090); throws when it is missing or of another kind. */

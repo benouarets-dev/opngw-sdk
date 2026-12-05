@@ -1501,7 +1501,7 @@ class Runtime:
                 )
         elif b.kind == "vectorize":
             _check_vector_binding(name, b)
-        elif b.kind not in ("bucket", "kv", "queue", "service", "postgres"):
+        elif b.kind not in ("bucket", "kv", "queue", "service", "postgres", "images"):
             raise ValueError(f"binding {name}: kind {b.kind!r} is not served by the dev runtime")
         if b.consumer is not None and b.kind != "queue":
             raise ValueError(f"binding {name}: only a queue has a consumer")
@@ -1807,6 +1807,7 @@ class Runtime:
             "workflow": "workflow",
             "email": "email",
             "vectorize": "vectorize",
+            "images": "images",
         }
         if area not in kinds:
             raise _Fail(404, "unknown_call", "no such call")
@@ -2339,6 +2340,140 @@ class Runtime:
         else:
             answer = index.delete(data)
         return self._json(200, answer)
+
+    def _rpc_images(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: Any,
+        headers: dict[str, str],
+        body: bytes,
+        _: str,
+    ) -> Any:
+        """Low fidelity (ADR-0131 §2): headers read, images passed through in their format."""
+        if tail not in ("info", "transform"):
+            raise _Fail(404, "unknown_call", "no such call")
+        self._allow(method, "POST")
+        if tail == "info":
+            image = _sniff_or_fail(body)
+            if image[0] == "image/svg+xml":
+                return self._json(200, {"format": image[0]})
+            info = {
+                "format": image[0],
+                "fileSize": len(body),
+                "width": image[1],
+                "height": image[2],
+            }
+            return self._json(200, info)
+        parts = _multipart(headers.get("content-type", ""), body)
+        try:
+            options = json.loads(parts.get("options", b""))
+        except ValueError:
+            raise _images_fail(400, 9401, "the options part is not valid JSON") from None
+        if "image" not in parts:
+            raise _images_fail(400, 9401, "the image part is missing")
+        data = parts["image"]
+        fmt, width, height = _sniff_or_fail(data)
+        output = options.get("output") if isinstance(options, dict) else None
+        wanted = output.get("format") if isinstance(output, dict) else None
+        wanted = wanted.lower() if isinstance(wanted, str) else ""
+        wanted = _IMAGE_MIME.get(wanted, wanted)
+        if fmt not in ("image/svg+xml", wanted):
+            raise _images_fail(
+                415,
+                9432,
+                f"format conversion ({fmt} to {wanted or 'none'}) needs opngw "
+                "(the dev runtime is low fidelity)",
+            )
+        out = {"content-type": fmt}
+        if fmt != "image/svg+xml":
+            out["x-opngw-images-width"] = str(width)
+            out["x-opngw-images-height"] = str(height)
+        return 200, out, data
+
+
+# --- images (low fidelity) ---------------------------------------------------------------------
+
+_IMAGE_MIME = {
+    "avif": "image/avif",
+    "webp": "image/webp",
+    "jpeg": "image/jpeg",
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "gif": "image/gif",
+}
+
+
+def _images_fail(status: int, code: int, message: str) -> _Fail:
+    return _Fail(status, f"images_{code}", message)
+
+
+def _sniff_image(b: bytes) -> tuple[str, int, int] | None:
+    """Format, width and height from an image's header (0 × 0 for SVG); None for no image."""
+    if len(b) >= 24 and b[:4] == b"\x89PNG":
+        return "image/png", int.from_bytes(b[16:20], "big"), int.from_bytes(b[20:24], "big")
+    if len(b) >= 10 and b[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif", int.from_bytes(b[6:8], "little"), int.from_bytes(b[8:10], "little")
+    if len(b) >= 30 and b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        chunk = b[12:16]
+        if chunk == b"VP8 ":
+            w = int.from_bytes(b[26:28], "little") & 0x3FFF
+            return "image/webp", w, int.from_bytes(b[28:30], "little") & 0x3FFF
+        if chunk == b"VP8L":
+            w = 1 + (((b[22] & 0x3F) << 8) | b[21])
+            h = 1 + (((b[24] & 0x0F) << 10) | (b[23] << 2) | ((b[22] & 0xC0) >> 6))
+            return "image/webp", w, h
+        if chunk == b"VP8X":
+            w = 1 + int.from_bytes(b[24:27], "little")
+            return "image/webp", w, 1 + int.from_bytes(b[27:30], "little")
+        return None
+    if len(b) >= 4 and b[0] == 0xFF and b[1] == 0xD8:
+        i = 2
+        while i + 9 <= len(b):
+            if b[i] != 0xFF:
+                return None
+            marker = b[i + 1]
+            if marker == 0xFF:
+                i += 1
+            elif marker == 0x01 or 0xD0 <= marker <= 0xD9:
+                i += 2
+            elif 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                h = int.from_bytes(b[i + 5 : i + 7], "big")
+                return "image/jpeg", int.from_bytes(b[i + 7 : i + 9], "big"), h
+            else:
+                i += 2 + int.from_bytes(b[i + 2 : i + 4], "big")
+        return None
+    text = b[:1024].decode("utf-8", "replace").removeprefix("\ufeff").lstrip()
+    if text.startswith(("<?xml", "<svg", "<!--")) and "<svg" in text:
+        return "image/svg+xml", 0, 0
+    return None
+
+
+def _sniff_or_fail(b: bytes) -> tuple[str, int, int]:
+    image = _sniff_image(b)
+    if image is None:
+        raise _images_fail(415, 9412, "the input is not a supported image")
+    return image
+
+
+def _multipart(content_type: str, body: bytes) -> dict[str, bytes]:
+    """The parts of a multipart/form-data body by name."""
+    match = re.search(r'boundary="?([^";]+)"?', content_type)
+    if not content_type.lower().startswith("multipart/form-data") or not match:
+        raise _images_fail(400, 9401, "the request is not multipart/form-data")
+    delimiter = b"--" + match.group(1).encode()
+    parts: dict[str, bytes] = {}
+    for chunk in body.split(delimiter)[1:]:
+        if chunk.startswith(b"--"):
+            break
+        head, sep, data = chunk.removeprefix(b"\r\n").partition(b"\r\n\r\n")
+        if not sep:
+            raise _images_fail(400, 9401, "the multipart body is not valid")
+        name = re.search(rb'name="([^"]*)"', head)
+        if name:
+            parts[name.group(1).decode()] = data.removesuffix(b"\r\n")
+    return parts
 
 
 # --- vector indexes ----------------------------------------------------------------------------

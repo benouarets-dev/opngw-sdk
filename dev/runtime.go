@@ -138,7 +138,8 @@ func (b *binding) queueSettings() queueSettings {
 // Runtime is a local opngw for development and tests: SQLite bindings on files or in memory, a
 // bucket with conditions, ranges, metadata and versions, KV with expiration, queues with
 // consumers, retries and dead-letter queues, a workflow engine, cron, service, PostgreSQL,
-// email and vector index bindings, all behind a bindings RPC server, so the SDK in this process
+// email, vector index and images bindings (images low fidelity: headers read, images passed
+// through), all behind a bindings RPC server, so the SDK in this process
 // ([Runtime.Env]), any other SDK, or a container (OPNGW_BINDINGS_URL from [Runtime.Environ]) uses
 // it unchanged.
 type Runtime struct {
@@ -250,7 +251,7 @@ func (r *Runtime) add(name string, b Binding) error {
 			return err
 		}
 		nb.vectors = ix
-	case opngw.KindBucket, opngw.KindKV, opngw.KindQueue, opngw.KindService, opngw.KindPostgres:
+	case opngw.KindBucket, opngw.KindKV, opngw.KindQueue, opngw.KindService, opngw.KindPostgres, opngw.KindImages:
 	default:
 		return fmt.Errorf("dev: binding %s: kind %q is not served by the dev runtime", name, b.Kind)
 	}

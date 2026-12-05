@@ -112,7 +112,7 @@ func (r *Runtime) serve(w http.ResponseWriter, req *http.Request) error {
 	}
 	kinds := map[string]opngw.Kind{"sqlite": opngw.KindSQLite, "buckets": opngw.KindBucket, "postgres": opngw.KindPostgres,
 		"service": opngw.KindService, "kv": opngw.KindKV, "queue": opngw.KindQueue, "workflow": opngw.KindWorkflow, "email": opngw.KindEmail,
-		"vectorize": opngw.KindVectorize}
+		"vectorize": opngw.KindVectorize, "images": opngw.KindImages}
 	kind, ok := kinds[area]
 	if !ok {
 		return unknownCall()
@@ -138,6 +138,8 @@ func (r *Runtime) serve(w http.ResponseWriter, req *http.Request) error {
 		return r.serveEmail(w, req, b, tail)
 	case opngw.KindVectorize:
 		return r.serveVectorize(w, req, b, tail)
+	case opngw.KindImages:
+		return r.serveImages(w, req, tail)
 	default:
 		return r.serveWorkflow(w, req, b, tail)
 	}

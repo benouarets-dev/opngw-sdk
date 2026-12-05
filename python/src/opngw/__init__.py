@@ -92,6 +92,7 @@ from .identity import (
     RemoteIdentityKeys,
     verify_identity,
 )
+from .images import ImageInfo, ImageResult, ImagesBinding, ImagesError, ImageTransformer
 from .invocations import (
     EMAIL_PATH,
     OBJECTS_PATH,
@@ -197,6 +198,11 @@ __all__ = [
     "Identity",
     "IdentityError",
     "IdentityKeys",
+    "ImageInfo",
+    "ImageResult",
+    "ImageTransformer",
+    "ImagesBinding",
+    "ImagesError",
     "InstanceError",
     "InstanceExistsError",
     "InstanceFinishedError",

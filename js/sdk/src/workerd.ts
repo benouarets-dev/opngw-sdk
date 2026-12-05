@@ -12,6 +12,7 @@ import { DurableObjectClient } from "./durable-objects.js"
 import { ConfigurationError } from "./errors.js"
 import { KvNamespace } from "./kv.js"
 import { VectorizeIndex } from "./vectorize.js"
+import { ImagesBinding } from "./images.js"
 import { PostgresBinding, type PostgresConnectionInfo } from "./postgres.js"
 import { QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
@@ -70,6 +71,15 @@ export function vectorize(env: WrappedEnv): VectorizeIndex {
   return new VectorizeIndex(env.name, {
     call: (op, body) => rpc.vectorizeCall(env.name, op, body),
     describe: () => rpc.vectorizeDescribe(env.name),
+  })
+}
+
+/** `kind: images` (opngw ADR-0131): `env.<name>.input(stream)` like Cloudflare's images binding. */
+export function images(env: WrappedEnv): ImagesBinding {
+  const rpc = rpcOf(env)
+  return new ImagesBinding(env.name, {
+    info: (image) => rpc.imagesInfo(env.name, image),
+    transform: (options, image, draws) => rpc.imagesTransform(env.name, options, image, draws),
   })
 }
 

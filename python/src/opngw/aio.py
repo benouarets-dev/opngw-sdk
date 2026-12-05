@@ -29,7 +29,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, NoReturn, ParamSpec, TypeVar
 
 from . import _env
 from ._errors import KeyNotFoundError, invalid
@@ -53,6 +53,7 @@ from .email_binding import (
     OutgoingEmail,
     RawEmail,
 )
+from .images import ImageInfo, ImageInput, ImageResult, ImagesBinding, ImageTransformer
 from .kv import KV, KVList, KVValue, Seconds
 from .postgres import ConnInfo, Postgres, Role
 from .queue import ContentType, Message, Queue, QueueMessage, Retry
@@ -75,6 +76,8 @@ __all__ = [
     "AsyncDurableObjectStub",
     "AsyncEmailBinding",
     "AsyncEnv",
+    "AsyncImageTransformer",
+    "AsyncImagesBinding",
     "AsyncKV",
     "AsyncObjectBody",
     "AsyncPostgres",
@@ -548,6 +551,73 @@ class AsyncEmailBinding:
         return await _thread(self.sync.status, id)
 
 
+class AsyncImageTransformer:
+    """A chain of image transformations whose ``output`` is ``async``; see
+    :class:`opngw.ImageTransformer`."""
+
+    def __init__(self, transformer: ImageTransformer) -> None:
+        self.sync = transformer
+
+    def transform(self, transform: Mapping[str, Any]) -> AsyncImageTransformer:
+        self.sync.transform(transform)
+        return self
+
+    def draw(
+        self,
+        image: ImageInput | ImageTransformer | AsyncImageTransformer,
+        *,
+        opacity: float | None = None,
+        repeat: bool | str | None = None,
+        top: int | None = None,
+        left: int | None = None,
+        bottom: int | None = None,
+        right: int | None = None,
+        composite: str | None = None,
+    ) -> AsyncImageTransformer:
+        self.sync.draw(
+            image.sync if isinstance(image, AsyncImageTransformer) else image,
+            opacity=opacity,
+            repeat=repeat,
+            top=top,
+            left=left,
+            bottom=bottom,
+            right=right,
+            composite=composite,
+        )
+        return self
+
+    async def output(
+        self,
+        format: str,  # noqa: A002
+        *,
+        quality: int | None = None,
+        background: str | None = None,
+        anim: bool | None = None,
+    ) -> ImageResult:
+        return await _thread(
+            functools.partial(
+                self.sync.output, format, quality=quality, background=background, anim=anim
+            )
+        )
+
+
+class AsyncImagesBinding:
+    """An images binding with ``async`` calls; see :class:`opngw.ImagesBinding`."""
+
+    def __init__(self, binding: ImagesBinding) -> None:
+        self.sync = binding
+        self.name = binding.name
+
+    async def info(self, image: ImageInput) -> ImageInfo:
+        return await _thread(self.sync.info, image)
+
+    def input(self, image: ImageInput) -> AsyncImageTransformer:
+        return AsyncImageTransformer(self.sync.input(image))
+
+    def text(self, content: str, options: Any = None) -> NoReturn:
+        self.sync.text(content, options)
+
+
 class AsyncVectorizeIndex:
     """A vector index with ``async`` methods; see :class:`opngw.VectorizeIndex`."""
 
@@ -710,6 +780,9 @@ class AsyncEnv:
 
     def email(self, name: str) -> AsyncEmailBinding:
         return AsyncEmailBinding(self.sync.email(name))
+
+    def images(self, name: str) -> AsyncImagesBinding:
+        return AsyncImagesBinding(self.sync.images(name))
 
     def vectorize(self, name: str) -> AsyncVectorizeIndex:
         return AsyncVectorizeIndex(self.sync.vectorize(name))

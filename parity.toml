@@ -35,10 +35,10 @@ rs = { file = "rust/src/env.rs", symbols = ["Env.discover"] }
 
 [features.binding-accessors]
 description = "One accessor per kind; a missing binding is binding_not_found, another kind wrong_kind"
-ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service", "email", "vectorize"] }
-go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go", "vectorize.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize"] }
-py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize"] }
-rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize"] }
+ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service", "email", "vectorize", "images"] }
+go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go", "vectorize.go", "images.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize", "Env.Images"] }
+py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images"] }
+rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images"] }
 
 [features.version]
 description = "The SDK's version, the same in every language (one tag releases all)"
@@ -232,6 +232,15 @@ ts = { file = "js/sdk/src/vectorize.ts", symbols = ["VectorizeIndex.describe", "
 go = { file = "vectorize.go", symbols = ["VectorizeIndex.Insert", "VectorizeIndex.Upsert", "VectorizeIndex.Query", "VectorizeIndex.QueryByID", "VectorizeIndex.GetByIDs", "VectorizeIndex.DeleteByIDs", "VectorizeIndex.Describe", "Vector", "VectorQuery", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 py = { files = ["python/src/opngw/vectorize.py", "python/src/opngw/aio.py"], symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.query_by_id", "VectorizeIndex.get_by_ids", "VectorizeIndex.delete_by_ids", "VectorizeIndex.describe", "AsyncVectorizeIndex.insert", "AsyncVectorizeIndex.upsert", "AsyncVectorizeIndex.query", "AsyncVectorizeIndex.query_by_id", "AsyncVectorizeIndex.get_by_ids", "AsyncVectorizeIndex.delete_by_ids", "AsyncVectorizeIndex.describe", "Vector", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 rs = { file = "rust/src/vectorize.rs", symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.query_by_id", "VectorizeIndex.get_by_ids", "VectorizeIndex.delete_by_ids", "VectorizeIndex.describe", "Vector", "VectorQuery", "ReturnMetadata", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
+
+# --- images ------------------------------------------------------------------------------------
+
+[features.images]
+description = "Image transformations like Cloudflare's images binding (opngw ADR-0131 §2): info, the chain input → transform → draw (an image or another chain) → output (format as MIME type or short name, quality, background, anim) with the image and its content type; Cloudflare's errors with the numeric code (images_<code>) and IMAGES_TRANSFORM_ERROR messages; text overlays, rgb/rgba, composites other than over and nested draws refused with 9432 before a call"
+ts = { file = "js/sdk/src/images.ts", symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageTransformationResult.response", "ImageTransformationResult.image", "ImageTransformationResult.contentType", "ImagesError", "ImageInfoResponse", "ImageTransform", "ImageDrawOptions", "ImageOutputOptions", "ImageInputOptions", "ImageTransformationOutputOptions", "ImageTransformationResponseOptions", "ImagesBackend"] }
+go = { file = "images.go", symbols = ["ImagesBinding.Info", "ImagesBinding.Input", "ImagesBinding.Text", "ImageTransformer.Transform", "ImageTransformer.Draw", "ImageTransformer.Output", "ImageResult.ContentType", "ImageResult.Image", "ImageResult.Bytes", "ImagesError", "ImageInfo", "ImageTransform", "ImageDrawOptions", "ImageOutput"] }
+py = { files = ["python/src/opngw/images.py", "python/src/opngw/aio.py"], symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageResult.content_type", "ImageResult.image", "ImagesError", "ImageInfo", "AsyncImagesBinding.info", "AsyncImagesBinding.input", "AsyncImagesBinding.text", "AsyncImageTransformer.transform", "AsyncImageTransformer.draw", "AsyncImageTransformer.output"] }
+rs = { files = ["rust/src/images.rs", "rust/src/error.rs"], symbols = ["ImagesBinding.info", "ImagesBinding.input", "ImagesBinding.text", "ImageTransformer.transform", "ImageTransformer.draw", "ImageTransformer.output", "ImageResult.content_type", "ImageResult.image", "ImageResult.into_bytes", "ImageInfo", "ImageTransform", "ImageDrawOptions", "ImageDrawSource", "ImageOutput", "ErrorKind.Images", "Error.images_code"] }
 
 # --- writing workflows --------------------------------------------------------------------------
 
@@ -440,6 +449,13 @@ ts = { file = "js/sdk/src/dev/vectorize.ts", symbols = ["DevVectorIndex.insert",
 go = { files = ["dev/runtime.go", "dev/vectorize.go"], symbols = ["Binding.Dimensions", "Binding.Metric", "Binding.MetadataIndexes", "Runtime.serveVectorize", "compileFilter", "vectorDistance", "indexedMetadata"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime._rpc_vectorize", "_compile_filter", "_distance", "_indexed"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/vectorize.rs"], symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime.serve_vectorize", "compile_filter", "distance", "indexed"] }
+
+[features.images-dev]
+description = "The dev runtime's images binding, low fidelity like wrangler dev (opngw ADR-0131 §2): info reads format and dimensions from PNG, JPEG, GIF and WebP headers (SVG: the format only); transform passes the input through in its own format and refuses a conversion with 9432"
+ts = { file = "js/sdk/src/dev/images.ts", symbols = ["sniffImage", "devImagesInfo", "devImagesTransform"] }
+go = { files = ["dev/runtime.go", "dev/images.go"], symbols = ["Runtime.serveImages", "sniffImage"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._rpc_images", "_sniff_image", "_multipart"] }
+rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/images.rs"], symbols = ["Runtime.serve_images", "sniff_image", "multipart"] }
 
 # --- public names that are no feature of their own ---------------------------------------------
 

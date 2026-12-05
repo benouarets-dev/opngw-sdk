@@ -60,6 +60,11 @@ docs = env.vectorize("docs")  # a vector index like Cloudflare Vectorize (ADR-01
 docs.upsert([opngw.Vector("a", embedding, namespace="guides", metadata={"genre": "doc"})])
 found = docs.query(embedding, top_k=3, filter={"genre": "doc"}, return_metadata="all")
 [(m.id, m.score) for m in found.matches]  # best first; query_by_id, get_by_ids, delete_by_ids
+
+images = env.images("IMAGES")  # like Cloudflare's images binding (ADR-0131)
+images.info(data)  # ImageInfo(format="image/png", file_size=…, width=…, height=…)
+thumb = images.input(data).transform({"width": 200, "fit": "cover"}).output("webp", quality=80)
+thumb.content_type(), thumb.image()  # opngw.ImagesError carries Cloudflare's code (9401, …)
 docs.describe().vector_count
 
 res = env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})

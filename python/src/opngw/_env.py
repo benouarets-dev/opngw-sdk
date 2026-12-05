@@ -14,6 +14,7 @@ from ._http import Call, HTTPClient, decode_json, response_error
 from .bucket import Bucket
 from .durable_object import DurableObjectNamespace
 from .email_binding import EmailBinding
+from .images import ImagesBinding
 from .kv import KV
 from .postgres import Postgres, password_variable
 from .queue import Queue
@@ -46,6 +47,7 @@ Kind = Literal[
     "durable_object",
     "email",
     "vectorize",
+    "images",
 ]
 """The kind of a binding. Other strings may come from a newer runner."""
 
@@ -60,6 +62,7 @@ KINDS: tuple[str, ...] = (
     "durable_object",
     "email",
     "vectorize",
+    "images",
 )
 
 _B = TypeVar("_B")
@@ -319,6 +322,10 @@ class Env:
     def vectorize(self, name: str) -> VectorizeIndex:
         """The vector index of that name (like a Cloudflare Vectorize binding, ADR-0126)."""
         return self._binding(name, "vectorize", lambda c: VectorizeIndex(self, name, c))
+
+    def images(self, name: str) -> ImagesBinding:
+        """The images binding of that name (like Cloudflare's ``images`` binding, ADR-0131)."""
+        return self._binding(name, "images", lambda c: ImagesBinding(self, name, c))
 
     def service(self, name: str) -> Service:
         """The service binding of that name (like a Workers service binding)."""

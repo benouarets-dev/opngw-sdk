@@ -34,11 +34,21 @@ import type { QueueAckRequest, QueuePullOptions, WireMessage, WirePulled } from 
 import { toJson, type WireBigInt, type WireValue } from "./values.js"
 import type { WireInstance, WireInstanceStatus, WorkflowAction } from "./workflow-binding.js"
 import type { WireEmailSent, WireEmailView } from "./email-binding.js"
+import { ImagesError, type ImagesTransformed, type WireImagesOptions } from "./images.js"
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 export type BindingKind =
-  "sqlite" | "bucket" | "postgres" | "service" | "kv" | "queue" | "workflow" | "email" | "vectorize"
+  | "sqlite"
+  | "bucket"
+  | "postgres"
+  | "service"
+  | "kv"
+  | "queue"
+  | "workflow"
+  | "email"
+  | "vectorize"
+  | "images"
 
 /** `GET /v1/bindings`. */
 export interface BindingsListing {
@@ -839,6 +849,81 @@ export class BindingsRpc {
     const url = `${this.baseUrl}/v1/vectorize/${encodeURIComponent(name)}`
     const res = await this.expectOk(await this.call(url, {}, ctx), ctx)
     return res.json()
+  }
+
+  // --- Images (ADR-0131 §2) ----------------------------------------------------------------
+
+  /** An `images_<code>` refusal as Cloudflare's ImagesError, any other as the RPC's error. */
+  private async imagesOk(response: Response, context: string): Promise<Response> {
+    if (response.ok) return response
+    let code = ""
+    let message = ""
+    try {
+      const body = (await response.clone().json()) as {
+        error?: { code?: unknown; message?: unknown }
+      }
+      if (typeof body.error?.code === "string") code = body.error.code
+      if (typeof body.error?.message === "string") message = body.error.message
+    } catch {
+      // not a JSON error body
+    }
+    code ||= response.headers.get(ERROR_HEADER) ?? ""
+    const m = /^images_(\d+)$/.exec(code)
+    if (m)
+      throw new ImagesError(
+        Number(m[1]),
+        message || response.statusText || `HTTP ${response.status}`,
+      )
+    throw await errorFromResponse(response, context)
+  }
+
+  /** `POST /v1/images/{name}/info` with the image; format, size and dimensions. */
+  async imagesInfo(name: string, image: Uint8Array): Promise<unknown> {
+    const ctx = `images ${name}`
+    const res = await this.imagesOk(
+      await this.call(
+        `${this.baseUrl}/v1/images/${encodeURIComponent(name)}/info`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: image as Uint8Array<ArrayBuffer>,
+        },
+        ctx,
+      ),
+      ctx,
+    )
+    return res.json()
+  }
+
+  /**
+   * `POST /v1/images/{name}/transform`, multipart: `options` (JSON), `image` and `draw-<n>`; the
+   * transformed image and its content type.
+   */
+  async imagesTransform(
+    name: string,
+    options: WireImagesOptions,
+    image: Uint8Array,
+    draws: Uint8Array[],
+  ): Promise<ImagesTransformed> {
+    const ctx = `images ${name}`
+    const form = new FormData()
+    form.append("options", new Blob([JSON.stringify(options)], { type: "application/json" }))
+    form.append("image", new Blob([image as Uint8Array<ArrayBuffer>]), "image")
+    draws.forEach((d, i) =>
+      form.append(`draw-${i}`, new Blob([d as Uint8Array<ArrayBuffer>]), `draw-${i}`),
+    )
+    const res = await this.imagesOk(
+      await this.call(
+        `${this.baseUrl}/v1/images/${encodeURIComponent(name)}/transform`,
+        { method: "POST", body: form },
+        ctx,
+      ),
+      ctx,
+    )
+    return {
+      body: new Uint8Array(await res.arrayBuffer()),
+      contentType: res.headers.get("content-type") ?? options.output.format,
+    }
   }
 
   // --- Services -----------------------------------------------------------------------------
