@@ -37,7 +37,14 @@ from .bucket import (
     VersionListing,
 )
 from .durable_object import DurableObjectId, DurableObjectNamespace, DurableObjectStub
-from .email_binding import EmailBinding, EmailSendResult, EmailStatus, OutgoingEmail, RawEmail
+from .email_binding import (
+    EmailBinding,
+    EmailMessageBuilder,
+    EmailSendResult,
+    EmailStatus,
+    OutgoingEmail,
+    RawEmail,
+)
 from .kv import KV, KVList, KVValue, Seconds
 from .postgres import ConnInfo, Postgres, Role
 from .queue import ContentType, Message, Queue, QueueMessage, Retry
@@ -476,8 +483,15 @@ class AsyncEmailBinding:
         self.sync = binding
         self.name = binding.name
 
-    async def send(self, message: OutgoingEmail | RawEmail) -> EmailSendResult:
-        return await _thread(self.sync.send, message)
+    async def send(
+        self,
+        message: EmailMessageBuilder | RawEmail | OutgoingEmail,
+        *,
+        idempotency_key: str | None = None,
+    ) -> EmailSendResult:
+        return await _thread(
+            functools.partial(self.sync.send, message, idempotency_key=idempotency_key)
+        )
 
     async def send_raw(
         self,

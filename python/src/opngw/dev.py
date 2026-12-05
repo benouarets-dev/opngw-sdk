@@ -1358,6 +1358,10 @@ class _Bound:
     emails: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: Email: idempotency key -> (request body, message id).
     idempotency: dict[str, tuple[bytes, str]] = field(default_factory=dict)
+    #: Email: idempotency key -> (request body, answer) of send and send_raw.
+    sent: dict[str, tuple[bytes, dict[str, Any]]] = field(default_factory=dict)
+    #: Email: other names of a message (its id without dashes, its Message-ID) -> its id.
+    aliases: dict[str, str] = field(default_factory=dict)
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -2125,6 +2129,9 @@ class Runtime:
         body: bytes,
         _: str,
     ) -> Any:
+        if tail in ("send", "send_raw"):
+            self._allow(method, "POST")
+            return self._send_email(b, tail == "send_raw", headers, body)
         parts = (tail or "").split("/")
         if parts[0] != "messages" or len(parts) > 2:
             raise _Fail(404, "unknown_call", "no such call")
@@ -2132,6 +2139,7 @@ class Runtime:
             self._allow(method, "GET")
             message_id = urllib.parse.unquote(parts[1])
             with self._lock:
+                message_id = b.aliases.get(message_id.lower(), message_id)
                 view = b.emails.get(message_id)
             if view is None:
                 raise _Fail(404, "message_not_found", f"no message {message_id}")
@@ -2164,16 +2172,33 @@ class Runtime:
         sender, recipients, cc, bcc = _email_envelope(data)
         _email_policy(b.config, sender, recipients + cc + bcc)
         message_id = str(uuid.uuid4())
-        now = _iso(self.clock.ms())
         if "raw" in data:
             raw = _b64decode(data["raw"], "raw")
         else:
             raw = _email_mime(data, message_id, sender, recipients, cc, self.clock.now())
-        view = {
+        view = self._keep_email(b, message_id, sender, recipients + cc + bcc, raw, key)
+        with self._lock:
+            if key is not None:
+                b.idempotency[key] = (body, message_id)
+        return self._json(202, view)
+
+    def _keep_email(
+        self,
+        b: _Bound,
+        message_id: str,
+        sender: str,
+        recipients: list[str],
+        raw: bytes,
+        key: str | None,
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Records a message: its view, the ``.eml`` file and the log line."""
+        now = _iso(self.clock.ms())
+        view: dict[str, Any] = {
             "id": message_id,
             "status": "sent",
             "from": sender,
-            "recipients": recipients + cc + bcc,
+            "recipients": recipients,
             "size": len(raw),
             "attempts": 1,
             "last_error": None,
@@ -2181,6 +2206,7 @@ class Runtime:
             "created_at": now,
             "updated_at": now,
             "sent_at": now,
+            **(extra or {}),
         }
         path = None
         if self.dir:
@@ -2191,19 +2217,384 @@ class Runtime:
                 f.write(raw)
         with self._lock:
             b.emails[message_id] = {**view, "_raw": raw}
-            if key is not None:
-                b.idempotency[key] = (body, message_id)
         line = (
             f"opngw dev: email {b.name}: {message_id} from {sender} to "
-            f"{', '.join(view['recipients'])} ({len(raw)} bytes)"
+            f"{', '.join(recipients)} ({len(raw)} bytes)"
         )
         print(line + (f" -> {path}" if path else ""), file=sys.stderr)
-        return self._json(202, view)
+        return view
+
+    def _send_email(self, b: _Bound, raw: bool, headers: dict[str, str], body: bytes) -> Any:
+        """``send`` and ``send_raw`` (opngw ADR-0117 §1, §2, §5): the email service's checks and
+        ``E_*`` codes, answered ``{message_id, queued, suppressed_recipients}``."""
+        if len(body) > _MAX_EMAIL_BODY:
+            raise _refuse("E_CONTENT_TOO_LARGE", "the request is too large", 413)
+        key = headers.get("idempotency-key")
+        if key is not None and not 1 <= len(key) <= 255:
+            raise _refuse("E_VALIDATION_ERROR", "Idempotency-Key has 1 to 255 characters")
+        if key is not None:
+            with self._lock:
+                seen = b.sent.get(key)
+            if seen is not None:
+                if seen[0] != body:
+                    raise _refuse("E_VALIDATION_ERROR", "the key was used for another message", 409)
+                return self._json(200, seen[1], {"idempotent-replayed": "true"})
+        try:
+            data = json.loads(body)
+        except ValueError:
+            raise _refuse("E_VALIDATION_ERROR", "the body is not valid JSON") from None
+        if not isinstance(data, dict):
+            raise _refuse("E_VALIDATION_ERROR", "the body is a JSON object")
+        now = self.clock.now()
+        parsed = _parse_raw(data) if raw else _parse_builder(data, now)
+        message_id = str(uuid.uuid4())
+        simple = message_id.replace("-", "")
+        header_id = parsed.message_id or f"<{simple}@{parsed.sender.rpartition('@')[2]}>"
+        mime = parsed.mime(header_id)
+        if len(mime) > _MAX_MESSAGE_BYTES:
+            raise _refuse("E_CONTENT_TOO_LARGE", "the message is larger than 25 MiB")
+        _email_policy(b.config, parsed.sender, parsed.recipients, cloudflare=True)
+        self._keep_email(
+            b, message_id, parsed.sender, parsed.recipients, mime, key, {"message_id": header_id}
+        )
+        answer = {
+            "message_id": header_id,
+            "queued": parsed.recipients,
+            "suppressed_recipients": [],
+        }
+        with self._lock:
+            b.aliases[simple] = message_id
+            b.aliases[header_id.lower()] = message_id
+            if key is not None:
+                b.sent[key] = (body, answer)
+        return self._json(200, answer)
 
 
 # --- email -------------------------------------------------------------------------------------
 
-_MAX_EMAIL_BODY = 40 << 20
+_MAX_EMAIL_BODY = 52 << 20
+#: Limits of the email service (opngw ADR-0117 §5).
+_MAX_MESSAGE_BYTES = 25 << 20
+_MAX_RECIPIENTS = 50
+_MAX_ATTACHMENTS = 32
+_MAX_HEADER_VALUE = 2048
+_MAX_HEADERS_BYTES = 16 * 1024
+_MAX_LISTED_HEADERS = 20
+_MAX_X_HEADER_NAME = 100
+#: Headers a message may carry besides ``X-…`` ones (Cloudflare's allowlist).
+_ALLOWED_HEADERS = frozenset(
+    {
+        "in-reply-to",
+        "references",
+        "thread-index",
+        "thread-topic",
+        "list-unsubscribe",
+        "list-unsubscribe-post",
+        "list-id",
+        "list-archive",
+        "list-help",
+        "list-owner",
+        "list-post",
+        "list-subscribe",
+        "precedence",
+        "auto-submitted",
+        "content-language",
+        "keywords",
+        "comments",
+        "importance",
+        "priority",
+        "sensitivity",
+        "organization",
+        "require-recipient-valid-since",
+        "expires",
+        "reply-by",
+        "archived-at",
+        "otp-token",
+    }
+)
+#: Headers the builder's own fields set.
+_API_FIELD_HEADERS = frozenset({"from", "to", "cc", "bcc", "subject", "reply-to"})
+#: The words some headers take (compared without case).
+_HEADER_VALUES = {
+    "precedence": ("bulk", "list", "junk"),
+    "importance": ("high", "normal", "low"),
+    "priority": ("normal", "non-urgent", "urgent"),
+    "sensitivity": ("personal", "private", "company-confidential"),
+}
+_HEADER_NAME = re.compile(r"[\x21-\x39\x3b-\x7e]+")
+_X_HEADER_NAME = re.compile(r"x-[a-z0-9_-]+")
+_UNSUBSCRIBE_URI = re.compile(r"<(https://|mailto:)[^<>\s]+>", re.IGNORECASE)
+_ADDRESS = re.compile(r'[^\s@<>(),;:"]+@[^\s@<>(),;:"]+')
+_NAMED_ADDRESS = re.compile(r"\s*(.*?)\s*<([^<>]+)>\s*")
+_HEADER_LINE = re.compile(r"[\x21-\x39\x3b-\x7e]+:")
+_BASE64 = re.compile(r"[A-Za-z0-9+/\s]*={0,2}\s*")
+
+
+def _refuse(code: str, message: str, status: int = 400) -> _Fail:
+    """A refusal with the email service's code (opngw ADR-0117 §3)."""
+    return _Fail(status, code, message)
+
+
+def _check_headers(headers: dict[str, Any]) -> None:
+    """Cloudflare's header rules (opngw ADR-0117 §5)."""
+    total = listed = otp = 0
+    unsubscribe = ""
+    unsubscribe_post = False
+    for name, value in headers.items():
+        if not _HEADER_NAME.fullmatch(name):
+            raise _refuse("E_HEADER_NAME_INVALID", f"invalid header name {name!r}")
+        lower = name.lower()
+        if lower in _API_FIELD_HEADERS:
+            raise _refuse("E_HEADER_USE_API_FIELD", f"set {name} with the message's own field")
+        if lower.startswith("x-"):
+            if lower.startswith("x-opngw-"):
+                raise _refuse("E_HEADER_NOT_ALLOWED", f"{name}: X-Opngw-* headers are reserved")
+            if not _X_HEADER_NAME.fullmatch(lower) or len(name.encode()) > _MAX_X_HEADER_NAME:
+                raise _refuse("E_HEADER_NAME_INVALID", f"invalid header name {name}")
+        elif lower in _ALLOWED_HEADERS:
+            listed += 1
+            if lower == "otp-token":
+                otp += 1
+                if otp > 1:
+                    raise _refuse("E_HEADER_NOT_ALLOWED", "at most one OTP-Token header")
+        else:
+            raise _refuse("E_HEADER_NOT_ALLOWED", f"header {name} is not allowed")
+        if not isinstance(value, str) or not value.strip() or "\r" in value or "\n" in value:
+            raise _refuse("E_HEADER_VALUE_INVALID", f"{name}: a value is one non-empty line")
+        size = len(value.encode())
+        if size > _MAX_HEADER_VALUE:
+            raise _refuse("E_HEADER_VALUE_TOO_LONG", f"{name}: a value has at most 2048 bytes")
+        words = _HEADER_VALUES.get(lower)
+        if words and value.strip().lower() not in words:
+            raise _refuse("E_HEADER_VALUE_INVALID", f"{name} is one of {', '.join(words)}")
+        if lower == "list-unsubscribe":
+            if not all(_UNSUBSCRIBE_URI.fullmatch(u.strip()) for u in value.split(",")):
+                raise _refuse(
+                    "E_HEADER_VALUE_INVALID", f"{name} lists <https://…> or <mailto:…> URIs"
+                )
+            unsubscribe = value
+        if lower == "list-unsubscribe-post":
+            if value.strip() != "List-Unsubscribe=One-Click":
+                raise _refuse("E_HEADER_VALUE_INVALID", f"{name} is List-Unsubscribe=One-Click")
+            unsubscribe_post = True
+        total += len(name.encode()) + size
+    if unsubscribe_post and "<https://" not in unsubscribe.lower():
+        raise _refuse(
+            "E_HEADER_VALUE_INVALID", "List-Unsubscribe-Post needs an https List-Unsubscribe"
+        )
+    if total > _MAX_HEADERS_BYTES:
+        raise _refuse("E_HEADERS_TOO_LARGE", "custom headers have at most 16 KB together")
+    if listed > _MAX_LISTED_HEADERS:
+        raise _refuse("E_HEADERS_TOO_MANY", "at most 20 headers besides X-… ones")
+
+
+def _parse_address(value: Any, what: str) -> tuple[str, str]:
+    """One address (``a@x``, ``Name <a@x>`` or ``{address|email, name?}``): the address and how
+    a header shows it."""
+    name: str | None = None
+    if isinstance(value, str):
+        match = _NAMED_ADDRESS.fullmatch(value)
+        address = (match.group(2) if match else value).strip()
+        if match and match.group(1):
+            name = match.group(1).strip('"')
+    elif isinstance(value, dict):
+        address = value.get("address", value.get("email"))
+        if not isinstance(address, str):
+            raise _refuse("E_VALIDATION_ERROR", f"{what} needs an address")
+        address = address.strip()
+        raw_name = value.get("name")
+        if raw_name is not None and not isinstance(raw_name, str):
+            raise _refuse("E_VALIDATION_ERROR", f"{what}: name is a string")
+        name = raw_name or None
+    else:
+        raise _refuse("E_VALIDATION_ERROR", f"{what} is an address")
+    if not _ADDRESS.fullmatch(address):
+        raise _refuse("E_VALIDATION_ERROR", f"{what}: {address!r} is not an address")
+    if name:
+        quoted = name.replace("\\", "\\\\").replace('"', '\\"')
+        return address, f'"{quoted}" <{address}>'
+    return address, address
+
+
+def _parse_addresses(value: Any, what: str) -> list[tuple[str, str]]:
+    if value is None:
+        return []
+    items = value if isinstance(value, list) else [value]
+    return [_parse_address(v, what) for v in items]
+
+
+def _distinct(addresses: list[str]) -> list[str]:
+    """Recipients without repeats (by address, without case): 1 to 50 of them."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for a in addresses:
+        if a.lower() not in seen:
+            seen.add(a.lower())
+            out.append(a)
+    if not out:
+        raise _refuse("E_VALIDATION_ERROR", "a message needs at least one recipient")
+    if len(out) > _MAX_RECIPIENTS:
+        raise _refuse("E_TOO_MANY_RECIPIENTS", f"at most {_MAX_RECIPIENTS} recipients")
+    return out
+
+
+@dataclass
+class _ParsedEmail:
+    sender: str
+    recipients: list[str]
+    mime: Callable[[str], bytes]
+    message_id: str | None = None
+
+
+def _attachment_part(value: Any, i: int) -> tuple[list[str], str]:
+    what = f"attachments[{i}]"
+    if not isinstance(value, dict):
+        raise _refuse("E_VALIDATION_ERROR", f"{what} is an object")
+    filename, kind = value.get("filename"), value.get("type")
+    disposition, content_id = value.get("disposition"), value.get("content_id")
+    content = value.get("content")
+    if not isinstance(filename, str) or not filename.strip():
+        raise _refuse("E_VALIDATION_ERROR", f"{what} needs a filename")
+    if not isinstance(kind, str) or not kind.strip():
+        raise _refuse("E_VALIDATION_ERROR", f"{what} needs a type")
+    if disposition not in ("attachment", "inline"):
+        raise _refuse("E_VALIDATION_ERROR", f"{what}: disposition is attachment or inline")
+    if disposition == "inline" and not (isinstance(content_id, str) and content_id):
+        raise _refuse("E_VALIDATION_ERROR", f"{what}: an inline attachment needs a content_id")
+    if not isinstance(content, str) or not _BASE64.fullmatch(content):
+        raise _refuse("E_VALIDATION_ERROR", f"{what}: content is base64")
+    try:
+        data = base64.b64decode("".join(content.split()), validate=True)
+    except ValueError:
+        raise _refuse("E_VALIDATION_ERROR", f"{what}: content is base64") from None
+    safe_name = filename.replace('"', "")
+    head = [f"Content-Type: {kind}", f'Content-Disposition: {disposition}; filename="{safe_name}"']
+    if isinstance(content_id, str) and content_id:
+        head.append(f"Content-ID: <{content_id}>")
+    head.append("Content-Transfer-Encoding: base64")
+    encoded = base64.b64encode(data).decode()
+    return head, "".join(encoded[i : i + 76] + "\r\n" for i in range(0, len(encoded), 76))
+
+
+def _mime_of(head: list[str], parts: list[tuple[list[str], str]], message_id: str) -> bytes:
+    def crlf(text: str) -> str:
+        return text.replace("\r\n", "\n").replace("\n", "\r\n")
+
+    if len(parts) == 1:
+        h, text = parts[0]
+        return ("\r\n".join([*head, *h]) + "\r\n\r\n" + crlf(text)).encode()
+    boundary = "opngw-" + re.sub(r"[^A-Za-z0-9]", "", message_id)
+    out = "\r\n".join([*head, f'Content-Type: multipart/mixed; boundary="{boundary}"']) + "\r\n\r\n"
+    for h, text in parts:
+        out += f"--{boundary}\r\n" + "\r\n".join(h) + "\r\n\r\n" + crlf(text) + "\r\n"
+    out += f"--{boundary}--\r\n"
+    return out.encode()
+
+
+def _parse_builder(data: dict[str, Any], now: dt.datetime) -> _ParsedEmail:
+    """Cloudflare's builder (opngw ADR-0117 §1)."""
+    sender, sender_shown = _parse_address(data.get("from"), "from")
+    to = _parse_addresses(data.get("to"), "to")
+    cc = _parse_addresses(data.get("cc"), "cc")
+    bcc = _parse_addresses(data.get("bcc"), "bcc")
+    recipients = _distinct([a for a, _ in to + cc + bcc])
+    reply_to = data.get("reply_to")
+    reply_to_shown = None if reply_to is None else _parse_address(reply_to, "reply_to")[1]
+    subject = data.get("subject")
+    if (
+        not isinstance(subject, str)
+        or not subject.strip()
+        or len(subject) > 998
+        or "\r" in subject
+        or "\n" in subject
+    ):
+        raise _refuse("E_VALIDATION_ERROR", "subject is one line of 1–998 characters")
+    bodies: dict[str, str] = {}
+    for kind in ("text", "html"):
+        value = data.get(kind)
+        if value is not None and not isinstance(value, str):
+            raise _refuse("E_VALIDATION_ERROR", f"{kind} is a string")
+        if value:
+            bodies[kind] = value
+    if not bodies:
+        raise _refuse("E_VALIDATION_ERROR", "a message needs text or html")
+    headers = data.get("headers")
+    if headers is None:
+        headers = {}
+    if not isinstance(headers, dict):
+        raise _refuse("E_VALIDATION_ERROR", "headers is an object")
+    _check_headers(headers)
+    attachments = data.get("attachments")
+    if attachments is None:
+        attachments = []
+    if not isinstance(attachments, list):
+        raise _refuse("E_VALIDATION_ERROR", "attachments is a list")
+    if len(attachments) > _MAX_ATTACHMENTS:
+        raise _refuse("E_TOO_MANY_ATTACHMENTS", f"at most {_MAX_ATTACHMENTS} attachments")
+    parts: list[tuple[list[str], str]] = []
+    for kind, text in bodies.items():
+        subtype = "plain" if kind == "text" else "html"
+        content_type = f"Content-Type: text/{subtype}; charset=utf-8"
+        parts.append(([content_type, "Content-Transfer-Encoding: 8bit"], text))
+    parts += [_attachment_part(a, i) for i, a in enumerate(attachments)]
+    unsubscribe = data.get("unsubscribe")
+    if unsubscribe is not None and not isinstance(unsubscribe, bool):
+        raise _refuse("E_VALIDATION_ERROR", "unsubscribe is a boolean")
+    if unsubscribe and len(recipients) != 1:
+        raise _refuse("E_VALIDATION_ERROR", "unsubscribe needs exactly one recipient")
+
+    def mime(message_id: str) -> bytes:
+        head = [f"From: {sender_shown}"]
+        if to:
+            head.append("To: " + ", ".join(shown for _, shown in to))
+        if cc:
+            head.append("Cc: " + ", ".join(shown for _, shown in cc))
+        if reply_to_shown:
+            head.append(f"Reply-To: {reply_to_shown}")
+        head += [
+            f"Subject: {subject}",
+            f"Date: {email.utils.format_datetime(now.astimezone(_UTC))}",
+            f"Message-ID: {message_id}",
+            "MIME-Version: 1.0",
+        ]
+        head += [f"{k}: {v}" for k, v in headers.items()]
+        return _mime_of(head, parts, message_id)
+
+    return _ParsedEmail(sender, recipients, mime)
+
+
+def _parse_raw(data: dict[str, Any]) -> _ParsedEmail:
+    """A raw message ``{from, recipients, mime_message}`` (opngw ADR-0117 §2)."""
+    if not isinstance(data.get("from"), str):
+        raise _refuse("E_VALIDATION_ERROR", "from is an address")
+    sender, _ = _parse_address(data["from"], "from")
+    listed = data.get("recipients")
+    if not isinstance(listed, list) or not all(isinstance(r, str) for r in listed):
+        raise _refuse("E_VALIDATION_ERROR", "recipients is a list of addresses")
+    recipients = _distinct([_parse_address(r, "recipients")[0] for r in listed])
+    text = data.get("mime_message")
+    if not isinstance(text, str) or not text:
+        raise _refuse("E_VALIDATION_ERROR", "mime_message is the MIME message")
+    raw = text.encode()
+    if len(raw) > _MAX_MESSAGE_BYTES:
+        raise _refuse("E_CONTENT_TOO_LARGE", "the message is larger than 25 MiB")
+    head = re.split(r"\r?\n\r?\n", text, maxsplit=1)[0]
+    lines = re.split(r"\r?\n", head)
+    if not _HEADER_LINE.match(lines[0]) or not all(
+        _HEADER_LINE.match(line) or line[:1] in (" ", "\t") for line in lines
+    ):
+        raise _refuse("E_VALIDATION_ERROR", "mime_message is not a MIME message")
+    if not any(line.lower().startswith("from:") for line in lines):
+        raise _refuse("E_FIELD_MISSING", "the message has no From header")
+    existing = next(
+        (line.split(":", 1)[1].strip() for line in lines if line.lower().startswith("message-id:")),
+        None,
+    )
+
+    def mime(message_id: str) -> bytes:
+        return raw if existing else f"Message-ID: {message_id}\r\n".encode() + raw
+
+    return _ParsedEmail(sender, recipients, mime, existing)
 
 
 def _b64decode(value: Any, what: str) -> bytes:
@@ -2241,24 +2632,27 @@ def _email_envelope(data: dict[str, Any]) -> tuple[str, list[str], list[str], li
     return sender, to, _address_list(data.get("cc"), "cc"), _address_list(data.get("bcc"), "bcc")
 
 
-def _email_policy(config: Binding, sender: str, recipients: list[str]) -> None:
+def _email_policy(
+    config: Binding, sender: str, recipients: list[str], *, cloudflare: bool = False
+) -> None:
+    """The binding's policy; ``cloudflare`` picks ADR-0117's codes over ADR-0108's."""
+    sender_code = "E_SENDER_NOT_VERIFIED" if cloudflare else "from_not_allowed"
+    recipient_code = "E_RECIPIENT_NOT_ALLOWED" if cloudflare else "destination_not_allowed"
     allowed = config.allowed_sender_addresses
     if allowed:
         low = sender.lower()
         domain = low.rpartition("@")[2]
         if not any(a.lower() == low or ("@" not in a and a.lower() == domain) for a in allowed):
-            raise _Fail(403, "from_not_allowed", f"{sender} is not an allowed sender")
+            raise _Fail(403, sender_code, f"{sender} is not an allowed sender")
     fixed = config.destination_address
     if fixed and any(r.lower() != fixed.lower() for r in recipients):
-        raise _Fail(403, "destination_not_allowed", f"every recipient must be {fixed}")
+        raise _Fail(403, recipient_code, f"every recipient must be {fixed}")
     listed = config.allowed_destination_addresses
     if listed:
         lows = {a.lower() for a in listed}
         refused = [r for r in recipients if r.lower() not in lows]
         if refused:
-            raise _Fail(
-                403, "destination_not_allowed", f"not allowed recipients: {', '.join(refused)}"
-            )
+            raise _Fail(403, recipient_code, f"not allowed recipients: {', '.join(refused)}")
 
 
 def _email_mime(

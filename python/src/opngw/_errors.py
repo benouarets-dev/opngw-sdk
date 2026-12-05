@@ -8,11 +8,13 @@ an answer) and ``binding``. Its class is its category, as Go's ``errors.Is`` sen
 from __future__ import annotations
 
 import builtins
+import re
 
 __all__ = [
     "BindingNotFoundError",
     "BusyError",
     "ConfigurationError",
+    "EmailSendError",
     "FullError",
     "InstanceExistsError",
     "InstanceFinishedError",
@@ -113,6 +115,16 @@ class RejectedError(OpngwError):
 class RateLimitedError(OpngwError):
     """Too many messages (``429 rate_limited``) or a full send queue (``429 queue_full``);
     ``retry_after`` is the answer's ``Retry-After`` in seconds, when it had one."""
+
+    retry_after: float | None = None
+
+
+class EmailSendError(OpngwError):
+    """The email service refused a message sent through an email binding (opngw ADR-0117 §3),
+    like the errors of Cloudflare's ``send_email`` binding: ``code`` is one of Cloudflare's
+    ``E_*`` codes (``E_VALIDATION_ERROR``, ``E_TOO_MANY_RECIPIENTS``, ``E_SENDER_NOT_VERIFIED``,
+    ``E_RATE_LIMIT_EXCEEDED``, ``E_HEADER_NOT_ALLOWED``, …); ``retry_after`` is the answer's
+    ``Retry-After`` in seconds, when it had one."""
 
     retry_after: float | None = None
 
@@ -238,8 +250,14 @@ _BY_CODE_NOT_SQLITE: dict[str, type[OpngwError]] = {
 }
 
 
+#: The email service's codes (opngw ADR-0117 §3).
+_EMAIL_CODE = re.compile(r"E_[A-Z0-9_]+")
+
+
 def error_class(code: str, *, sqlite: bool = False) -> type[OpngwError]:
     """The class of an RPC error code."""
+    if _EMAIL_CODE.fullmatch(code):
+        return EmailSendError
     cls = _BY_CODE.get(code)
     if cls is not None:
         return cls

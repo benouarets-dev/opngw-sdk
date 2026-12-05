@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from ._errors import (
     BindingNotFoundError,
+    EmailSendError,
     MethodNotAllowedError,
     ObjectNotFoundError,
     OpngwError,
@@ -378,7 +379,7 @@ def response_error(response: Response, call: Call) -> OpngwError:
             error.size = int(match.group(1))
     if isinstance(error, MethodNotAllowedError):
         error.allow = response.headers.get("allow")
-    if isinstance(error, RateLimitedError):
+    if isinstance(error, RateLimitedError | EmailSendError):
         with contextlib.suppress(ValueError):
             error.retry_after = float(response.headers.get("retry-after", ""))
     return error
