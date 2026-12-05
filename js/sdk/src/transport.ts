@@ -4,6 +4,7 @@
  */
 import {
   BindingNotFoundError,
+  EmailSendError,
   FullError,
   InstanceBusyError,
   InstanceExistsError,
@@ -32,7 +33,7 @@ import type { KvEntry, KvListKey, KvListOptions, KvPutOptions } from "./kv.js"
 import type { QueueAckRequest, QueuePullOptions, WireMessage, WirePulled } from "./queue.js"
 import { toJson, type WireBigInt, type WireValue } from "./values.js"
 import type { WireInstance, WireInstanceStatus, WorkflowAction } from "./workflow-binding.js"
-import type { WireEmailView } from "./email-binding.js"
+import type { WireEmailSent, WireEmailView } from "./email-binding.js"
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -241,6 +242,18 @@ export async function errorFromResponse(
   message ||= response.statusText || `HTTP ${response.status}`
   const text = `${context}: ${message}`
   const status = response.status
+  if (/^E_[A-Z0-9_]+$/.test(code)) {
+    // The email service's codes (ADR-0117 §3), as Cloudflare's send_email binding throws them.
+    const seconds = Number(response.headers.get("retry-after") ?? "")
+    return new EmailSendError(
+      code,
+      message,
+      status,
+      response.headers.has("retry-after") && Number.isFinite(seconds) && seconds >= 0
+        ? { retryAfter: seconds }
+        : {},
+    )
+  }
   switch (code) {
     case "invalid":
       return new InvalidRequestError(code, text, status)
@@ -738,31 +751,36 @@ export class BindingsRpc {
     await res.body?.cancel()
   }
 
-  // --- Email (ADR-0108) ------------------------------------------------------------------
+  // --- Email (ADR-0108, ADR-0117) ----------------------------------------------------------
 
   /**
-   * `POST /v1/email/{name}/messages` (structured or `{"from", "to", "raw"}`, optional
-   * `Idempotency-Key`) → `202` with the message, `200` on an idempotent replay.
+   * `POST /v1/email/{name}/send` (ADR-0117 §1's builder, snake case) or `…/send_raw`
+   * (`{"from", "recipients", "mime_message"}`), optional `Idempotency-Key` → `200
+   * {"message_id", "queued", "suppressed_recipients"}`. Refusals carry Cloudflare's `E_*` codes
+   * and are thrown as {@link EmailSendError}.
    */
   async emailSend(
     name: string,
+    call: "send" | "send_raw",
     body: Record<string, unknown>,
     idempotencyKey: string | undefined,
-  ): Promise<{ view: WireEmailView; replayed: boolean }> {
+  ): Promise<WireEmailSent> {
     const ctx = `email ${name}`
     const headers: Record<string, string> = { "content-type": "application/json" }
     if (idempotencyKey !== undefined) headers["idempotency-key"] = idempotencyKey
     const res = await this.expectOk(
       await this.call(
-        `${this.baseUrl}/v1/email/${encodeURIComponent(name)}/messages`,
+        `${this.baseUrl}/v1/email/${encodeURIComponent(name)}/${call}`,
         { method: "POST", headers, body: JSON.stringify(body) },
         ctx,
       ),
       ctx,
     )
-    const replayed =
-      res.status === 200 || res.headers.get("idempotent-replayed")?.toLowerCase() === "true"
-    return { view: (await res.json()) as WireEmailView, replayed }
+    const sent = (await res.json()) as WireEmailSent
+    if (typeof sent?.message_id !== "string" || sent.message_id === "") {
+      throw new UnavailableError("unavailable", `${ctx}: the answer has no message_id`, res.status)
+    }
+    return sent
   }
 
   /** `GET /v1/email/{name}/messages/{id}`: the message and its delivery events. */

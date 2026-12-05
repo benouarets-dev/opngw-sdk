@@ -87,6 +87,28 @@ export class RateLimitedError extends OpngwError {
   }
 }
 
+/**
+ * The email service refused a message sent through an email binding (opngw ADR-0117 §3), like
+ * the errors of Cloudflare's `send_email` binding: `code` is one of Cloudflare's `E_*` codes
+ * (`E_VALIDATION_ERROR`, `E_TOO_MANY_RECIPIENTS`, `E_SENDER_NOT_VERIFIED`,
+ * `E_RATE_LIMIT_EXCEEDED`, `E_HEADER_NOT_ALLOWED`, …); `retryAfter` is the answer's
+ * `Retry-After` in seconds, when it carried one.
+ */
+export class EmailSendError extends OpngwError {
+  override readonly name = "EmailSendError"
+  readonly retryAfter: number | undefined
+
+  constructor(
+    code: string,
+    message: string,
+    status = 0,
+    options?: ErrorOptions & { retryAfter?: number },
+  ) {
+    super(code, message, status, options)
+    this.retryAfter = options?.retryAfter
+  }
+}
+
 /** An instance with that id exists already (`409 instance_exists`, opngw ADR-0091). */
 export class InstanceExistsError extends OpngwError {
   override readonly name = "InstanceExistsError"

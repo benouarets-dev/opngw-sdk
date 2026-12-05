@@ -104,13 +104,19 @@ export {
 } from "./workflow-binding.js"
 export {
   EmailBinding,
+  type EmailAddress,
   type EmailBackend,
+  type EmailBuilderAttachment,
   type EmailEvent,
+  type EmailMessageBuilder,
+  type EmailRecipient,
   type EmailSendOptions,
   type EmailSendResult,
   type EmailStatus,
   type EmailStatusName,
+  // eslint-disable-next-line @typescript-eslint/no-deprecated
   type OutgoingAttachment,
+  // eslint-disable-next-line @typescript-eslint/no-deprecated
   type OutgoingEmail,
   type RawEmailLike,
 } from "./email-binding.js"
@@ -157,6 +163,7 @@ export {
   InstanceBusyError,
   MessageNotFoundError,
   RejectedError,
+  EmailSendError,
   RateLimitedError,
   UnavailableError,
   TimeoutError,

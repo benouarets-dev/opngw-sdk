@@ -67,7 +67,7 @@ export type BindingConfig =
   | { kind: "queue"; memory: true }
   /** A workflow of the same application and environment over the bindings RPC (ADR-0091). */
   | { kind: "workflow"; url?: string }
-  /** An email binding over the bindings RPC (ADR-0108): send mail and read its status. */
+  /** An email binding over the bindings RPC (ADR-0117): Cloudflare's `send_email`. */
   | { kind: "email"; url?: string }
   /**
    * A Durable Object namespace (ADR-0091, ADR-0121): in isolates workerd's own binding for its
@@ -348,7 +348,7 @@ class EnvState {
       case "email": {
         const rpcFor = () => this.rpc(name, config.url)
         return new EmailBinding(name, {
-          send: (b, k) => rpcFor().emailSend(name, b, k),
+          send: (call, b, k) => rpcFor().emailSend(name, call, b, k),
           status: (id) => rpcFor().emailStatus(name, id),
         })
       }
@@ -519,8 +519,8 @@ export function workflow<P = unknown>(name: string, e: Env = env): WorkflowBindi
 }
 
 /**
- * The email binding of that name (ADR-0108): `send`, `sendRaw` and `status`; throws when it is
- * missing or of another kind.
+ * The email binding of that name (ADR-0117, Cloudflare's `send_email`): `send`, `sendRaw` and
+ * `status`; throws when it is missing or of another kind.
  */
 export function email(name: string, e: Env = env): EmailBinding {
   return typed<EmailBinding>(e, name, "email")

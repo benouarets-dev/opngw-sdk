@@ -741,6 +741,14 @@ export class DevRuntime<E = unknown> {
         return this.routeWorkflow(b, method, tail, body, allow)
       case "email": {
         const mailbox = b.mailbox!
+        if (tail === "send" || tail === "send_raw") {
+          allow("POST")
+          const body = await readBody(req)
+          const key = header("idempotency-key")
+          const sent =
+            tail === "send" ? mailbox.sendBuilder(body, key) : mailbox.sendMime(body, key)
+          return json(sent.status, sent.answer, sent.headers)
+        }
         if (tail === "messages") {
           allow("POST")
           const sent = mailbox.send(await readBody(req), header("idempotency-key"))
