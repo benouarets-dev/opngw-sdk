@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.ServiceConfigurationError;
+import java.util.ServiceLoader;
 import java.util.TreeMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
@@ -204,11 +206,21 @@ public final class Env implements AutoCloseable {
     }
     if (config.file() != null || config.memory()) {
       // Local files and in-memory bindings: the dev runtime (com.opngw:sdk-dev) serves them.
-      throw new ConfigurationException(
-          "unsupported",
-          "local files and in-memory bindings need the dev runtime (com.opngw:sdk-dev)",
-          0,
-          name);
+      LocalTargets local = Local.TARGETS;
+      if (local == null) {
+        throw new ConfigurationException(
+            "unsupported",
+            "local files and in-memory bindings need the dev runtime (com.opngw:sdk-dev)",
+            0,
+            name);
+      }
+      String served;
+      try {
+        served = local.serve(name, config);
+      } catch (RuntimeException e) {
+        throw new ConfigurationException("unsupported", e.getMessage(), 0, name);
+      }
+      config = config.toBuilder().url(served).file(null).memory(false).build();
     }
     B built = build.apply(config);
     lock.lock();
@@ -351,6 +363,27 @@ public final class Env implements AutoCloseable {
         Kind.DURABLE_OBJECT,
         DurableObjectNamespace.class,
         c -> new DurableObjectNamespace(this, name, c));
+  }
+
+  /** The dev runtime's {@link LocalTargets}, when it is on the class or module path. */
+  private static final class Local {
+    static final LocalTargets TARGETS = find();
+
+    private static LocalTargets find() {
+      LocalTargets found = null;
+      try {
+        found = ServiceLoader.load(LocalTargets.class).findFirst().orElse(null);
+        if (found == null) {
+          found =
+              ServiceLoader.load(LocalTargets.class, Env.class.getClassLoader())
+                  .findFirst()
+                  .orElse(null);
+        }
+      } catch (ServiceConfigurationError e) {
+        // A broken provider is as good as none: the binding fails with "unsupported".
+      }
+      return found;
+    }
   }
 
   /** Builds an {@link Env}. */

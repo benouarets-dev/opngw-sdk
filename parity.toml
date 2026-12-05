@@ -358,7 +358,7 @@ go = { files = ["dev/runtime.go", "dev/server.go"], symbols = ["Runtime.add", "R
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._add", "Runtime._route"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/server.rs"], symbols = ["Runtime.start", "Runtime.serve"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { file = "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java", symbols = ["DevRuntime.add", "DevRuntime.route"] }
 
 # --- writing workflows --------------------------------------------------------------------------
 
@@ -550,7 +550,7 @@ go = { files = ["env.go", "dev/local.go", "dev/sqlite.go"], symbols = ["Register
 py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.file", "_serve_local", "_SQLiteDB", "_SQLiteDB.query", "_SESSION"] }
 rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/sqlite.rs", "rust/src/sqlite.rs"], symbols = ["BindingConfig.file", "serve_local", "SqliteDb.query", "valid_session"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java", "java/sdk/src/main/java/com/opngw/sdk/LocalTargets.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/internal/LocalTargetsProvider.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/SqliteDb.java"], symbols = ["BindingConfig.file", "LocalTargets", "LocalTargets.serve", "LocalTargetsProvider.serve", "SqliteDb", "SqliteDb.query", "SqliteDb.bookmark", "SqliteDb.validSession"] }
 
 [features.memory-bucket]
 description = "An in-memory bucket (BindingConfig memory) with R2's conditions and ranges"
@@ -559,7 +559,7 @@ go = { files = ["env.go", "dev/local.go", "dev/bucket.go"], symbols = ["BindingC
 py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.memory", "_serve_local", "_evaluate", "_parse_range"] }
 rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/bucket.rs"], symbols = ["BindingConfig.memory", "serve_local", "Conditions.evaluate", "parse_range"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/internal/LocalTargetsProvider.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Conditions.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/State.java"], symbols = ["BindingConfig.memory", "LocalTargetsProvider.serve", "Conditions.evaluate", "Conditions.parseRange", "State.bucketGet", "State.bucketPut"] }
 
 [features.memory-kv-queue]
 description = "In-memory KV and queue backends for tests (BindingConfig memory)"
@@ -568,7 +568,7 @@ go = { files = ["dev/state.go", "dev/kv.go", "dev/queue.go", "dev/local.go"], sy
 py = { file = "python/src/opngw/dev.py", symbols = ["_State.kv_put", "_State.queue_send", "_serve_local"] }
 rs = { files = ["rust/src/dev/state.rs", "rust/src/dev/kv.rs", "rust/src/dev/queue.rs", "rust/src/dev/local.rs"], symbols = ["State.kv_put", "State.queue_send", "serve_local"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/State.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/internal/LocalTargetsProvider.java"], symbols = ["State.kvPut", "State.queueSend", "State.queuePull", "State.queueAck", "LocalTargetsProvider.serve"] }
 
 [features.mock-bindings-server]
 description = "A bindings RPC v1 server for tests, local development and containers (every kind, the RPC's errors)"
@@ -577,7 +577,7 @@ go = { files = ["dev/server.go", "dev/runtime.go"], symbols = ["Runtime.ServeHTT
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime.environ", "Runtime.bindings_json", "Runtime._answer"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/server.rs"], symbols = ["Runtime.url", "Runtime.environ", "Runtime.bindings_json"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { file = "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java", symbols = ["DevRuntime.url", "DevRuntime.environ", "DevRuntime.bindingsJson", "DevRuntime.answer", "DevRuntime.route"] }
 
 [features.workflow-test-engine]
 description = "A workflow test engine that mirrors opngw's engine (replay, retries, sleeps, events, pause/resume/terminate/restart) on a virtual or shared clock"
@@ -595,7 +595,7 @@ go = { file = "dev/runtime.go", symbols = ["Start", "Options", "Binding", "Consu
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime", "Binding", "Consumer", "Runtime.env", "Runtime.deliver_queue", "Runtime.scheduled", "Runtime.tick", "Runtime.drain", "Runtime.run"] }
 rs = { file = "rust/src/dev/runtime.rs", symbols = ["Runtime", "Options", "Binding", "Consumer", "Runtime.start", "Runtime.env", "Runtime.deliver_queue", "Runtime.scheduled", "Runtime.tick", "Runtime.drain", "Runtime.run", "Runtime.spawn"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevBinding.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevConsumer.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevClock.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Delivery.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/InvocationTarget.java"], symbols = ["DevRuntime", "DevRuntime.builder", "DevRuntime.env", "DevRuntime.deliverQueue", "DevRuntime.scheduled", "DevRuntime.tick", "DevRuntime.drain", "DevRuntime.run", "DevRuntime.spawn", "DevBinding", "DevConsumer", "DevClock", "DevClock.advance", "Delivery", "InvocationTarget", "InvocationTarget.invoke", "InvocationTarget.of"] }
 
 [features.dev-cron]
 description = "Cron expressions as opngw evaluates them (five fields, UTC, either day field), for local triggering"
@@ -604,7 +604,7 @@ go = { file = "dev/cron.go", symbols = ["ParseCron", "Cron.Matches", "Cron.Next"
 py = { file = "python/src/opngw/dev.py", symbols = ["Cron", "Cron.matches", "Cron.next"] }
 rs = { file = "rust/src/dev/cron.rs", symbols = ["Cron", "Cron.parse", "Cron.matches", "Cron.next"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { file = "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Cron.java", symbols = ["Cron", "Cron.parse", "Cron.matches", "Cron.next"] }
 
 [features.email-dev]
 description = "The dev runtime's email binding: send and send_raw with the email service's checks and E_* codes (50 recipients, 32 attachments, 25 MiB, Cloudflare's header rules), the manifest's policy (allowed_sender_addresses, destination_address or allowed_destination_addresses), idempotency, every message kept as <dir>/email/<binding>/<id>.eml and logged instead of sent"

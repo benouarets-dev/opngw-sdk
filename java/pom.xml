@@ -34,6 +34,7 @@
   <modules>
     <module>sdk</module>
     <module>sdk-servlet</module>
+    <module>sdk-dev</module>
   </modules>
 
   <properties>

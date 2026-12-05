@@ -354,6 +354,70 @@ DKIM and DMARC) records `setReject`, `forward` (only `X-` headers) and one `repl
 `EmailReply.raw(mime)`); a throw is a temporary failure. `objectHost(…)` plugs in a Durable
 Object class host (`/.opngw/v1/objects/…`, ADR-0121).
 
+## Dev runtime (`com.opngw:sdk-dev`)
+
+A local opngw for development and tests: SQLite bindings on files or in memory (D1's semantics;
+sessions on the one file: always the primary, bookmarks `0000000000000000-<commits>`), buckets
+with R2's conditions, ranges, metadata and versions, KV with expiration, queues with consumers,
+retries and dead-letter queues, cron, service and PostgreSQL bindings, all behind a bindings RPC
+server, so this process (`dev.env()`), any other SDK or a container (`dev.environ()`) uses it
+unchanged. State lives in memory, or in `<dir>/state.sqlite` (the same schema as the other SDKs'
+dev runtimes) and `<dir>/<name>.sqlite`.
+
+```java
+import com.opngw.sdk.*;
+import com.opngw.sdk.dev.*;
+
+InvocationTarget component = (path, headers, body) -> {
+  if (path.equals(InvocationTarget.QUEUE_PATH)) { // a queue batch
+    MessageBatch batch = MessageBatch.fromJson(body);
+    batch.messages().forEach(m -> { if (!handle(m)) m.retry(); });
+    return new InvocationTarget.Answer(200, Json.writeBytes(batch.answer().toJson()));
+  }
+  return new InvocationTarget.Answer(200, new byte[0]); // a cron fire
+};
+try (DevRuntime dev = DevRuntime.builder()
+        .clock(DevClock.virtual(Instant.parse("2026-12-04T10:00:00Z"))) // default the real clock
+        .dir(".opngw/dev") // default in memory
+        .binding("db", DevBinding.of(Kind.SQLITE))
+        .binding("files", DevBinding.builder(Kind.BUCKET).versioning(true).build())
+        .binding("jobs", DevBinding.builder(Kind.QUEUE)
+            .consumer(DevConsumer.defaults().withRetries(1).withDeadLetter("jobs-dlq")).build())
+        .binding("jobs-dlq", DevBinding.of(Kind.QUEUE))
+        .cron("*/15 * * * *")
+        .invocations(component) // or .target("http://localhost:8080"), a container's URL
+        .start();
+    Env env = dev.env()) {
+  env.queue("jobs").send(Map.of("id", 1));
+  dev.drain(); // ticks; on a virtual clock it jumps to the next delayed message or retry
+  Delivery d = dev.deliverQueue("jobs"); // one batch by hand
+  dev.scheduled("0 3 * * *"); // a cron fire now
+  Map<String, String> vars = dev.environ(); // OPNGW_BINDINGS_URL, OPNGW_BINDINGS, token
+}
+```
+
+- **Time:** `tick()` does what is due once (cron fires of the current minute, catching up the
+  last five; one batch per queue with a consumer), `drain()` until nothing is left, `run()`
+  every 250 ms until closed (`spawn()` on a virtual thread). `Cron.parse(expr)` with
+  `matches(Instant)` and `next(Instant)` evaluates cron like opngw (five fields, UTC, either day
+  field).
+- **Invocations:** `invocations(Invocations)` delivers to the SDK's `Invocations` in this
+  process (its scheduled and queue handlers; give both the same `token`), `invocations(
+  InvocationTarget)` to any function of (path, headers, body), `target(url)` to a component's
+  HTTP server (`POST /.opngw/v1/scheduled` and `/.opngw/v1/queue` with the bearer token).
+- **Queues:** ids neither acknowledged nor retried are acknowledged; an answer other than 200
+  (or a throwing target) retries the whole batch; a message retried after its last attempt
+  moves to the dead-letter queue (or is deleted). `retries`, `retryDelay` and `deadLetter`
+  apply to pulled messages too; `DevBinding.deliveryDelay` delays every message.
+- **Local bindings:** with `com.opngw:sdk-dev` on the class or module path,
+  `BindingConfig.builder(Kind.SQLITE).file("app.sqlite")` (or `":memory:"`) and
+  `.memory(true)` for buckets, KV and queues work in `Env` as they do in the other SDKs
+  (`{"kind": "kv", "memory": true}` in `OPNGW_BINDINGS`): each is served by a runtime of its
+  own for the life of the process.
+- **Not yet in the Java dev runtime:** workflow, email, vector index and images bindings are
+  listed for discovery and answer 501 `unsupported_in_dev`, as browsers do (they run on opngw
+  runners only, ADR-0130).
+
 ## Errors
 
 Every error of a call is an unchecked `OpngwException` with `code()`, `message()`, `status()`

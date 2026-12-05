@@ -12,4 +12,6 @@ module com.opngw.sdk {
 
   exports com.opngw.sdk;
   exports com.opngw.sdk.json;
+
+  uses com.opngw.sdk.LocalTargets;
 }
