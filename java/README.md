@@ -275,6 +275,85 @@ envelope throws with the first error's code (`"2001"`, …) and the HTTP status 
 (ADR-0130 L2) returns a signed Live View URL (`liveViewUrl`, `devtoolsFrontendUrl`, `expiresAt`);
 treat it as a credential; mode and lifetime (at most an hour) are checked before the call.
 
+## Durable Objects (clients)
+
+```java
+DurableObjectNamespace counters = env.durableObject("counters");
+DurableObjectStub stub = counters.getByName("lobby"); // get(idFromName("lobby")); no call
+Object n = stub.call("increment", 1); // decoded result; Undefined.INSTANCE without one
+long m = stub.callAs(Long.class, "increment", 1);
+try (ServiceResponse res = stub.fetch("http://counters/state")) { res.status(); res.text(); }
+DurableObjectId id = counters.newUniqueId(); // or idFromString(hex), checked against the namespace
+```
+
+Ids are computed locally from the namespace's `uniqueKey` as workerd computes them (64 hex
+digits, `name()` for ids made by name). Calls go through the bindings proxy
+(`/v1/objects/{binding}/{id}/rpc/{method}` and `/fetch/{path}`) with the object's name and the
+current event's chain (`DurableObjectNamespace.withObjectChain`). Arguments and results are
+opngw's tagged JSON (ADR-0121 §4, `RpcValues.encode`/`decode`): `BigInteger` and longs beyond
+2^53 as bigints, `byte[]`, `Instant`, `Undefined.INSTANCE`, maps with other keys than strings,
+sets, exceptions, records; other values throw `UnsupportedException`. A method that threw
+throws `ObjectException` with the remote name and message; the object's `fetch` answers come back
+as they are, failures of the call (`UnavailableException` when the host is down, …) throw.
+
+## Workflows in Java (the application side)
+
+```java
+Workflow checkout = (event, step) -> {
+  long order = event.payloadAs(Long.class);
+  JsonValue reservation = step.run("reserve", () -> reserve(order)); // Cloudflare's step.do
+  step.sleep("cool-off", "10 minutes"); // or a Duration; sleepUntil(name, Instant)
+  StepEvent approval = step.waitForEvent("approval", "approved", Duration.ofDays(1));
+  return step.run("pay", String.class,
+      StepConfig.defaults().withRetries(5, Duration.ofSeconds(10), RetryConfig.Backoff.EXPONENTIAL)
+          .withTimeout(Duration.ofMinutes(1)),
+      () -> pay(reservation));
+};
+```
+
+A workflow is a `Workflow` lambda or a `WorkflowEntrypoint<E>` subclass (with `env()`); its
+steps' outputs go through JSON, so the first run returns what a replay does. Each engine call
+replays the recorded steps without running them again and runs new ones until the first that
+sleeps, waits or fails (`WorkflowRunner.run(workflow, body)` answers one call; `Invocations`
+does it for you). Throw `NonRetryableException` (also as a cause) to fail a step without
+retries; a step out of retries, or a wait that timed out (`isTimeout()`), throws
+`WorkflowStepException` at its place in every later call. Steps may run in parallel threads.
+Keep side effects and anything non-deterministic inside steps, and catch `Exception`, not
+`Throwable`: a suspended call ends the code with an internal `Error`.
+
+## Invocations (cron, queues, mail, workflows)
+
+```java
+Invocations invocations = Invocations.builder()
+    .scheduled(c -> cleanUp(c.cron(), c.scheduledTime()))
+    .queue(batch -> batch.messages().forEach(m -> ship(m.json())))
+    .email(message -> {
+      if ("fail".equals(message.auth().dmarc())) { message.setReject("DMARC failed"); return; }
+      message.forward("support@example.net", Map.of("X-Ticket", "42"));
+      message.reply(EmailReply.of("Re: " + message.subject(), "Thanks, got it."));
+    })
+    .workflow(checkout) // or workflow("name", wf) for several
+    .build();
+
+// The JDK's server:
+server.createContext("/", new InvocationsHttpHandler(invocations, app));
+// A servlet container (com.opngw:sdk-servlet): Tomcat, Jetty, Spring Boot, …
+context.addFilter("opngw", new InvocationsFilter(invocations)).addMappingForUrlPatterns(null, false, "/*");
+// Anything else:
+InvocationResponse answer = invocations.handle(method, path, headers, body); // null: not ours
+```
+
+opngw calls `POST /.opngw/v1/scheduled`, `/queue`, `/email` and `/workflow` on the component's
+own port with `authorization: Bearer $OPNGW_INVOCATION_TOKEN`, compared in constant time (a
+missing or wrong token, or none configured, is 401; `token(…)` sets it explicitly). A fire
+answers `{"ok": true}` or 500 with the error; a missing handler is 501; bodies over 1 MiB are
+413. Queue messages the handler neither acknowledged nor retried are acknowledged when it
+returns and retried when it throws. A received `EmailMessage` (`from()`, `to()`, `headers()`,
+`header(name)`, `raw()`, `subject()`, `text()`, `html()`, `attachments()`, `auth()` with SPF,
+DKIM and DMARC) records `setReject`, `forward` (only `X-` headers) and one `reply` (structured or
+`EmailReply.raw(mime)`); a throw is a temporary failure. `objectHost(…)` plugs in a Durable
+Object class host (`/.opngw/v1/objects/…`, ADR-0121).
+
 ## Errors
 
 Every error of a call is an unchecked `OpngwException` with `code()`, `message()`, `status()`

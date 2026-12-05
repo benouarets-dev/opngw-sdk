@@ -336,6 +336,23 @@ public final class Env implements AutoCloseable {
     return binding(name, Kind.BROWSER, Browser.class, c -> new Browser(this, name, c));
   }
 
+  /**
+   * The Durable Object namespace of that name (opngw ADR-0121 §6): ids and stubs whose calls go
+   * through the bindings proxy.
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a Durable Object namespace
+   * @throws ConfigurationException with code {@code not_configured} when {@code OPNGW_BINDINGS} has
+   *     no {@code unique_key} for it (a runner whose agent is older than 0.1.6)
+   */
+  public DurableObjectNamespace durableObject(String name) {
+    return binding(
+        name,
+        Kind.DURABLE_OBJECT,
+        DurableObjectNamespace.class,
+        c -> new DurableObjectNamespace(this, name, c));
+  }
+
   /** Builds an {@link Env}. */
   public static final class Builder {
     private String url;

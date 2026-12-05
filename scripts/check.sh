@@ -296,7 +296,7 @@ if command -v gitleaks >/dev/null 2>&1; then
   step "Secrets: gitleaks"
   # Committed history plus the working tree's sources (node_modules and builds left out).
   if git rev-parse --verify -q HEAD >/dev/null; then gitleaks git --no-banner --redact --log-level warn .; fi
-  for d in README.md docs scripts js/sdk/src js/sdk/test python/src python/tests python/examples python/README.md dotnet/src dotnet/tests java/sdk/src .github $(git ls-files -co --exclude-standard -- '*.go'); do
+  for d in README.md docs scripts js/sdk/src js/sdk/test python/src python/tests python/examples python/README.md dotnet/src dotnet/tests java/*/src .github $(git ls-files -co --exclude-standard -- '*.go'); do
     [ -e "$d" ] && gitleaks dir --no-banner --redact --log-level warn "$d"
   done
 else

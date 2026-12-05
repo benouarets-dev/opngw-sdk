@@ -30,7 +30,7 @@
   <build>
     <plugins>
       <!-- The tests' fake bindings proxies run on the JDK's HTTP server (jdk.httpserver), which
-           the SDK's module itself does not read. -->
+           the SDK's module reads only optionally (requires static, for InvocationsHttpHandler). -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>

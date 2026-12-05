@@ -369,7 +369,7 @@ go = { file = "workflow.go", symbols = ["Workflow", "WorkflowFunc", "WorkflowEve
 py = { file = "python/src/opngw/workflows.py", symbols = ["WorkflowEntrypoint", "WorkflowEvent"] }
 rs = { file = "rust/src/workflows.rs", symbols = ["Workflow.new", "Workflow.from_entrypoint", "WorkflowEntrypoint", "WorkflowEvent", "WorkflowEvent.params"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Workflow.java", "java/sdk/src/main/java/com/opngw/sdk/WorkflowEntrypoint.java", "java/sdk/src/main/java/com/opngw/sdk/WorkflowEvent.java"], symbols = ["Workflow", "Workflow.run", "WorkflowEntrypoint", "WorkflowEntrypoint.env", "WorkflowEvent", "WorkflowEvent.payload", "WorkflowEvent.payloadAs"] }
 
 [features.workflow-steps]
 description = "step.do with retries and timeout, sleep, sleepUntil, waitForEvent; replayed from recorded outputs"
@@ -378,7 +378,7 @@ go = { file = "workflow.go", symbols = ["Do", "WithRetries", "WithTimeout", "Ste
 py = { file = "python/src/opngw/workflows.py", symbols = ["Step.do", "Step.sleep", "Step.sleep_until", "Step.wait_for_event", "AsyncStep.do", "StepConfig", "StepEvent"] }
 rs = { file = "rust/src/workflows.rs", symbols = ["Step.run", "Step.run_with", "Step.sleep", "Step.sleep_until", "Step.wait_for_event", "StepConfig", "RetryConfig", "Backoff", "StepEvent", "Step"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Step.java", "java/sdk/src/main/java/com/opngw/sdk/StepConfig.java", "java/sdk/src/main/java/com/opngw/sdk/RetryConfig.java", "java/sdk/src/main/java/com/opngw/sdk/StepEvent.java"], symbols = ["Step", "Step.run", "Step.sleep", "Step.sleepUntil", "Step.waitForEvent", "Step.parseDuration", "StepConfig", "StepConfig.withRetries", "StepConfig.withTimeout", "RetryConfig", "RetryConfig.Backoff", "StepEvent", "StepEvent.payloadAs"] }
 
 [features.workflow-errors]
 description = "NonRetryableError (no retries) and the step error replayed at its place"
@@ -387,7 +387,7 @@ go = { file = "workflow.go", symbols = ["NonRetryable", "NonRetryableError", "St
 py = { file = "python/src/opngw/workflows.py", symbols = ["NonRetryableError", "WorkflowStepError"] }
 rs = { file = "rust/src/workflows.rs", symbols = ["NonRetryableError", "StepError", "StepError.is_timeout"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/NonRetryableException.java", "java/sdk/src/main/java/com/opngw/sdk/WorkflowStepException.java"], symbols = ["NonRetryableException", "WorkflowStepException", "WorkflowStepException.step", "WorkflowStepException.attempts", "WorkflowStepException.isTimeout"] }
 
 [features.workflow-runner]
 description = "Answering one engine call (POST /.opngw/v1/workflow): replay, new steps, suspension, the 256 KiB budget and 1 MiB answer"
@@ -396,7 +396,7 @@ go = { file = "workflow.go", symbols = ["RunWorkflow", "RunWorkflowWithClock", "
 py = { file = "python/src/opngw/workflows.py", symbols = ["run_workflow", "run_workflow_async"] }
 rs = { file = "rust/src/workflows.rs", symbols = ["run_workflow", "run_workflow_with_clock"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/WorkflowRunner.java", "java/sdk/src/main/java/com/opngw/sdk/Step.java"], symbols = ["WorkflowRunner", "WorkflowRunner.run", "Step.MAX_STEP_OUTPUT", "Step.MAX_STEP_NAME"] }
 
 # --- invocations --------------------------------------------------------------------------------
 
@@ -407,7 +407,7 @@ go = { file = "invocations.go", symbols = ["Invocations", "Invocations.Scheduled
 py = { file = "python/src/opngw/invocations.py", symbols = ["Invocations", "Invocations.handle", "Invocations.handle_async", "is_invocation", "ScheduledController", "InvocationResponse", "SCHEDULED_PATH", "QUEUE_PATH", "WORKFLOW_PATH", "TOKEN_VARIABLE"] }
 rs = { files = ["rust/src/invocations.rs", "rust/src/workflows.rs"], symbols = ["MAX_INVOCATION_BODY", "Invocations", "Invocations.handle", "Invocations.scheduled", "Invocations.queue", "Invocations.workflow", "Invocations.workflow_named", "Invocations.token", "is_invocation", "ScheduledController", "InvocationResponse", "SCHEDULED_PATH", "QUEUE_PATH", "WORKFLOW_PATH", "TOKEN_VARIABLE"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Invocations.java", "java/sdk/src/main/java/com/opngw/sdk/ScheduledController.java", "java/sdk/src/main/java/com/opngw/sdk/InvocationResponse.java"], symbols = ["Invocations", "Invocations.builder", "Invocations.Builder", "Invocations.handle", "Invocations.isInvocation", "Invocations.isObjectCall", "Invocations.ObjectHost", "Invocations.ScheduledHandler", "Invocations.QueueHandler", "ScheduledController", "InvocationResponse", "Invocations.SCHEDULED_PATH", "Invocations.QUEUE_PATH", "Invocations.WORKFLOW_PATH", "Invocations.OBJECTS_PATH", "Invocations.TOKEN_VARIABLE", "Invocations.MAX_INVOCATION_BODY"] }
 
 [features.email]
 description = "email() handlers for received mail (opngw ADR-0111 §6): the message with headers, raw and parsed fields, setReject, forward and reply as the answer to POST /.opngw/v1/email"
@@ -416,7 +416,7 @@ go = { files = ["email.go", "invocations.go"], symbols = ["EmailMessage", "NewEm
 py = { file = "python/src/opngw/email.py", symbols = ["EmailMessage", "EmailMessage.set_reject", "EmailMessage.forward", "EmailMessage.reply", "EmailAttachment", "EmailAuth", "EMAIL_PATH"] }
 rs = { files = ["rust/src/email.rs", "rust/src/invocations.rs"], symbols = ["EmailMessage", "EmailMessage.set_reject", "EmailMessage.forward", "EmailMessage.reply", "EmailMessage.answer", "EmailAttachment", "EmailAuth", "EmailReply", "EMAIL_PATH", "Invocations.email"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/EmailMessage.java", "java/sdk/src/main/java/com/opngw/sdk/EmailAttachment.java", "java/sdk/src/main/java/com/opngw/sdk/EmailAuth.java", "java/sdk/src/main/java/com/opngw/sdk/EmailReply.java", "java/sdk/src/main/java/com/opngw/sdk/Invocations.java"], symbols = ["EmailMessage", "EmailMessage.fromJson", "EmailMessage.setReject", "EmailMessage.forward", "EmailMessage.reply", "EmailMessage.answer", "EmailMessage.header", "EmailAttachment", "EmailAuth", "EmailReply", "Invocations.EMAIL_PATH", "Invocations.EmailHandler"] }
 
 [features.invocations-integration]
 description = "Invocations in front of an application of the language's usual server stack"
@@ -425,7 +425,7 @@ go = { file = "invocations.go", symbols = ["Invocations.ServeHTTP", "Invocations
 py = { file = "python/src/opngw/invocations.py", symbols = ["Invocations.asgi", "Invocations.wsgi"] }
 rs = { file = "rust/src/tower.rs", symbols = ["InvocationsLayer", "InvocationsService", "ResponseBody"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/InvocationsHttpHandler.java", "java/sdk-servlet/src/main/java/com/opngw/sdk/servlet/InvocationsFilter.java"], symbols = ["InvocationsHttpHandler", "InvocationsHttpHandler.handle", "InvocationsFilter", "InvocationsFilter.doFilter"] }
 
 # --- service bindings ---------------------------------------------------------------------------
 
@@ -447,7 +447,7 @@ go = { file = "durable_object.go", symbols = ["DurableObjectNamespace", "Durable
 py = { files = ["python/src/opngw/_env.py", "python/src/opngw/durable_object.py"], symbols = ["Env.durable_object", "BindingConfig.class_name", "BindingConfig.runtime", "BindingConfig.unique_key", "DurableObjectNamespace"] }
 rs = { files = ["rust/src/durable_object.rs", "rust/src/env.rs"], symbols = ["DurableObjectNamespace", "DurableObjectNamespace.name", "DurableObjectNamespace.class_name", "DurableObjectNamespace.component", "DurableObjectNamespace.runtime", "DurableObjectNamespace.unique_key", "BindingConfig.runtime", "BindingConfig.unique_key"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Env.java", "java/sdk/src/main/java/com/opngw/sdk/DurableObjectNamespace.java", "java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java"], symbols = ["Env.durableObject", "DurableObjectNamespace", "DurableObjectNamespace.name", "DurableObjectNamespace.className", "DurableObjectNamespace.component", "DurableObjectNamespace.runtime", "DurableObjectNamespace.uniqueKey", "BindingConfig.className", "BindingConfig.runtime", "BindingConfig.uniqueKey"] }
 
 [features.durable-object-ids]
 description = "Object ids computed locally as workerd does (opngw ADR-0121 §6, §18): idFromName, newUniqueId, idFromString with its check; the id's hex form and name"
@@ -456,7 +456,7 @@ go = { file = "durable_object.go", symbols = ["DurableObjectNamespace.IDFromName
 py = { file = "python/src/opngw/durable_object.py", symbols = ["DurableObjectNamespace.id_from_name", "DurableObjectNamespace.new_unique_id", "DurableObjectNamespace.id_from_string", "DurableObjectId", "DurableObjectId.equals"] }
 rs = { file = "rust/src/durable_object.rs", symbols = ["DurableObjectNamespace.id_from_name", "DurableObjectNamespace.new_unique_id", "DurableObjectNamespace.id_from_string", "DurableObjectId", "DurableObjectId.new", "DurableObjectId.name", "DurableObjectId.equals"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/DurableObjectNamespace.java", "java/sdk/src/main/java/com/opngw/sdk/DurableObjectId.java"], symbols = ["DurableObjectNamespace.idFromName", "DurableObjectNamespace.newUniqueId", "DurableObjectNamespace.idFromString", "DurableObjectId", "DurableObjectId.of", "DurableObjectId.name", "DurableObjectId.equals", "DurableObjectId.toString"] }
 
 [features.durable-object-client]
 description = "Stubs from every runtime (opngw ADR-0121 §6): get/getByName, fetch and RPC through /v1/objects/{binding}/{id}/…, the object name and chain headers, remote exceptions with name and message, and the tagged JSON values of §4"
@@ -465,7 +465,7 @@ go = { files = ["durable_object.go", "rpcvalue.go"], symbols = ["DurableObjectNa
 py = { files = ["python/src/opngw/durable_object.py", "python/src/opngw/_rpcvalue.py", "python/src/opngw/_errors.py", "python/src/opngw/aio.py"], symbols = ["DurableObjectNamespace.get", "DurableObjectNamespace.get_by_name", "DurableObjectNamespace.call", "DurableObjectNamespace.fetch", "DurableObjectNamespace.endpoint", "DurableObjectNamespace.headers", "DurableObjectStub", "DurableObjectStub.call", "DurableObjectStub.fetch", "object_chain", "encode_object_name", "ObjectError", "encode_value", "decode_value", "Undefined", "UNDEFINED", "AsyncDurableObjectNamespace", "AsyncDurableObjectStub"] }
 rs = { files = ["rust/src/durable_object.rs", "rust/src/error.rs"], symbols = ["DurableObjectNamespace.get", "DurableObjectNamespace.get_by_name", "DurableObjectNamespace.endpoint", "DurableObjectNamespace.headers", "DurableObjectStub", "DurableObjectStub.id", "DurableObjectStub.name", "DurableObjectStub.call", "DurableObjectStub.call_as", "DurableObjectStub.fetch", "with_object_chain", "object_chain", "encode_value", "decode_value", "bytes_value", "date_value", "bigint_value", "undefined_value", "Error.object", "Error.object_name", "Error.object_message", "ErrorKind.Object"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/DurableObjectNamespace.java", "java/sdk/src/main/java/com/opngw/sdk/DurableObjectStub.java", "java/sdk/src/main/java/com/opngw/sdk/RpcValues.java", "java/sdk/src/main/java/com/opngw/sdk/Undefined.java", "java/sdk/src/main/java/com/opngw/sdk/ObjectException.java"], symbols = ["DurableObjectNamespace.get", "DurableObjectNamespace.getByName", "DurableObjectNamespace.endpoint", "DurableObjectNamespace.headers", "DurableObjectNamespace.withObjectChain", "DurableObjectNamespace.objectChain", "DurableObjectNamespace.encodeObjectName", "DurableObjectStub", "DurableObjectStub.id", "DurableObjectStub.name", "DurableObjectStub.call", "DurableObjectStub.callAs", "DurableObjectStub.fetch", "RpcValues", "RpcValues.encode", "RpcValues.decode", "Undefined", "Undefined.INSTANCE", "ObjectException", "ObjectException.name"] }
 
 [features.durable-object-class]
 description = "Durable Object classes in a class host (opngw ADR-0121 §2, §4, §9): registration where invocations are answered, the registry and the events fetch, rpc and alarm with the token, one instance per id evicted 10 s after its last event, blockConcurrencyWhile, waitUntil"

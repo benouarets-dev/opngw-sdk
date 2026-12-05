@@ -33,6 +33,7 @@
 
   <modules>
     <module>sdk</module>
+    <module>sdk-servlet</module>
   </modules>
 
   <properties>
