@@ -32,6 +32,7 @@
 mod bucket;
 mod cron;
 mod email;
+mod email_send;
 mod kv;
 mod local;
 mod queue;

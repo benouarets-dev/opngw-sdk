@@ -620,6 +620,7 @@ async fn local_targets_and_other_processes() {
 
 #[tokio::test]
 async fn email_keeps_messages_and_applies_the_policy() {
+    use opngw::email_binding::{Attachment, EmailAddress, EmailMessageBuilder, RawEmail};
     let dir = temp_dir("email");
     let mail_binding = Binding {
         allowed_sender_addresses: vec!["noreply@example.com".into(), "shop.example".into()],
@@ -646,50 +647,21 @@ async fn email_keeps_messages_and_applies_the_policy() {
             .contains(r#""mail":{"kind":"email"}"#)
     );
     let mail = env.email("mail").unwrap();
-    let sent = mail
-        .send(
-            opngw::OutgoingEmail::new("Shop <sales@Shop.example>", ["ada@example.org"], "Receipt")
-                .text("Thanks")
-                .cc("ops@example.org")
-                .attachment(opngw::OutgoingAttachment::new("a.txt", "hello"))
-                .idempotency_key("order-7"),
-        )
-        .await
+    let message =
+        EmailMessageBuilder::new(EmailAddress::named("sales@Shop.example", "Shop"), "Receipt")
+            .to("ada@example.org")
+            .bcc("ops@example.org")
+            .text("Thanks")
+            .header("X-Order", "7")
+            .attachment(Attachment::new("hello", "a.txt", "text/plain"))
+            .idempotency_key("order-7");
+    let sent = mail.send(message.clone()).await.unwrap();
+    let (local, domain) = sent.message_id[1..sent.message_id.len() - 1]
+        .split_once('@')
         .unwrap();
-    assert_eq!(sent.status, "sent");
-    assert!(!sent.replayed);
-    assert_eq!(sent.recipients, ["ada@example.org", "ops@example.org"]);
-    let eml =
-        std::fs::read_to_string(dir.join("email/mail").join(format!("{}.eml", sent.id))).unwrap();
-    assert_eq!(sent.size, eml.len() as u64);
-    assert!(eml.contains("Subject: Receipt\r\n"));
-    assert!(eml.contains("Cc: ops@example.org\r\n"));
-    assert!(eml.contains("filename=\"a.txt\""));
-    assert!(eml.contains("aGVsbG8=\r\n"));
-    // The same key and message: the first one again.
-    let again = mail
-        .send(
-            opngw::OutgoingEmail::new("Shop <sales@Shop.example>", ["ada@example.org"], "Receipt")
-                .text("Thanks")
-                .cc("ops@example.org")
-                .attachment(opngw::OutgoingAttachment::new("a.txt", "hello"))
-                .idempotency_key("order-7"),
-        )
-        .await
-        .unwrap();
-    assert!(again.replayed);
-    assert_eq!(again.id, sent.id);
-    let e = mail
-        .send(
-            opngw::OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "Other")
-                .text("x")
-                .idempotency_key("order-7"),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), "idempotency_conflict");
-    let status = mail.status(&sent.id).await.unwrap();
-    assert_eq!(status.status, "sent");
+    assert_eq!((local.len(), domain), (32, "Shop.example"));
+    let status = mail.status(&sent.message_id).await.unwrap();
+    assert_eq!(status.recipients, ["ada@example.org", "ops@example.org"]);
     assert_eq!(
         status
             .events
@@ -697,6 +669,31 @@ async fn email_keeps_messages_and_applies_the_policy() {
             .map(|e| e.kind.as_str())
             .collect::<Vec<_>>(),
         ["queued", "sent"]
+    );
+    let eml =
+        std::fs::read_to_string(dir.join("email/mail").join(format!("{}.eml", status.id))).unwrap();
+    assert_eq!(status.size, eml.len() as u64);
+    assert!(eml.contains("From: \"Shop\" <sales@Shop.example>\r\n"));
+    assert!(eml.contains("Subject: Receipt\r\n"));
+    assert!(eml.contains(&format!("Message-ID: {}\r\n", sent.message_id)));
+    assert!(eml.contains("X-Order: 7\r\n"));
+    assert!(!eml.contains("ops@example.org"));
+    assert!(eml.contains("filename=\"a.txt\""));
+    assert!(eml.contains("aGVsbG8=\r\n"));
+    // The same key and message: the first answer again.
+    assert_eq!(mail.send(message.clone()).await.unwrap(), sent);
+    let e = mail
+        .send(
+            EmailMessageBuilder::new("noreply@example.com", "Other")
+                .to("ada@example.org")
+                .text("x")
+                .idempotency_key("order-7"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (e.kind(), e.code(), e.status()),
+        (ErrorKind::Email, "E_VALIDATION_ERROR", 409)
     );
     assert_eq!(
         mail.status("nope").await.unwrap_err().kind(),
@@ -708,8 +705,19 @@ async fn email_keeps_messages_and_applies_the_policy() {
         .send_raw("noreply@example.com", ["ops@example.org"], raw)
         .await
         .unwrap();
-    let kept = std::fs::read(dir.join("email/mail").join(format!("{}.eml", sent.id))).unwrap();
-    assert_eq!(kept, raw.as_bytes());
+    let id = mail.status(&sent.message_id).await.unwrap().id;
+    let kept = std::fs::read_to_string(dir.join("email/mail").join(format!("{id}.eml"))).unwrap();
+    assert_eq!(kept, format!("Message-ID: {}\r\n{raw}", sent.message_id));
+    let own = "Message-ID: <own@example.com>\r\nFrom: noreply@example.com\r\n\r\nHi\r\n";
+    let sent = mail
+        .send(RawEmail::new(
+            "noreply@example.com",
+            ["ops@example.org"],
+            own,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(sent.message_id, "<own@example.com>");
 
     let e = mail
         .send_raw("someone@example.com", ["ada@example.org"], raw)
@@ -717,11 +725,12 @@ async fn email_keeps_messages_and_applies_the_policy() {
         .unwrap_err();
     assert_eq!(
         (e.kind(), e.code(), e.status()),
-        (ErrorKind::Rejected, "from_not_allowed", 403)
+        (ErrorKind::Email, "E_SENDER_NOT_VERIFIED", 403)
     );
     let e = mail
         .send(
-            opngw::OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "x")
+            EmailMessageBuilder::new("noreply@example.com", "x")
+                .to("ada@example.org")
                 .text("y")
                 .bcc("eve@example.net"),
         )
@@ -729,17 +738,8 @@ async fn email_keeps_messages_and_applies_the_policy() {
         .unwrap_err();
     assert_eq!(
         (e.kind(), e.code()),
-        (ErrorKind::Rejected, "destination_not_allowed")
+        (ErrorKind::Email, "E_RECIPIENT_NOT_ALLOWED")
     );
-    let e = mail
-        .send(opngw::OutgoingEmail::new(
-            "noreply@example.com",
-            ["ada@example.org"],
-            "x",
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Invalid);
 
     let fixed = env.email("fixed").unwrap();
     fixed
@@ -750,7 +750,7 @@ async fn email_keeps_messages_and_applies_the_policy() {
         .send_raw("any@where.example", ["ada@example.org"], raw)
         .await
         .unwrap_err();
-    assert_eq!(e.code(), "destination_not_allowed");
+    assert_eq!(e.code(), "E_RECIPIENT_NOT_ALLOWED");
     runtime.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -766,4 +766,154 @@ async fn email_keeps_messages_and_applies_the_policy() {
         ..Default::default()
     });
     assert_eq!(both.unwrap_err().kind(), ErrorKind::Configuration);
+}
+
+#[tokio::test]
+async fn email_limits_and_header_rules() {
+    use opngw::email_binding::{Attachment, EmailMessageBuilder};
+    let (runtime, env) = start(Options {
+        bindings: bindings([("mail", Binding::new("email"))]),
+        ..Default::default()
+    });
+    let mail = env.email("mail").unwrap();
+    let many: Vec<String> = (0..51).map(|i| format!("r{i}@example.org")).collect();
+    let base = || {
+        EmailMessageBuilder::new("a@example.com", "s")
+            .to("b@example.org")
+            .text("t")
+    };
+    let headers = |list: &[(&str, &str)]| list.iter().fold(base(), |m, (k, v)| m.header(*k, *v));
+    let attachment = Attachment::new("hi", "a.txt", "text/plain");
+    let mut all = base();
+    all.to = many.iter().map(|a| a.as_str().into()).collect();
+    let mut spread = base();
+    spread.to = many[..20].iter().map(|a| a.as_str().into()).collect();
+    spread.cc = many[20..40].iter().map(|a| a.as_str().into()).collect();
+    spread.bcc = many[40..].iter().map(|a| a.as_str().into()).collect();
+    let mut attached = base();
+    attached.attachments = vec![attachment.clone(); 33];
+    let mut no_subject = base();
+    no_subject.subject = String::new();
+    let mut long_subject = base();
+    long_subject.subject = "x".repeat(999);
+    let mut no_body = base();
+    no_body.text = Some(String::new());
+    let mut bad_address = base();
+    bad_address.to = vec!["not an address".into()];
+    let mut big = base();
+    big.attachments = vec![Attachment::new(vec![0u8; 26 << 20], "big.bin", "a/b")];
+    let large: Vec<(String, String)> = (0..9)
+        .map(|i| (format!("X-H{i}"), "v".repeat(2000)))
+        .collect();
+    let mut too_large = base();
+    for (k, v) in &large {
+        too_large = too_large.header(k, v);
+    }
+    let mut too_many = base().header("Precedence", "bulk");
+    for h in [
+        "List-Id",
+        "List-Archive",
+        "List-Help",
+        "List-Owner",
+        "List-Post",
+        "List-Subscribe",
+        "Keywords",
+        "Comments",
+        "Organization",
+        "Expires",
+        "Reply-By",
+        "Archived-At",
+        "In-Reply-To",
+        "References",
+        "Thread-Index",
+        "Thread-Topic",
+        "Auto-Submitted",
+        "Content-Language",
+        "Require-Recipient-Valid-Since",
+        "OTP-Token",
+    ] {
+        too_many = too_many.header(h, "v");
+    }
+    let long_value = "v".repeat(2049);
+    let long_name = format!("X-{}", "n".repeat(99));
+    let cases: Vec<(EmailMessageBuilder, &str)> = vec![
+        (all, "E_TOO_MANY_RECIPIENTS"),
+        (spread, "E_TOO_MANY_RECIPIENTS"),
+        (attached, "E_TOO_MANY_ATTACHMENTS"),
+        (no_subject, "E_VALIDATION_ERROR"),
+        (long_subject, "E_VALIDATION_ERROR"),
+        (no_body, "E_VALIDATION_ERROR"),
+        (bad_address, "E_VALIDATION_ERROR"),
+        (headers(&[("Received", "x")]), "E_HEADER_NOT_ALLOWED"),
+        (headers(&[("Message-ID", "<x@y>")]), "E_HEADER_NOT_ALLOWED"),
+        (headers(&[("X-Opngw-Tenant", "x")]), "E_HEADER_NOT_ALLOWED"),
+        (
+            headers(&[("OTP-Token", "1"), ("otp-token", "2")]),
+            "E_HEADER_NOT_ALLOWED",
+        ),
+        (headers(&[("Subject", "x")]), "E_HEADER_USE_API_FIELD"),
+        (headers(&[("reply-to", "x@y.z")]), "E_HEADER_USE_API_FIELD"),
+        (
+            headers(&[("X-A", "a\r\nBcc: x@y.z")]),
+            "E_HEADER_VALUE_INVALID",
+        ),
+        (headers(&[("X-A", " ")]), "E_HEADER_VALUE_INVALID"),
+        (
+            headers(&[("Importance", "extreme")]),
+            "E_HEADER_VALUE_INVALID",
+        ),
+        (
+            headers(&[("List-Unsubscribe", "<http://x.test/u>")]),
+            "E_HEADER_VALUE_INVALID",
+        ),
+        (
+            headers(&[("List-Unsubscribe-Post", "List-Unsubscribe=One-Click")]),
+            "E_HEADER_VALUE_INVALID",
+        ),
+        (
+            headers(&[("X-A", long_value.as_str())]),
+            "E_HEADER_VALUE_TOO_LONG",
+        ),
+        (headers(&[("X-Ä", "v")]), "E_HEADER_NAME_INVALID"),
+        (headers(&[("X-a.b", "v")]), "E_HEADER_NAME_INVALID"),
+        (
+            headers(&[(long_name.as_str(), "v")]),
+            "E_HEADER_NAME_INVALID",
+        ),
+        (too_large, "E_HEADERS_TOO_LARGE"),
+        (too_many, "E_HEADERS_TOO_MANY"),
+        (big, "E_CONTENT_TOO_LARGE"),
+    ];
+    for (message, code) in cases {
+        let e = mail.send(message).await.unwrap_err();
+        assert_eq!((e.kind(), e.code()), (ErrorKind::Email, code), "{e}");
+    }
+    let mut ok = headers(&[
+        (
+            "List-Unsubscribe",
+            "<https://example.com/u>, <mailto:u@example.com>",
+        ),
+        ("List-Unsubscribe-Post", "List-Unsubscribe=One-Click"),
+        ("Precedence", "Bulk"),
+        ("X-Ok_1", "v"),
+    ]);
+    ok.to = many[..50].iter().map(|a| a.as_str().into()).collect();
+    ok.attachments = vec![attachment; 32];
+    mail.send(ok).await.unwrap();
+    for (to, mime, code) in [
+        (&many[..1], "no headers here", "E_VALIDATION_ERROR"),
+        (&many[..1], "Subject: x\r\n\r\nbody", "E_FIELD_MISSING"),
+        (
+            &many[..],
+            "From: a@example.com\r\n\r\nx",
+            "E_TOO_MANY_RECIPIENTS",
+        ),
+    ] {
+        let e = mail
+            .send_raw("a@example.com", to.iter().cloned(), mime)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), code);
+    }
+    runtime.close().unwrap();
 }

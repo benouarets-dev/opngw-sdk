@@ -32,6 +32,11 @@ pub enum ErrorKind {
     Rejected,
     /// `429 rate_limited`, `429 queue_full`: try again later ([`Error::retry_after`]).
     RateLimited,
+    /// The email service refused a message sent through an email binding (opngw ADR-0117 §3),
+    /// like the errors of Cloudflare's `send_email` binding: [`Error::code`] is one of
+    /// Cloudflare's `E_*` codes (`E_VALIDATION_ERROR`, `E_TOO_MANY_RECIPIENTS`,
+    /// `E_SENDER_NOT_VERIFIED`, `E_RATE_LIMIT_EXCEEDED` with [`Error::retry_after`], …).
+    Email,
     /// `404 unknown_call`: the proxy does not know the call (an SDK newer than the proxy).
     UnknownCall,
     /// `405 method_not_allowed`: the path exists, the method does not ([`Error::allow`]).
@@ -91,6 +96,14 @@ impl ErrorKind {
     /// The kind of an RPC error code; on a SQLite call every code not shared by all calls is
     /// a SQLite error (a SQLite `busy` or `full` stays [`ErrorKind::Sqlite`]).
     pub(crate) fn of_code(code: &str, sqlite: bool) -> Self {
+        if code.len() > 2
+            && code.starts_with("E_")
+            && code[2..]
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Self::Email;
+        }
         match code {
             "binding_not_found" => return Self::BindingNotFound,
             "object_not_found" => return Self::ObjectNotFound,
@@ -354,6 +367,11 @@ mod tests {
             ErrorKind::of_code("queue_full", false),
             ErrorKind::RateLimited
         );
+        assert_eq!(
+            ErrorKind::of_code("E_RATE_LIMIT_EXCEEDED", false),
+            ErrorKind::Email
+        );
+        assert_eq!(ErrorKind::of_code("E_", false), ErrorKind::Other);
         let e = Error::invalid(Some("files"), "bad key");
         assert_eq!(e.to_string(), "opngw: binding files: bad key (invalid)");
         let e = Error::new(ErrorKind::Other, "x", "");

@@ -1,25 +1,37 @@
-//! Email bindings (kind `email`, opngw ADR-0108 §8): send mail from code, structured or as a
-//! whole MIME message, like Cloudflare's `send_email` binding.
+//! Email bindings (kind `email`, opngw ADR-0117 §4): Cloudflare's `send_email` binding.
 //!
+//! [`EmailBinding::send`] takes Cloudflare's message builder ([`EmailMessageBuilder`]) or a raw
+//! MIME message ([`RawEmail`], Cloudflare's `EmailMessage(from, to, raw)`) and answers the
+//! message's `Message-ID`. The email service's refusals are an [`Error`] of
+//! [`ErrorKind::Email`] whose [`code`](Error::code) is Cloudflare's
+//! `E_*` code; a message that does not match the interface (no recipient, an attachment without
+//! a file name or type) is [`ErrorKind::Invalid`] before any request.
 //! The binding's policy (allowed senders and recipients) lives in the manifest; the bindings
 //! proxy holds the credential. Received mail is [`email`](crate::email).
 //!
 //! ```no_run
 //! # async fn demo(env: opngw::Env) -> opngw::Result<()> {
-//! use opngw::email_binding::{OutgoingAttachment, OutgoingEmail};
+//! use opngw::email_binding::{Attachment, EmailAddress, EmailMessageBuilder};
 //!
 //! let mail = env.email("mail")?;
 //! let sent = mail
 //!     .send(
-//!         OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "Your receipt")
+//!         EmailMessageBuilder::new(EmailAddress::named("noreply@example.com", "Shop"), "Your receipt")
+//!             .to("ada@example.org")
 //!             .text("Thanks for your order.")
-//!             .attachment(OutgoingAttachment::new("receipt.pdf", b"%PDF".to_vec()))
+//!             .attachment(Attachment::new(b"%PDF".to_vec(), "receipt.pdf", "application/pdf"))
 //!             .idempotency_key("order-7"),
 //!     )
-//!     .await?;
-//! let status = mail.status(&sent.id).await?; // status.status: "queued", "sent", …
+//!     .await;
+//! match sent {
+//!     Ok(sent) => println!("{}", sent.message_id), // "<…@example.com>"
+//!     Err(e) if e.code() == "E_RECIPIENT_SUPPRESSED" => {}
+//!     Err(e) => return Err(e),
+//! }
 //! # Ok(()) }
 //! ```
+
+#![allow(deprecated)] // ADR-0108's OutgoingEmail and OutgoingAttachment stay until 0.3.0.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,25 +41,226 @@ use http::Method;
 use serde_json::{Map, Value as Json, json};
 
 use crate::env::{BindingConfig, Env};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorKind, Result};
 use crate::rpc::{Call, decode_json, send_ok};
 use crate::util;
 
 const MAX_IDEMPOTENCY_KEY: usize = 255;
-const REPLAYED_HEADER: &str = "idempotent-replayed";
 
-/// An attachment of an [`OutgoingEmail`]; its content is sent base64-encoded.
+/// An address, like Cloudflare's `EmailAddress`. Without a name it is sent as the address alone,
+/// which may then also be `Shop <noreply@example.com>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmailAddress {
+    /// The address.
+    pub email: String,
+    /// The display name.
+    pub name: Option<String>,
+}
+
+impl EmailAddress {
+    /// An address without a display name.
+    pub fn new(email: impl Into<String>) -> Self {
+        Self {
+            email: email.into(),
+            name: None,
+        }
+    }
+
+    /// An address with a display name.
+    pub fn named(email: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            email: email.into(),
+            name: Some(name.into()),
+        }
+    }
+}
+
+impl From<&str> for EmailAddress {
+    fn from(email: &str) -> Self {
+        Self::new(email)
+    }
+}
+
+impl From<String> for EmailAddress {
+    fn from(email: String) -> Self {
+        Self::new(email)
+    }
+}
+
+/// How an [`Attachment`] is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Disposition {
+    /// A file to download (`attachment`).
+    #[default]
+    Attachment,
+    /// A part the HTML references as `cid:` (`inline`, with a content id).
+    Inline,
+}
+
+impl Disposition {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Attachment => "attachment",
+            Self::Inline => "inline",
+        }
+    }
+}
+
+/// A file attached to an [`EmailMessageBuilder`], like Cloudflare's; its content is sent
+/// base64-encoded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Attachment {
+    /// The bytes.
+    pub content: Vec<u8>,
+    /// The file name the recipient sees.
+    pub filename: String,
+    /// The media type (Cloudflare's `type`).
+    pub content_type: String,
+    /// `attachment` (the default) or `inline`.
+    pub disposition: Disposition,
+    /// The `Content-ID` an inline part is referenced by (`cid:…` in the HTML).
+    pub content_id: Option<String>,
+}
+
+impl Attachment {
+    /// An attachment with that content, file name and media type.
+    pub fn new(
+        content: impl Into<Vec<u8>>,
+        filename: impl Into<String>,
+        content_type: impl Into<String>,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            filename: filename.into(),
+            content_type: content_type.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The same as an inline part with that `Content-ID`.
+    pub fn inline(mut self, content_id: impl Into<String>) -> Self {
+        self.disposition = Disposition::Inline;
+        self.content_id = Some(content_id.into());
+        self
+    }
+}
+
+/// Cloudflare's message builder: opngw builds, signs and sends the MIME message. At least one
+/// recipient in `to`, `cc` or `bcc` (together at most 50), `text`, `html` or both, at most 32
+/// attachments, custom headers by Cloudflare's rules (opngw ADR-0117 §5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmailMessageBuilder {
+    /// The sender.
+    pub from: EmailAddress,
+    /// The recipients.
+    pub to: Vec<EmailAddress>,
+    /// Copy recipients.
+    pub cc: Vec<EmailAddress>,
+    /// Blind copy recipients.
+    pub bcc: Vec<EmailAddress>,
+    /// The `Reply-To` address.
+    pub reply_to: Option<EmailAddress>,
+    /// The subject.
+    pub subject: String,
+    /// The plain text body.
+    pub text: Option<String>,
+    /// The HTML body.
+    pub html: Option<String>,
+    /// Custom headers (`X-…`, `In-Reply-To`, `References`, `List-Unsubscribe`, …).
+    pub headers: BTreeMap<String, String>,
+    /// Attachments.
+    pub attachments: Vec<Attachment>,
+    /// opngw: a one-click unsubscribe link (RFC 8058) for a message with exactly one recipient.
+    pub unsubscribe: bool,
+    /// opngw: sends the message at most once per key (1–255 characters) within 24 hours.
+    pub idempotency_key: Option<String>,
+}
+
+impl EmailMessageBuilder {
+    /// A message from `from` with that subject; add recipients with [`to`](Self::to),
+    /// [`cc`](Self::cc) or [`bcc`](Self::bcc).
+    pub fn new(from: impl Into<EmailAddress>, subject: impl Into<String>) -> Self {
+        Self {
+            from: from.into(),
+            subject: subject.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The same with a recipient more.
+    pub fn to(mut self, address: impl Into<EmailAddress>) -> Self {
+        self.to.push(address.into());
+        self
+    }
+
+    /// The same with a copy recipient more.
+    pub fn cc(mut self, address: impl Into<EmailAddress>) -> Self {
+        self.cc.push(address.into());
+        self
+    }
+
+    /// The same with a blind copy recipient more.
+    pub fn bcc(mut self, address: impl Into<EmailAddress>) -> Self {
+        self.bcc.push(address.into());
+        self
+    }
+
+    /// The same with a `Reply-To` address.
+    pub fn reply_to(mut self, address: impl Into<EmailAddress>) -> Self {
+        self.reply_to = Some(address.into());
+        self
+    }
+
+    /// The same with a plain text body.
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
+    /// The same with an HTML body.
+    pub fn html(mut self, html: impl Into<String>) -> Self {
+        self.html = Some(html.into());
+        self
+    }
+
+    /// The same with a header more.
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+
+    /// The same with an attachment more.
+    pub fn attachment(mut self, attachment: Attachment) -> Self {
+        self.attachments.push(attachment);
+        self
+    }
+
+    /// The same with a one-click unsubscribe link.
+    pub fn unsubscribe(mut self) -> Self {
+        self.unsubscribe = true;
+        self
+    }
+
+    /// The same with an idempotency key.
+    pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
+        self.idempotency_key = Some(key.into());
+        self
+    }
+}
+
+/// ADR-0108's attachment; the media type defaults to `application/octet-stream`.
+#[deprecated(since = "0.2.0", note = "use Attachment; removed in 0.3.0")]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OutgoingAttachment {
     /// The file name the recipient sees.
     pub filename: String,
-    /// The bytes (a `String` or `&str` converts as UTF-8).
+    /// The bytes.
     pub content: Vec<u8>,
-    /// The media type; default `application/octet-stream`.
+    /// The media type.
     pub content_type: Option<String>,
     /// `attachment` (the default) or `inline`.
     pub disposition: Option<String>,
-    /// The `Content-ID` an inline part is referenced by (`cid:…` in the HTML).
+    /// The `Content-ID` of an inline part.
     pub content_id: Option<String>,
 }
 
@@ -75,10 +288,11 @@ impl OutgoingAttachment {
     }
 }
 
-/// A structured message: opngw builds, signs and sends the MIME message.
+/// ADR-0108's structured message.
+#[deprecated(since = "0.2.0", note = "use EmailMessageBuilder; removed in 0.3.0")]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OutgoingEmail {
-    /// The sender (`noreply@example.com` or `Shop <noreply@example.com>`).
+    /// The sender.
     pub from: String,
     /// The recipients.
     pub to: Vec<String>,
@@ -90,18 +304,17 @@ pub struct OutgoingEmail {
     pub reply_to: Option<String>,
     /// The subject.
     pub subject: String,
-    /// The plain text body; `text`, `html` or both.
+    /// The plain text body.
     pub text: Option<String>,
     /// The HTML body.
     pub html: Option<String>,
-    /// Extra headers (`X-…`, `In-Reply-To`, `References`, …).
+    /// Extra headers.
     pub headers: BTreeMap<String, String>,
-    /// Attachments (at most 20).
+    /// Attachments.
     pub attachments: Vec<OutgoingAttachment>,
-    /// A one-click unsubscribe link (RFC 8058) for a message with exactly one recipient.
+    /// A one-click unsubscribe link.
     pub unsubscribe: bool,
-    /// Sends the message at most once per key (1–255 characters): a retry with the same key
-    /// and body answers the first message ([`EmailSendResult::replayed`]).
+    /// An idempotency key.
     pub idempotency_key: Option<String>,
 }
 
@@ -132,39 +345,9 @@ impl OutgoingEmail {
         self
     }
 
-    /// The same with a copy recipient more.
-    pub fn cc(mut self, address: impl Into<String>) -> Self {
-        self.cc.push(address.into());
-        self
-    }
-
-    /// The same with a blind copy recipient more.
-    pub fn bcc(mut self, address: impl Into<String>) -> Self {
-        self.bcc.push(address.into());
-        self
-    }
-
-    /// The same with a `Reply-To` address.
-    pub fn reply_to(mut self, address: impl Into<String>) -> Self {
-        self.reply_to = Some(address.into());
-        self
-    }
-
-    /// The same with a header more.
-    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.insert(name.into(), value.into());
-        self
-    }
-
     /// The same with an attachment more.
     pub fn attachment(mut self, attachment: OutgoingAttachment) -> Self {
         self.attachments.push(attachment);
-        self
-    }
-
-    /// The same with a one-click unsubscribe link.
-    pub fn unsubscribe(mut self) -> Self {
-        self.unsubscribe = true;
         self
     }
 
@@ -175,6 +358,41 @@ impl OutgoingEmail {
     }
 }
 
+impl From<OutgoingEmail> for EmailMessageBuilder {
+    fn from(m: OutgoingEmail) -> Self {
+        Self {
+            from: m.from.into(),
+            to: m.to.into_iter().map(Into::into).collect(),
+            cc: m.cc.into_iter().map(Into::into).collect(),
+            bcc: m.bcc.into_iter().map(Into::into).collect(),
+            reply_to: m.reply_to.map(Into::into),
+            subject: m.subject,
+            text: m.text,
+            html: m.html,
+            headers: m.headers,
+            attachments: m
+                .attachments
+                .into_iter()
+                .map(|a| Attachment {
+                    content: a.content,
+                    filename: a.filename,
+                    content_type: a
+                        .content_type
+                        .unwrap_or_else(|| "application/octet-stream".into()),
+                    disposition: if a.disposition.as_deref() == Some("inline") {
+                        Disposition::Inline
+                    } else {
+                        Disposition::Attachment
+                    },
+                    content_id: a.content_id,
+                })
+                .collect(),
+            unsubscribe: m.unsubscribe,
+            idempotency_key: m.idempotency_key,
+        }
+    }
+}
+
 /// A whole MIME message with its envelope, like Cloudflare's `EmailMessage(from, to, raw)`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RawEmail {
@@ -182,9 +400,9 @@ pub struct RawEmail {
     pub from: String,
     /// The envelope recipients.
     pub to: Vec<String>,
-    /// The message (headers and body).
+    /// The message (headers and body), sent as text.
     pub raw: Vec<u8>,
-    /// See [`OutgoingEmail::idempotency_key`].
+    /// opngw: an idempotency key.
     pub idempotency_key: Option<String>,
 }
 
@@ -210,18 +428,25 @@ impl RawEmail {
     }
 }
 
-/// What [`EmailBinding::send`] takes: a structured or a raw message.
+/// What [`EmailBinding::send`] takes: Cloudflare's builder or a raw message.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // built once per send and moved, never stored
 pub enum OutgoingMessage {
-    /// A structured message.
-    Structured(OutgoingEmail),
+    /// Cloudflare's message builder.
+    Builder(EmailMessageBuilder),
     /// A whole MIME message.
     Raw(RawEmail),
 }
 
+impl From<EmailMessageBuilder> for OutgoingMessage {
+    fn from(m: EmailMessageBuilder) -> Self {
+        Self::Builder(m)
+    }
+}
+
 impl From<OutgoingEmail> for OutgoingMessage {
     fn from(m: OutgoingEmail) -> Self {
-        Self::Structured(m)
+        Self::Builder(m.into())
     }
 }
 
@@ -247,31 +472,11 @@ pub struct EmailEvent {
     pub created_at: String,
 }
 
-/// What [`EmailBinding::send`] returns: the message as opngw keeps it.
-#[derive(Debug, Clone, PartialEq)]
+/// What [`EmailBinding::send`] returns, like Cloudflare's `EmailSendResult`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailSendResult {
-    /// The message's id, for [`EmailBinding::status`].
-    pub id: String,
-    /// `queued`, `deferred`, `sent` or `failed`.
-    pub status: String,
-    /// The sender.
-    pub from: String,
-    /// The envelope recipients (To, Cc and Bcc).
-    pub recipients: Vec<String>,
-    /// Bytes of the message.
-    pub size: u64,
-    /// Delivery attempts so far.
-    pub attempts: u64,
-    /// Why the last attempt failed.
-    pub last_error: Option<String>,
-    /// When it was accepted (RFC 3339).
-    pub created_at: String,
-    /// When the relay took it.
-    pub sent_at: Option<String>,
-    /// Whether the answer is the first message of the same idempotency key.
-    pub replayed: bool,
-    /// The whole answer, with fields this version does not name.
-    pub view: Json,
+    /// The message's `Message-ID` header (`<…@domain>`); [`EmailBinding::status`] takes it.
+    pub message_id: String,
 }
 
 /// What [`EmailBinding::status`] returns: the message and its delivery events.
@@ -299,6 +504,19 @@ pub struct EmailStatus {
     pub events: Vec<EmailEvent>,
     /// The whole answer, with fields this version does not name.
     pub view: Json,
+}
+
+/// The uuid of a `Message-ID` of opngw's form, `<{uuid without dashes}@domain>`.
+fn opngw_uuid(id: &str) -> Option<String> {
+    let inner = id.strip_prefix('<').unwrap_or(id);
+    let inner = inner.strip_suffix('>').unwrap_or(inner);
+    let (local, domain) = inner.split_once('@')?;
+    let ok = local.len() == 32
+        && local.bytes().all(|b| b.is_ascii_hexdigit())
+        && !domain.is_empty()
+        && !domain.contains(['@', '<', '>'])
+        && !domain.chars().any(char::is_whitespace);
+    ok.then(|| local.to_ascii_lowercase())
 }
 
 fn text(v: &Json, key: &str) -> String {
@@ -362,19 +580,13 @@ impl EmailBinding {
 
     fn url(&self, rest: &str) -> Result<String> {
         Ok(format!(
-            "{}/v1/email/{}/messages{rest}",
+            "{}/v1/email/{}/{rest}",
             self.env.base_url(self.b(), Some(&self.config))?,
             util::percent_encode(&self.name, &[])
         ))
     }
 
-    fn check(&self, from: &str, to: &[String], key: Option<&str>) -> Result<()> {
-        if from.trim().is_empty() {
-            return Err(Error::invalid(self.b(), "a message needs a from address"));
-        }
-        if to.iter().all(|t| t.trim().is_empty()) {
-            return Err(Error::invalid(self.b(), "a message needs a recipient"));
-        }
+    fn key(&self, key: Option<&str>) -> Result<()> {
         if let Some(key) = key {
             let n = key.chars().count();
             if n == 0 || n > MAX_IDEMPOTENCY_KEY {
@@ -387,33 +599,65 @@ impl EmailBinding {
         Ok(())
     }
 
-    fn body(&self, message: &OutgoingMessage) -> Result<(Json, Option<String>)> {
+    /// One address as the RPC takes it: a string, or `{address, name}`.
+    fn address(&self, a: &EmailAddress, field: &str) -> Result<Json> {
+        if a.email.trim().is_empty() {
+            return Err(Error::invalid(
+                self.b(),
+                format!("{field} needs an email address"),
+            ));
+        }
+        Ok(match &a.name {
+            None => json!(a.email),
+            Some(name) => json!({"address": a.email, "name": name}),
+        })
+    }
+
+    /// The call and its body: `send` with Cloudflare's builder (snake case), or `send_raw`.
+    fn body(&self, message: &OutgoingMessage) -> Result<(&'static str, Json, Option<String>)> {
         match message {
             OutgoingMessage::Raw(m) => {
-                self.check(&m.from, &m.to, m.idempotency_key.as_deref())?;
+                if m.from.trim().is_empty() {
+                    return Err(Error::invalid(self.b(), "a message needs a from address"));
+                }
+                if m.to.is_empty() || m.to.iter().any(|t| t.trim().is_empty()) {
+                    return Err(Error::invalid(self.b(), "a message needs a recipient"));
+                }
+                self.key(m.idempotency_key.as_deref())?;
                 if m.raw.is_empty() {
                     return Err(Error::invalid(self.b(), "a raw message is empty"));
                 }
                 let body = json!({
                     "from": m.from,
-                    "to": m.to,
-                    "raw": util::base64_encode(&m.raw),
+                    "recipients": m.to,
+                    "mime_message": String::from_utf8_lossy(&m.raw),
                 });
-                Ok((body, m.idempotency_key.clone()))
+                Ok(("send_raw", body, m.idempotency_key.clone()))
             }
-            OutgoingMessage::Structured(m) => {
-                self.check(&m.from, &m.to, m.idempotency_key.as_deref())?;
+            OutgoingMessage::Builder(m) => {
+                self.key(m.idempotency_key.as_deref())?;
                 let mut body = Map::new();
-                body.insert("from".into(), json!(m.from));
-                body.insert("to".into(), json!(m.to));
-                if !m.cc.is_empty() {
-                    body.insert("cc".into(), json!(m.cc));
+                body.insert("from".into(), self.address(&m.from, "from")?);
+                let mut count = 0;
+                for (field, list) in [("to", &m.to), ("cc", &m.cc), ("bcc", &m.bcc)] {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    let wire = list
+                        .iter()
+                        .map(|a| self.address(a, field))
+                        .collect::<Result<Vec<_>>>()?;
+                    count += wire.len();
+                    body.insert(field.into(), Json::Array(wire));
                 }
-                if !m.bcc.is_empty() {
-                    body.insert("bcc".into(), json!(m.bcc));
+                if count == 0 {
+                    return Err(Error::invalid(
+                        self.b(),
+                        "a message needs at least one recipient in to, cc or bcc",
+                    ));
                 }
                 if let Some(r) = &m.reply_to {
-                    body.insert("reply_to".into(), json!(r));
+                    body.insert("reply_to".into(), self.address(r, "reply_to")?);
                 }
                 body.insert("subject".into(), json!(m.subject));
                 if let Some(t) = &m.text {
@@ -426,76 +670,81 @@ impl EmailBinding {
                     body.insert("headers".into(), json!(m.headers));
                 }
                 if !m.attachments.is_empty() {
-                    let list: Vec<Json> = m
-                        .attachments
-                        .iter()
-                        .map(|a| {
-                            let mut out = Map::new();
-                            out.insert("filename".into(), json!(a.filename));
-                            out.insert("content".into(), json!(util::base64_encode(&a.content)));
-                            if let Some(t) = &a.content_type {
-                                out.insert("content_type".into(), json!(t));
-                            }
-                            if let Some(d) = &a.disposition {
-                                out.insert("disposition".into(), json!(d));
-                            }
-                            if let Some(c) = &a.content_id {
+                    let mut list = Vec::new();
+                    for (i, a) in m.attachments.iter().enumerate() {
+                        if a.filename.is_empty() {
+                            return Err(Error::invalid(
+                                self.b(),
+                                format!("attachment {i} needs a file name"),
+                            ));
+                        }
+                        if a.content_type.is_empty() {
+                            return Err(Error::invalid(
+                                self.b(),
+                                format!("attachment {i} needs a media type"),
+                            ));
+                        }
+                        let mut out = Map::new();
+                        out.insert("content".into(), json!(util::base64_encode(&a.content)));
+                        out.insert("filename".into(), json!(a.filename));
+                        out.insert("type".into(), json!(a.content_type));
+                        out.insert("disposition".into(), json!(a.disposition.as_str()));
+                        match (&a.content_id, a.disposition) {
+                            (Some(c), _) => {
                                 out.insert("content_id".into(), json!(c));
                             }
-                            Json::Object(out)
-                        })
-                        .collect();
+                            (None, Disposition::Inline) => {
+                                return Err(Error::invalid(
+                                    self.b(),
+                                    format!("attachment {i}: an inline part needs a content id"),
+                                ));
+                            }
+                            (None, Disposition::Attachment) => {}
+                        }
+                        list.push(Json::Object(out));
+                    }
                     body.insert("attachments".into(), Json::Array(list));
                 }
                 if m.unsubscribe {
                     body.insert("unsubscribe".into(), json!(true));
                 }
-                Ok((Json::Object(body), m.idempotency_key.clone()))
+                Ok(("send", Json::Object(body), m.idempotency_key.clone()))
             }
         }
     }
 
-    /// Sends a message: an [`OutgoingEmail`] or a [`RawEmail`].
+    /// Sends Cloudflare's message builder ([`EmailMessageBuilder`]) or a raw message
+    /// ([`RawEmail`]) and answers once opngw has queued it.
     ///
-    /// Refusals keep their codes: `Rejected` for `from_not_allowed`, `destination_not_allowed`
-    /// (the binding's policy), `domain_not_verified` and `recipient_suppressed`; `RateLimited`
-    /// for `rate_limited` and `queue_full` (with [`Error::retry_after`]); `TooLarge`,
-    /// `Invalid`, `Unavailable`; `idempotency_conflict` when the key was used for another
-    /// message.
+    /// The email service's refusals are [`ErrorKind::Email`] with Cloudflare's `E_*` code in
+    /// [`Error::code`] (`E_RATE_LIMIT_EXCEEDED` with [`Error::retry_after`]); a message that does
+    /// not match the interface is [`ErrorKind::Invalid`] before any request.
     pub async fn send(&self, message: impl Into<OutgoingMessage>) -> Result<EmailSendResult> {
-        let (body, key) = self.body(&message.into())?;
-        let mut call = Call::new(Method::POST, self.url("")?, self.b()).json(&body);
+        let (call, body, key) = self.body(&message.into())?;
+        let mut request = Call::new(Method::POST, self.url(call)?, self.b()).json(&body);
         if let Some(key) = &key {
-            call = call.header("idempotency-key", key)?;
+            request = request.header("idempotency-key", key)?;
         }
-        let response = send_ok(self.env.transport(), call).await?;
-        let replayed = response.status().as_u16() == 200
-            || response
-                .headers()
-                .get(REPLAYED_HEADER)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-        let view: Json = decode_json(response, self.b()).await?;
-        let id = text(&view, "id");
-        if id.is_empty() {
-            return Err(Error::unavailable(
-                self.b(),
-                "the proxy returned no message id",
-            ));
+        let response = match send_ok(self.env.transport(), request).await {
+            Ok(r) => r,
+            // The proxy's own size limit, before the email service saw the message.
+            Err(e) if e.kind() == ErrorKind::TooLarge => {
+                return Err(Error::new(
+                    ErrorKind::Email,
+                    "E_CONTENT_TOO_LARGE",
+                    e.message().to_string(),
+                )
+                .with_binding(self.b())
+                .with_status(e.status()));
+            }
+            Err(e) => return Err(e),
+        };
+        let answer: Json = decode_json(response, self.b()).await?;
+        let message_id = text(&answer, "message_id");
+        if message_id.is_empty() {
+            return Err(Error::unavailable(self.b(), "the answer has no message_id"));
         }
-        Ok(EmailSendResult {
-            id,
-            status: text(&view, "status"),
-            from: text(&view, "from"),
-            recipients: recipients(&view),
-            size: number(&view, "size"),
-            attempts: number(&view, "attempts"),
-            last_error: optional(&view, "last_error"),
-            created_at: text(&view, "created_at"),
-            sent_at: optional(&view, "sent_at"),
-            replayed,
-            view,
-        })
+        Ok(EmailSendResult { message_id })
     }
 
     /// Sends a whole MIME message from `from` to `to` (a [`RawEmail`] without idempotency key).
@@ -512,13 +761,14 @@ impl EmailBinding {
         self.send(RawEmail::new(from, to, raw)).await
     }
 
-    /// The message of that id, sent through this binding, with its delivery events; a missing
-    /// one is `MessageNotFound`.
+    /// opngw's: the message (by its `message_id` or opngw's id), sent through this binding, with
+    /// its delivery events; a missing one is `MessageNotFound`.
     pub async fn status(&self, id: &str) -> Result<EmailStatus> {
         if id.is_empty() {
             return Err(Error::invalid(self.b(), "a message id is not empty"));
         }
-        let url = self.url(&format!("/{}", util::percent_encode(id, &[])))?;
+        let id = opngw_uuid(id).unwrap_or_else(|| id.to_string());
+        let url = self.url(&format!("messages/{}", util::percent_encode(&id, &[])))?;
         let response = send_ok(self.env.transport(), Call::new(Method::GET, url, self.b())).await?;
         let view: Json = decode_json(response, self.b()).await?;
         let events = view

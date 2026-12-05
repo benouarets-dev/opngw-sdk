@@ -1,5 +1,7 @@
-//! Email bindings of the dev runtime: the binding's policy as opngw applies it, and every
-//! message kept (as `<dir>/email/<binding>/<id>.eml`, or in memory) instead of sent.
+//! Email bindings of the dev runtime: the calls `send` and `send_raw` (opngw ADR-0117,
+//! `email_send.rs`) and the deprecated call `messages` (ADR-0108, removed in
+//! 0.3.0), the binding's policy as opngw applies it, and every message kept (as
+//! `<dir>/email/<binding>/<id>.eml`, or in memory) instead of sent.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -15,7 +17,7 @@ use super::{Fail, Res, invalid, uuid4};
 use crate::util;
 
 /// The largest JSON body of a send (a message of 25 MiB and more, base64-encoded).
-const MAX_SEND_BODY: usize = 40 << 20;
+pub(crate) const MAX_SEND_BODY: usize = 52 << 20;
 
 struct Kept {
     view: Json,
@@ -29,6 +31,10 @@ pub(crate) struct Outbox {
     messages: Mutex<HashMap<String, Kept>>,
     /// Idempotency key → (the request's body, the message's id).
     keys: Mutex<HashMap<String, (Vec<u8>, String)>>,
+    /// Idempotency key → (the request's body, the answer) of `send` and `send_raw`.
+    pub(crate) sent: Mutex<HashMap<String, (Vec<u8>, Json)>>,
+    /// Other names of a message (its id without dashes, its `Message-ID`) → its id.
+    pub(crate) aliases: Mutex<HashMap<String, String>>,
 }
 
 impl Outbox {
@@ -38,11 +44,13 @@ impl Outbox {
             dir,
             messages: Mutex::new(HashMap::new()),
             keys: Mutex::new(HashMap::new()),
+            sent: Mutex::new(HashMap::new()),
+            aliases: Mutex::new(HashMap::new()),
         }
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -89,7 +97,7 @@ fn sender_allowed(allowed: &[String], from: &str) -> bool {
     })
 }
 
-fn base64_lines(data: &[u8]) -> String {
+pub(crate) fn base64_lines(data: &[u8]) -> String {
     let text = util::base64_encode(data);
     let mut out = String::with_capacity(text.len() + text.len() / 76 * 2 + 2);
     for chunk in text.as_bytes().chunks(76) {
@@ -100,7 +108,7 @@ fn base64_lines(data: &[u8]) -> String {
 }
 
 /// Normalizes line ends to CRLF.
-fn crlf(text: &str) -> String {
+pub(crate) fn crlf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
@@ -239,6 +247,115 @@ fn build_mime(id: &str, date: &str, body: &Json, to: &[String], cc: &[String]) -
     Ok(out.into_bytes())
 }
 
+/// The binding's policy; `cloudflare` picks ADR-0117's codes over ADR-0108's.
+pub(crate) fn check_policy(
+    b: &Bound,
+    from: &str,
+    recipients: &[String],
+    cloudflare: bool,
+) -> Res<()> {
+    let config = &b.config;
+    if !sender_allowed(&config.allowed_sender_addresses, from) {
+        let code = if cloudflare {
+            "E_SENDER_NOT_VERIFIED"
+        } else {
+            "from_not_allowed"
+        };
+        return Err(Fail::new(
+            403,
+            code,
+            format!("{from} is not an allowed sender of binding {}", b.name),
+        ));
+    }
+    for r in recipients {
+        let address = bare(r);
+        let allowed = match &config.destination_address {
+            Some(d) => bare(d) == address,
+            None => {
+                config.allowed_destination_addresses.is_empty()
+                    || config
+                        .allowed_destination_addresses
+                        .iter()
+                        .any(|a| bare(a) == address)
+            }
+        };
+        if !allowed {
+            let code = if cloudflare {
+                "E_RECIPIENT_NOT_ALLOWED"
+            } else {
+                "destination_not_allowed"
+            };
+            return Err(Fail::new(
+                403,
+                code,
+                format!("{r} is not an allowed recipient of binding {}", b.name),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Records a message: its view and events, the `.eml` file and the log line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn keep(
+    outbox: &Outbox,
+    id: &str,
+    from: &str,
+    recipients: &[String],
+    message: &[u8],
+    key: Option<&str>,
+    now: std::time::SystemTime,
+    message_id: Option<&str>,
+) -> Res<Json> {
+    let mut written = None;
+    if let Some(dir) = &outbox.dir {
+        let path = dir.join(format!("{id}.eml"));
+        std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&path, message))
+            .map_err(|e| Fail::new(502, "unavailable", format!("cannot keep the message: {e}")))?;
+        written = Some(path);
+    }
+    eprintln!(
+        "opngw dev: email {}: {id} from {from} to {} ({} bytes){}",
+        outbox.name,
+        recipients.join(", "),
+        message.len(),
+        written
+            .as_ref()
+            .map(|p| format!(" -> {}", p.display()))
+            .unwrap_or_default()
+    );
+    let at = util::iso_millis(now);
+    let mut view = json!({
+        "id": id,
+        "status": "sent",
+        "from": from,
+        "recipients": recipients,
+        "size": message.len(),
+        "attempts": 1,
+        "last_error": null,
+        "idempotency_key": key,
+        "created_at": at,
+        "updated_at": at,
+        "sent_at": at,
+    });
+    if let Some(m) = message_id {
+        view["message_id"] = json!(m);
+    }
+    let events = vec![
+        json!({ "id": format!("{id}-1"), "type": "queued", "recipient": null, "detail": null, "created_at": at }),
+        json!({ "id": format!("{id}-2"), "type": "sent", "recipient": null, "detail": null, "created_at": at }),
+    ];
+    lock(&outbox.messages).insert(
+        id.to_string(),
+        Kept {
+            view: view.clone(),
+            events,
+        },
+    );
+    Ok(view)
+}
+
 impl Runtime {
     pub(crate) fn serve_email(
         &self,
@@ -250,6 +367,12 @@ impl Runtime {
         let Some(outbox) = &b.email else {
             return Err(unknown_call());
         };
+        if let Some(call @ ("send" | "send_raw")) = tail {
+            if parts.method != http::Method::POST {
+                return Err(method_not_allowed("POST"));
+            }
+            return self.send_cloudflare(parts, b, outbox, body, call == "send_raw");
+        }
         let segments: Vec<&str> = tail.unwrap_or_default().split('/').collect();
         if segments[0] != "messages" || segments.len() > 2 {
             return Err(unknown_call());
@@ -258,8 +381,11 @@ impl Runtime {
             if parts.method != http::Method::GET {
                 return Err(method_not_allowed("GET"));
             }
-            let id = util::percent_decode(segments[1])
+            let mut id = util::percent_decode(segments[1])
                 .ok_or_else(|| invalid("the message id is not valid"))?;
+            if let Some(alias) = lock(&outbox.aliases).get(&id.to_ascii_lowercase()) {
+                id = alias.clone();
+            }
             let messages = lock(&outbox.messages);
             let Some(kept) = messages.get(&id) else {
                 return Err(Fail::new(
@@ -341,35 +467,8 @@ impl Runtime {
         } else {
             (addresses(&request, "cc")?, addresses(&request, "bcc")?)
         };
-        let config = &b.config;
-        if !sender_allowed(&config.allowed_sender_addresses, &from) {
-            return Err(Fail::new(
-                403,
-                "from_not_allowed",
-                format!("{from} is not an allowed sender of binding {}", b.name),
-            ));
-        }
         let recipients: Vec<String> = to.iter().chain(&cc).chain(&bcc).cloned().collect();
-        for r in &recipients {
-            let address = bare(r);
-            let allowed = match &config.destination_address {
-                Some(d) => bare(d) == address,
-                None => {
-                    config.allowed_destination_addresses.is_empty()
-                        || config
-                            .allowed_destination_addresses
-                            .iter()
-                            .any(|a| bare(a) == address)
-                }
-            };
-            if !allowed {
-                return Err(Fail::new(
-                    403,
-                    "destination_not_allowed",
-                    format!("{r} is not an allowed recipient of binding {}", b.name),
-                ));
-            }
-        }
+        check_policy(b, &from, &recipients, false)?;
         let id = uuid4();
         let now = self.0.clock.now();
         let message = match raw {
@@ -391,51 +490,16 @@ impl Runtime {
                 build_mime(&id, &util::http_date(now), &request, &to, &cc)?
             }
         };
-        let mut written = None;
-        if let Some(dir) = &outbox.dir {
-            let path = dir.join(format!("{id}.eml"));
-            std::fs::create_dir_all(dir)
-                .and_then(|()| std::fs::write(&path, &message))
-                .map_err(|e| {
-                    Fail::new(502, "unavailable", format!("cannot keep the message: {e}"))
-                })?;
-            written = Some(path);
-        }
-        eprintln!(
-            "opngw dev: email {}: {id} from {from} to {} ({} bytes){}",
-            outbox.name,
-            recipients.join(", "),
-            message.len(),
-            written
-                .as_ref()
-                .map(|p| format!(" -> {}", p.display()))
-                .unwrap_or_default()
-        );
-        let at = util::iso_millis(now);
-        let view = json!({
-            "id": id,
-            "status": "sent",
-            "from": from,
-            "recipients": recipients,
-            "size": message.len(),
-            "attempts": 1,
-            "last_error": null,
-            "idempotency_key": key,
-            "created_at": at,
-            "updated_at": at,
-            "sent_at": at,
-        });
-        let events = vec![
-            json!({ "id": format!("{id}-1"), "type": "queued", "recipient": null, "detail": null, "created_at": at }),
-            json!({ "id": format!("{id}-2"), "type": "sent", "recipient": null, "detail": null, "created_at": at }),
-        ];
-        lock(&outbox.messages).insert(
-            id.clone(),
-            Kept {
-                view: view.clone(),
-                events,
-            },
-        );
+        let view = keep(
+            outbox,
+            &id,
+            &from,
+            &recipients,
+            &message,
+            key.as_deref(),
+            now,
+            None,
+        )?;
         if let Some(k) = key {
             lock(&outbox.keys).insert(k, (body.to_vec(), id));
         }

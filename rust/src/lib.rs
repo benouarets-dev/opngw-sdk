@@ -14,7 +14,7 @@
 //! env.kv("config")?.put("flags", r#"{"beta":true}"#, Default::default()).await?;
 //! env.queue("jobs")?.send_json(&serde_json::json!({"order": 7})).await?;
 //! env.workflow("checkout")?.create(CreateOptions::id("order-7")).await?;
-//! env.email("mail")?.send(opngw::OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "Hi").text("Hello")).await?;
+//! env.email("mail")?.send(opngw::EmailMessageBuilder::new("noreply@example.com", "Hi").to("ada@example.org").text("Hello")).await?;
 //! let dsn = env.postgres("db")?.connection_string(opngw::postgres::Role::App).await?;
 //! # Ok(()) }
 //! ```
@@ -55,9 +55,10 @@ pub mod workflows;
 pub use crate::body::{Body, RequestBody};
 pub use crate::durable_object::{DurableObjectId, DurableObjectNamespace, DurableObjectStub};
 pub use crate::email::{EmailAttachment, EmailAuth, EmailMessage, EmailReply};
+#[allow(deprecated)]
 pub use crate::email_binding::{
-    EmailBinding, EmailEvent, EmailSendResult, EmailStatus, OutgoingAttachment, OutgoingEmail,
-    OutgoingMessage, RawEmail,
+    Attachment, Disposition, EmailAddress, EmailBinding, EmailEvent, EmailMessageBuilder,
+    EmailSendResult, EmailStatus, OutgoingAttachment, OutgoingEmail, OutgoingMessage, RawEmail,
 };
 pub use crate::env::{BindingConfig, Env, EnvBuilder, KINDS, parse_bindings, password_variable};
 pub use crate::error::{BoxError, Error, ErrorKind, OptionalExt, Result};

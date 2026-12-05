@@ -1,5 +1,8 @@
-//! The email binding (opngw ADR-0108 §8) against a fake bindings proxy: the bodies it sends,
-//! the idempotency header, replays, status with events, and the error codes.
+//! The email binding (opngw ADR-0117 §4) against a fake bindings proxy: Cloudflare's builder as
+//! the body of send, raw messages to send_raw, the idempotency header, status with events, the
+//! E_* error codes and the checks before any request.
+
+#![allow(deprecated)] // ADR-0108's OutgoingEmail is tested on purpose.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,6 +10,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
+use opngw::email_binding::{Attachment, EmailAddress, EmailMessageBuilder};
 use opngw::{Env, ErrorKind, OutgoingAttachment, OutgoingEmail, RawEmail};
 use serde_json::{Value as Json, json};
 
@@ -17,6 +21,8 @@ struct Seen {
     headers: HeaderMap,
     body: Bytes,
 }
+
+const MESSAGE_ID: &str = "<0193aa00bb11cc22dd33ee44ff550066@example.com>";
 
 fn view(id: &str) -> Json {
     json!({"id": id, "status": "queued", "from": "noreply@example.com",
@@ -55,51 +61,54 @@ async fn proxy() -> (String, Arc<Mutex<Vec<Seen>>>) {
                         r
                     };
                 match path.as_str() {
-                    "/v1/email/mail/messages" => {
+                    "/v1/email/mail/send" | "/v1/email/mail/send_raw" => {
                         let request: Json = serde_json::from_slice(&body).unwrap_or(Json::Null);
-                        let from = request["from"].as_str().unwrap_or_default();
-                        match from {
-                            "bad@example.com" => {
-                                error(StatusCode::FORBIDDEN, "from_not_allowed", None)
+                        let from = match &request["from"] {
+                            Json::String(s) => s.clone(),
+                            other => other["address"].as_str().unwrap_or_default().to_string(),
+                        };
+                        let refuse = |status: StatusCode, code: &str| error(status, code, None);
+                        match from.as_str() {
+                            "unverified@example.com" => {
+                                refuse(StatusCode::FORBIDDEN, "E_SENDER_NOT_VERIFIED")
                             }
-                            "unverified@example.com" => error(
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                "domain_not_verified",
-                                None,
-                            ),
+                            "suppressed@example.com" => {
+                                refuse(StatusCode::BAD_REQUEST, "E_RECIPIENT_SUPPRESSED")
+                            }
+                            "headers@example.com" => {
+                                refuse(StatusCode::BAD_REQUEST, "E_HEADER_NOT_ALLOWED")
+                            }
+                            "notready@example.com" => {
+                                refuse(StatusCode::CONFLICT, "E_EMAIL_SENDING_NOT_READY")
+                            }
+                            "broken@example.com" => {
+                                refuse(StatusCode::INTERNAL_SERVER_ERROR, "E_INTERNAL_SERVER_ERROR")
+                            }
                             "busy@example.com" => error(
                                 StatusCode::TOO_MANY_REQUESTS,
-                                "rate_limited",
+                                "E_RATE_LIMIT_EXCEEDED",
                                 Some(("retry-after", "7")),
                             ),
-                            "bare@example.com" => StatusCode::TOO_MANY_REQUESTS.into_response(),
                             "big@example.com" => {
                                 error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", None)
                             }
-                            "again@example.com" => {
-                                error(StatusCode::CONFLICT, "idempotency_conflict", None)
+                            "missing@example.com" => {
+                                error(StatusCode::NOT_FOUND, "binding_not_found", None)
                             }
                             "down@example.com" => {
                                 error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", None)
                             }
-                            _ if headers.contains_key("idempotency-key") => (
-                                StatusCode::OK,
-                                [
-                                    ("content-type", "application/json"),
-                                    ("idempotent-replayed", "true"),
-                                ],
-                                view("m-1").to_string(),
-                            )
-                                .into_response(),
                             _ => (
-                                StatusCode::ACCEPTED,
+                                StatusCode::OK,
                                 [("content-type", "application/json")],
-                                view("m-1").to_string(),
+                                json!({"message_id": MESSAGE_ID, "queued": ["ada@example.org"],
+                                    "suppressed_recipients": []})
+                                .to_string(),
                             )
                                 .into_response(),
                         }
                     }
-                    "/v1/email/mail/messages/m%201" => {
+                    "/v1/email/mail/messages/0193aa00bb11cc22dd33ee44ff550066" => {
                         let mut v = view("m 1");
                         v["status"] = json!("sent");
                         v["sent_at"] = json!("2026-12-05T10:00:01Z");
@@ -141,49 +150,79 @@ fn body(s: &Seen) -> Json {
 }
 
 #[tokio::test]
-async fn structured_send() {
+async fn builder_send() {
     let (url, seen) = proxy().await;
     let env = env(&url);
     let mail = env.email("mail").unwrap();
     let sent = mail
         .send(
-            OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "Receipt")
-                .text("Thanks")
-                .html("<p>Thanks</p>")
-                .cc("ops@example.org")
-                .reply_to("help@example.com")
-                .header("X-Order", "7")
-                .attachment(OutgoingAttachment::new("a.txt", "hello").content_type("text/plain"))
-                .attachment(OutgoingAttachment::new("logo.png", vec![0u8, 1, 2]).inline("logo"))
-                .unsubscribe(),
+            EmailMessageBuilder::new(
+                EmailAddress::named("noreply@example.com", "Shop"),
+                "Receipt",
+            )
+            .to("ada@example.org")
+            .to(EmailAddress::named("bob@example.org", "Bob"))
+            .cc("ops@example.org")
+            .reply_to(EmailAddress::named("help@example.com", "Help"))
+            .text("Thanks")
+            .html("<p>Thanks</p>")
+            .header("X-Order", "7")
+            .attachment(Attachment::new("hello", "a.txt", "text/plain"))
+            .attachment(Attachment::new(vec![0u8, 1, 2], "logo.png", "image/png").inline("logo"))
+            .unsubscribe()
+            .idempotency_key("order-7"),
         )
         .await
         .unwrap();
-    assert_eq!((sent.id.as_str(), sent.status.as_str()), ("m-1", "queued"));
-    assert_eq!(sent.recipients, ["ada@example.org"]);
-    assert_eq!((sent.size, sent.attempts, sent.replayed), (321, 0, false));
-    assert_eq!(sent.view["key_id"], Json::Null);
+    assert_eq!(sent.message_id, MESSAGE_ID);
     let s = last(&seen);
     assert_eq!(s.method, Method::POST);
-    assert_eq!(s.uri, "/v1/email/mail/messages");
+    assert_eq!(s.uri, "/v1/email/mail/send");
     assert_eq!(s.headers["content-type"], "application/json");
-    assert!(!s.headers.contains_key("idempotency-key"));
+    assert_eq!(s.headers["idempotency-key"], "order-7");
     assert_eq!(
         body(&s),
         json!({
-            "from": "noreply@example.com", "to": ["ada@example.org"], "cc": ["ops@example.org"],
-            "reply_to": "help@example.com", "subject": "Receipt", "text": "Thanks",
-            "html": "<p>Thanks</p>", "headers": {"X-Order": "7"}, "unsubscribe": true,
+            "from": {"address": "noreply@example.com", "name": "Shop"},
+            "to": ["ada@example.org", {"address": "bob@example.org", "name": "Bob"}],
+            "cc": ["ops@example.org"],
+            "reply_to": {"address": "help@example.com", "name": "Help"},
+            "subject": "Receipt", "text": "Thanks", "html": "<p>Thanks</p>",
+            "headers": {"X-Order": "7"}, "unsubscribe": true,
             "attachments": [
-                {"filename": "a.txt", "content": "aGVsbG8=", "content_type": "text/plain"},
-                {"filename": "logo.png", "content": "AAEC", "disposition": "inline", "content_id": "logo"}
+                {"content": "aGVsbG8=", "filename": "a.txt", "type": "text/plain",
+                    "disposition": "attachment"},
+                {"content": "AAEC", "filename": "logo.png", "type": "image/png",
+                    "disposition": "inline", "content_id": "logo"}
             ]
         })
     );
 }
 
 #[tokio::test]
-async fn raw_send_idempotency_and_replay() {
+async fn deprecated_shape() {
+    let (url, seen) = proxy().await;
+    let mail = env(&url).email("mail").unwrap();
+    mail.send(
+        OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "Receipt")
+            .text("Thanks")
+            .attachment(OutgoingAttachment::new("a.txt", "hello")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        body(&last(&seen)),
+        json!({
+            "from": "noreply@example.com", "to": ["ada@example.org"], "subject": "Receipt",
+            "text": "Thanks",
+            "attachments": [{"content": "aGVsbG8=", "filename": "a.txt",
+                "type": "application/octet-stream", "disposition": "attachment"}]
+        })
+    );
+}
+
+#[tokio::test]
+async fn raw_send() {
     let (url, seen) = proxy().await;
     let mail = env(&url).email("mail").unwrap();
     let raw = "From: noreply@example.com\r\nTo: ada@example.org\r\nSubject: Hi\r\n\r\nHello\r\n";
@@ -191,24 +230,31 @@ async fn raw_send_idempotency_and_replay() {
         .send_raw("noreply@example.com", ["ada@example.org"], raw)
         .await
         .unwrap();
-    assert!(!sent.replayed);
+    assert_eq!(sent.message_id, MESSAGE_ID);
     let s = last(&seen);
-    let b = body(&s);
-    assert_eq!(b["to"], json!(["ada@example.org"]));
-    assert_eq!(b.as_object().unwrap().len(), 3);
+    assert_eq!(s.uri, "/v1/email/mail/send_raw");
+    assert!(!s.headers.contains_key("idempotency-key"));
     assert_eq!(
-        b["raw"].as_str().unwrap(),
-        "RnJvbTogbm9yZXBseUBleGFtcGxlLmNvbQ0KVG86IGFkYUBleGFtcGxlLm9yZw0KU3ViamVjdDogSGkNCg0KSGVsbG8NCg=="
+        body(&s),
+        json!({"from": "noreply@example.com", "recipients": ["ada@example.org"],
+            "mime_message": raw})
     );
-    let again = mail
-        .send(
-            RawEmail::new("noreply@example.com", ["ada@example.org"], raw)
-                .idempotency_key("order-7"),
+    mail.send(
+        RawEmail::new(
+            "noreply@example.com",
+            ["ada@example.org", "bob@example.org"],
+            raw,
         )
-        .await
-        .unwrap();
-    assert!(again.replayed);
-    assert_eq!(last(&seen).headers["idempotency-key"], "order-7");
+        .idempotency_key("order-7"),
+    )
+    .await
+    .unwrap();
+    let s = last(&seen);
+    assert_eq!(s.headers["idempotency-key"], "order-7");
+    assert_eq!(
+        body(&s)["recipients"],
+        json!(["ada@example.org", "bob@example.org"])
+    );
 }
 
 #[tokio::test]
@@ -216,17 +262,40 @@ async fn refused_before_sending() {
     let (url, seen) = proxy().await;
     let env = env(&url);
     let mail = env.email("mail").unwrap();
-    let messages: [opngw::OutgoingMessage; 4] = [
-        OutgoingEmail::new("", ["ada@example.org"], "x").into(),
-        OutgoingEmail::new("a@example.com", Vec::<String>::new(), "x").into(),
-        OutgoingEmail::new("a@example.com", ["b@example.org"], "x")
-            .idempotency_key("k".repeat(256))
+    let ok = || {
+        EmailMessageBuilder::new("a@example.com", "x")
+            .to("b@example.org")
+            .text("y")
+    };
+    let mut no_from = ok();
+    no_from.from = EmailAddress::default();
+    let mut no_to = ok();
+    no_to.to.clear();
+    let mut blank_to = ok();
+    blank_to.to = vec![EmailAddress::named("", "x")];
+    let messages: Vec<opngw::OutgoingMessage> = vec![
+        no_from.into(),
+        no_to.into(),
+        blank_to.into(),
+        ok().reply_to("").into(),
+        ok().attachment(Attachment::new("x", "", "text/plain"))
             .into(),
+        ok().attachment(Attachment::new("x", "a.txt", "")).into(),
+        ok().attachment(Attachment {
+            disposition: opngw::Disposition::Inline,
+            ..Attachment::new("x", "a.png", "image/png")
+        })
+        .into(),
+        ok().idempotency_key("k".repeat(256)).into(),
         RawEmail::new("a@example.com", ["b@example.org"], "").into(),
+        RawEmail::new("a@example.com", Vec::<String>::new(), "x").into(),
     ];
     for message in messages {
         let e = mail.send(message).await.unwrap_err();
-        assert_eq!((e.kind(), e.status()), (ErrorKind::Invalid, 0));
+        assert_eq!(
+            (e.kind(), e.code(), e.status()),
+            (ErrorKind::Invalid, "invalid", 0)
+        );
     }
     assert!(seen.lock().unwrap().is_empty());
     assert_eq!(env.email("jobs").unwrap_err().kind(), ErrorKind::WrongKind);
@@ -243,40 +312,46 @@ async fn error_codes() {
     let send = |from: &'static str| {
         let mail = mail.clone();
         async move {
-            mail.send(OutgoingEmail::new(from, ["ada@example.org"], "x").text("y"))
-                .await
-                .unwrap_err()
+            mail.send(
+                EmailMessageBuilder::new(from, "x")
+                    .to("ada@example.org")
+                    .text("y"),
+            )
+            .await
+            .unwrap_err()
         }
     };
-    let e = send("bad@example.com").await;
-    assert_eq!(
-        (e.kind(), e.code(), e.status()),
-        (ErrorKind::Rejected, "from_not_allowed", 403)
-    );
-    let e = send("unverified@example.com").await;
-    assert_eq!(
-        (e.kind(), e.code(), e.status()),
-        (ErrorKind::Rejected, "domain_not_verified", 422)
-    );
+    for (from, code, status) in [
+        ("unverified@example.com", "E_SENDER_NOT_VERIFIED", 403),
+        ("suppressed@example.com", "E_RECIPIENT_SUPPRESSED", 400),
+        ("headers@example.com", "E_HEADER_NOT_ALLOWED", 400),
+        ("notready@example.com", "E_EMAIL_SENDING_NOT_READY", 409),
+        ("broken@example.com", "E_INTERNAL_SERVER_ERROR", 500),
+    ] {
+        let e = send(from).await;
+        assert_eq!(
+            (e.kind(), e.code(), e.status()),
+            (ErrorKind::Email, code, status)
+        );
+        assert_eq!(e.message(), format!("refused: {code}"));
+    }
     let e = send("busy@example.com").await;
     assert_eq!(
         (e.kind(), e.code(), e.retry_after()),
         (
-            ErrorKind::RateLimited,
-            "rate_limited",
+            ErrorKind::Email,
+            "E_RATE_LIMIT_EXCEEDED",
             Some(Duration::from_secs(7))
         )
     );
-    let e = send("bare@example.com").await;
+    let e = send("big@example.com").await;
     assert_eq!(
-        (e.kind(), e.code(), e.retry_after()),
-        (ErrorKind::RateLimited, "rate_limited", None)
+        (e.kind(), e.code(), e.status()),
+        (ErrorKind::Email, "E_CONTENT_TOO_LARGE", 413)
     );
-    assert_eq!(send("big@example.com").await.kind(), ErrorKind::TooLarge);
-    let e = send("again@example.com").await;
     assert_eq!(
-        (e.kind(), e.code()),
-        (ErrorKind::Other, "idempotency_conflict")
+        send("missing@example.com").await.kind(),
+        ErrorKind::BindingNotFound
     );
     assert_eq!(
         send("down@example.com").await.kind(),
@@ -294,12 +369,14 @@ async fn error_codes() {
 async fn status_with_events() {
     let (url, seen) = proxy().await;
     let mail = env(&url).email("mail").unwrap();
-    let status = mail.status("m 1").await.unwrap();
-    assert_eq!(last(&seen).method, Method::GET);
+    let status = mail.status(MESSAGE_ID).await.unwrap();
+    let s = last(&seen);
+    assert_eq!(s.method, Method::GET);
     assert_eq!(
-        (status.id.as_str(), status.status.as_str()),
-        ("m 1", "sent")
+        s.uri,
+        "/v1/email/mail/messages/0193aa00bb11cc22dd33ee44ff550066"
     );
+    assert_eq!(status.status, "sent");
     assert_eq!(status.sent_at.as_deref(), Some("2026-12-05T10:00:01Z"));
     assert_eq!(status.events.len(), 2);
     assert_eq!(status.events[0].kind, "queued");
