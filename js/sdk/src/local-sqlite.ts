@@ -1,7 +1,7 @@
 import { encodeBase64, decodeBase64 } from "./base64.js"
-import { SqliteError } from "./errors.js"
-import type { SqliteExecutor } from "./sqlite.js"
-import type { WireResult, WireStatement } from "./transport.js"
+import { InvalidRequestError, SqliteError } from "./errors.js"
+import { SESSION_PATTERN, type SqliteExecutor } from "./sqlite.js"
+import type { WireAnswer, WireResult, WireStatement } from "./transport.js"
 import { WireBigInt } from "./values.js"
 
 // The subset of node:sqlite this module uses (typed here so the SDK compiles without Node types).
@@ -45,6 +45,8 @@ function toWire(value: unknown): unknown {
 export class LocalSqliteExecutor implements SqliteExecutor {
   private db: Promise<DatabaseSync> | undefined
   private queue: Promise<unknown> = Promise.resolve()
+  /** Committed batches: the bookmark is `0000000000000000-<commits>` (always the primary). */
+  private commits = 0n
 
   constructor(readonly file: string) {}
 
@@ -59,8 +61,28 @@ export class LocalSqliteExecutor implements SqliteExecutor {
     return this.db
   }
 
-  query(statements: WireStatement[]): Promise<WireResult[]> {
-    const run = this.queue.then(async () => this.runAll(await this.open(), statements))
+  /**
+   * Runs the statements in one transaction. `session` (`x-opngw-session`) is checked like the
+   * proxy checks it; a local file is always the primary, and its bookmark counts the batches.
+   */
+  query(statements: WireStatement[], session?: string): Promise<WireAnswer> {
+    if (session !== undefined && !SESSION_PATTERN.test(session)) {
+      return Promise.reject(
+        new InvalidRequestError(
+          "invalid",
+          "x-opngw-session is first-primary, first-unconstrained or a bookmark",
+          400,
+        ),
+      )
+    }
+    const run = this.queue.then(async () => {
+      const results = this.runAll(await this.open(), statements)
+      this.commits += 1n
+      return {
+        results,
+        bookmark: `0000000000000000-${this.commits.toString(16).padStart(16, "0")}`,
+      }
+    })
     this.queue = run.catch(() => undefined)
     return run
   }
@@ -98,6 +120,7 @@ export class LocalSqliteExecutor implements SqliteExecutor {
             changes: Number(after.c) - before,
             last_row_id: exactInteger(after.r),
             duration_ms: performance.now() - started,
+            served_by_primary: true,
           },
         })
       }

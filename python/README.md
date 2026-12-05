@@ -16,6 +16,13 @@ cache = env.sqlite("cache")  # like D1
 carts = cache.prepare("select * from carts where id = ?").bind(7).all().results
 cache.batch([cache.prepare("insert …").bind(1), cache.prepare("update …")])  # one transaction
 
+# Sessions and read replicas (opngw ADR-0125, D1's withSession): reads may come from a replica,
+# never older than what the session has seen. None/"first-unconstrained", "first-primary" or a
+# bookmark of an earlier session.
+session = cache.with_session()
+carts = session.prepare("select * from carts where id = ?").bind(7).all()  # .meta.served_by_primary
+bookmark = session.bookmark  # continue elsewhere with cache.with_session(bookmark)
+
 files = env.bucket("files")  # like R2
 files.put("receipts/7.pdf", pdf, http_metadata=opngw.HTTPMetadata(content_type="application/pdf"))
 with files.get("receipts/7.pdf", range=opngw.Range(offset=0, length=1024)) as obj:

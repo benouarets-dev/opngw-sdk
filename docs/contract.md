@@ -45,6 +45,23 @@ are not part of it.
   `RowId` and `lastInsertId` use it too, so `SqliteBinding` fits Strata's `SqliteBindingLike`
   without a cast), Go `int64`, Python `int`, Rust `i64`.
 - `exec()` / `Exec` split SQL text at top-level semicolons and send one batch.
+- **Sessions and read replicas** (opngw ADR-0125): a query of a session sends the header
+  `x-opngw-session` with `first-primary`, `first-unconstrained` or a bookmark
+  (`<16 lowercase hex>-<16 lowercase hex>`; opaque, but a larger string is a later state); any
+  other value answers `400 invalid`. Queries outside a session send no header and reach the
+  primary (D1 without sessions). The answer carries a top-level `"bookmark"` (the state the batch
+  saw; after a write its commit) and every result's `meta` carries `"served_by_primary"`
+  (`false`: a read replica answered). Both are additions within v1: servers before read
+  replicas send neither, so the SDKs treat them as optional (no bookmark: the session keeps its
+  own; no `served_by_primary`: `undefined` / `nil` / `None`). A session sends the constraint
+  (or the bookmark it started from) until it has seen a bookmark, then always the largest
+  bookmark it has seen, so its position only moves forward. API: TypeScript
+  `withSession(constraintOrBookmark?)` with `prepare`, `batch`, `getBookmark()` (D1's
+  `D1DatabaseSession`, also on the isolates' bindings), Go `WithSession` / `Session.Bookmark`,
+  Python `with_session` / `Session.bookmark` (and `aio`), Rust `with_session` /
+  `Session::bookmark`. The dev runtimes (and the local `node:sqlite` executor and mock proxy)
+  check the header the same way, always answer as the primary (`served_by_primary: true`) and
+  return bookmarks `0000000000000000-<commits>` of a local counter of committed batches.
 
 ## Buckets
 

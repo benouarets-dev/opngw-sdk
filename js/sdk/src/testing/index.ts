@@ -184,7 +184,14 @@ export async function startMockBindingsServer(
         })
       }
       try {
-        send(res, 200, { results: await sqlite.get(name)!.query(statements) })
+        const session = req.headers["x-opngw-session"]
+        send(
+          res,
+          200,
+          await sqlite
+            .get(name)!
+            .query(statements, typeof session === "string" ? session : undefined),
+        )
       } catch (err) {
         fail(
           res,

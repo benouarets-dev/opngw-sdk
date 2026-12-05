@@ -19,6 +19,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -141,6 +142,16 @@ func TestContractSQLite(t *testing.T) {
 	n, err := db.Prepare("SELECT count(*) AS n FROM " + table).First(ctx)
 	if err != nil || n.Get("n") != int64(1) {
 		t.Fatalf("batch was not one transaction: %v %v", n, err)
+	}
+	// Sessions (opngw ADR-0125): servers before read replicas send no bookmark; when one comes,
+	// it has the bookmark's form.
+	session := db.WithSession(opngw.FirstPrimary)
+	n, err = session.Prepare("SELECT count(*) AS n FROM " + table).First(ctx)
+	if err != nil || n.Get("n") != int64(1) {
+		t.Fatalf("session read: %v %v", n, err)
+	}
+	if b := session.Bookmark(); b != "" && !regexp.MustCompile(`^[0-9a-f]{16}-[0-9a-f]{16}$`).MatchString(b) {
+		t.Fatalf("bookmark %q", b)
 	}
 	nope, _ := env.SQLite("nope")
 	if _, err := nope.Prepare("SELECT 1").All(ctx); !errors.Is(err, opngw.ErrBindingNotFound) {

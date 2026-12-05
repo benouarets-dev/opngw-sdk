@@ -68,6 +68,13 @@ for _, row := range res.Rows {
 }
 _, err = cache.Batch(ctx, cache.Prepare("insert …").Bind(1), cache.Prepare("update …")) // one transaction
 
+// Sessions and read replicas (opngw ADR-0125, D1's withSession): reads may come from a replica,
+// never older than what the session has seen. "" or opngw.FirstUnconstrained, opngw.FirstPrimary,
+// or a bookmark of an earlier session.
+session := cache.WithSession(opngw.FirstUnconstrained)
+res, err = session.Prepare("select * from carts where id = ?").Bind(id).All(ctx) // res.Rows[0]…, Meta.ServedByPrimary
+bookmark := session.Bookmark() // continue elsewhere with cache.WithSession(bookmark)
+
 files, err := env.Bucket("files") // like R2
 _, err = files.Put(ctx, "receipts/1.pdf", body, &opngw.PutOptions{
 	HTTPMetadata: opngw.HTTPMetadata{ContentType: "application/pdf"},

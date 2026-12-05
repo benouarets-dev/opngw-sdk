@@ -1,6 +1,7 @@
 //! SQLite bindings with the query API's semantics (D1-like).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use rusqlite::params_from_iter;
@@ -18,6 +19,9 @@ const MAX_SAFE: i64 = (1 << 53) - 1;
 /// back as decimal strings, blobs as `{"blob": base64}`.
 pub(crate) struct SqliteDb {
     pub db: Db,
+    /// Committed batches: the bookmark is `0000000000000000-<commits>` (a dev runtime is always
+    /// the primary, opngw ADR-0125).
+    commits: AtomicU64,
 }
 
 fn sql_fail(message: impl Into<String>) -> Fail {
@@ -60,11 +64,13 @@ impl SqliteDb {
     pub fn open(file: Option<&Path>) -> rusqlite::Result<Self> {
         Ok(Self {
             db: Db::open(file)?,
+            commits: AtomicU64::new(0),
         })
     }
 
-    /// Runs statements (`sql`, `params`) in one transaction and returns their results.
-    pub fn query(&self, statements: &[(String, Vec<Json>)]) -> Res<Vec<Json>> {
+    /// Runs statements (`sql`, `params`) in one transaction and returns their results and the
+    /// bookmark after it.
+    pub fn query(&self, statements: &[(String, Vec<Json>)]) -> Res<(Vec<Json>, String)> {
         let mut conn = self.db.lock()?;
         let tx = conn.transaction()?;
         let mut results = Vec::with_capacity(statements.len());
@@ -106,10 +112,14 @@ impl SqliteDb {
                     "changes": after - before,
                     "last_row_id": exact_int(last),
                     "duration_ms": started.elapsed().as_micros() as f64 / 1000.0,
+                    "served_by_primary": true,
                 },
             }));
         }
         tx.commit().map_err(|e| sql_fail(e.to_string()))?;
-        Ok(results)
+        // Still under the connection's lock: commits and bookmarks keep the same order.
+        let commits = self.commits.fetch_add(1, Ordering::SeqCst) + 1;
+        drop(conn);
+        Ok((results, format!("{:016x}-{commits:016x}", 0)))
     }
 }

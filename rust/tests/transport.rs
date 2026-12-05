@@ -189,6 +189,71 @@ async fn conditional_upload_answered_early() {
     assert_eq!(bodies.load(Ordering::SeqCst), (4 << 20) + 4);
 }
 
+/// The request's `x-opngw-session`, or "-" without one.
+fn session_of(r: &Request) -> String {
+    r.head
+        .lines()
+        .find_map(|l| l.strip_prefix("x-opngw-session: "))
+        .map_or_else(|| "-".to_string(), |v| v.trim().to_string())
+}
+
+#[tokio::test]
+async fn sqlite_sessions_send_the_largest_bookmark() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (record, count) = (seen.clone(), calls.clone());
+    let (url, _) = serve(move |r| {
+        record.lock().unwrap().push(session_of(r));
+        let body = match count.fetch_add(1, Ordering::SeqCst) {
+            0 => r#"{"results":[{"columns":[],"rows":[],"meta":{"changes":0,"last_row_id":0,"duration_ms":1,"served_by_primary":true}}],"bookmark":"0000000000000001-0000000000000005"}"#,
+            1 => r#"{"results":[{"columns":[],"rows":[],"meta":{"changes":0,"last_row_id":0,"duration_ms":1,"served_by_primary":false}}],"bookmark":"0000000000000001-0000000000000005"}"#,
+            2 => r#"{"results":[{"columns":[],"rows":[],"meta":{"changes":0,"last_row_id":0,"duration_ms":1}}],"bookmark":"0000000000000001-0000000000000003"}"#,
+            _ => r#"{"results":[{"columns":[],"rows":[],"meta":{"changes":0,"last_row_id":0,"duration_ms":1}}]}"#,
+        };
+        (true, response("200 OK", &["content-type: application/json"], body))
+    })
+    .await;
+    let env = Env::builder()
+        .url(&url)
+        .vars([("X", "y")])
+        .binding("cache", BindingConfig::new("sqlite"))
+        .build()
+        .unwrap();
+    let db = env.sqlite("cache").unwrap();
+    // Outside a session: no header; the bookmark is ignored.
+    let plain = db.prepare("select 1").run().await.unwrap();
+    assert_eq!(plain.meta.served_by_primary, Some(true));
+    let session = db.with_session("");
+    assert_eq!(session.bookmark(), None);
+    let read = session.prepare("select ?").bind(1).run().await.unwrap();
+    assert_eq!(read.meta.served_by_primary, Some(false));
+    assert_eq!(
+        session.bookmark().as_deref(),
+        Some("0000000000000001-0000000000000005")
+    );
+    // A smaller bookmark does not move the session back.
+    session.batch([session.prepare("select 2")]).await.unwrap();
+    // An old server sends no bookmark: the session keeps its own.
+    session.prepare("select 4").first().await.unwrap();
+    assert_eq!(
+        session.bookmark().as_deref(),
+        Some("0000000000000001-0000000000000005")
+    );
+    let later = db.with_session(opngw::sqlite::SessionConstraint::FirstPrimary);
+    later.prepare("select 5").raw().await.unwrap();
+    assert_eq!(later.bookmark(), None);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "-",
+            "first-unconstrained",
+            "0000000000000001-0000000000000005",
+            "0000000000000001-0000000000000005",
+            "first-primary",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn error_codes_from_body_header_and_status() {
     let (url, _) = serve(|r| {

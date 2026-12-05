@@ -37,6 +37,13 @@ async fn demo() -> opngw::Result<()> {
         cache.prepare("update stats set carts = carts + 1"),
     ]).await?; // one transaction
 
+    // Sessions and read replicas (opngw ADR-0125, D1's withSession): reads may come from a
+    // replica, never older than what the session has seen. SessionConstraint::FirstPrimary,
+    // FirstUnconstrained (or ""), or a bookmark of an earlier session.
+    let session = cache.with_session(opngw::sqlite::SessionConstraint::FirstUnconstrained);
+    let read = session.prepare("select id, owner from carts").all().await?; // read.meta.served_by_primary
+    let bookmark = session.bookmark(); // continue elsewhere with cache.with_session(bookmark)
+
     // Buckets, like R2: get (ranges, conditions), head, put (bytes or streams), delete, list.
     let files = env.bucket("files")?;
     files.put("receipts/7.pdf", b"%PDF-1.7".to_vec(), Default::default()).await?;

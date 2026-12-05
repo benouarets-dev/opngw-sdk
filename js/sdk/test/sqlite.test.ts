@@ -41,6 +41,23 @@ describe.each(variants)("SQLite binding over %s", (_label, makeEnv) => {
     `)
   })
 
+  test("sessions: served by the primary, bookmarks only move forward", async () => {
+    const session = db.withSession("first-primary")
+    expect(session.getBookmark()).toBeNull()
+    const read = await session.prepare("SELECT count(*) AS n FROM carts").all()
+    expect(read.meta.served_by_primary).toBe(true)
+    const first = session.getBookmark()
+    expect(first).toMatch(/^[0-9a-f]{16}-[0-9a-f]{16}$/)
+    await session.batch([session.prepare("SELECT 1"), session.prepare("SELECT 2")])
+    expect(session.getBookmark()! > first!).toBe(true)
+    const next = db.withSession(session.getBookmark()!)
+    expect(await next.prepare("SELECT 1 AS one").first("one")).toBe(1)
+    expect(next.getBookmark()! >= session.getBookmark()!).toBe(true)
+    await expect(db.withSession("first-replica").prepare("SELECT 1").run()).rejects.toMatchObject({
+      code: "invalid",
+    })
+  })
+
   test("all, first, run and raw", async () => {
     const insert = await db
       .prepare("INSERT INTO carts (name, total, paid) VALUES (?, ?, ?)")

@@ -58,7 +58,20 @@ export interface WireStatement {
 export interface WireResult {
   columns: string[]
   rows: unknown[][]
-  meta: { changes: number; last_row_id: number | string; duration_ms: number }
+  meta: {
+    changes: number
+    last_row_id: number | string
+    duration_ms: number
+    /** Absent from servers before read replicas (opngw ADR-0125). */
+    served_by_primary?: boolean
+    served_by_region?: string
+  }
+}
+
+/** The SQLite query API's answer; `bookmark` is absent from servers before read replicas. */
+export interface WireAnswer {
+  results: WireResult[]
+  bookmark?: string
 }
 
 /** The HTTP headers stored with an object (R2's `httpMetadata`). */
@@ -392,9 +405,18 @@ export class BindingsRpc {
     return `${this.baseUrl}/v1/sqlite/${encodeURIComponent(name)}/query`
   }
 
-  /** `POST /v1/sqlite/{name}/query`: one statement, or a batch in one transaction. */
-  sqliteQuery(name: string, statements: WireStatement[]): Promise<WireResult[]> {
-    return postSqliteQuery(this.fetch, this.sqliteUrl(name), {}, statements, `sqlite ${name}`)
+  /**
+   * `POST /v1/sqlite/{name}/query`: one statement, or a batch in one transaction; `session` is
+   * the `x-opngw-session` header (none outside a session).
+   */
+  sqliteQuery(name: string, statements: WireStatement[], session?: string): Promise<WireAnswer> {
+    return postSqliteQuery(
+      this.fetch,
+      this.sqliteUrl(name),
+      session === undefined ? {} : { "x-opngw-session": session },
+      statements,
+      `sqlite ${name}`,
+    )
   }
 
   // --- Buckets ------------------------------------------------------------------------------
@@ -949,7 +971,7 @@ export async function postSqliteQuery(
   headers: Record<string, string>,
   statements: WireStatement[],
   context: string,
-): Promise<WireResult[]> {
+): Promise<WireAnswer> {
   const body = statements.length === 1 ? statements[0] : { batch: statements }
   let res: Response
   try {
@@ -962,8 +984,7 @@ export async function postSqliteQuery(
     throw networkError(context, cause)
   }
   if (!res.ok) throw await errorFromResponse(res, context, { sqlite: true })
-  const parsed = (await res.json()) as { results: WireResult[] }
-  return parsed.results
+  return (await res.json()) as WireAnswer
 }
 
 function objectFromHeaders(key: string, headers: Headers): WireObject {

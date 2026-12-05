@@ -147,6 +147,9 @@ func (r *Runtime) serveSQLite(w http.ResponseWriter, req *http.Request, b *bindi
 	if req.Method != http.MethodPost {
 		return methodNotAllowed("POST")
 	}
+	if session := req.Header.Get("x-opngw-session"); session != "" && !validSession.MatchString(session) {
+		return invalid("x-opngw-session is first-primary, first-unconstrained or a bookmark")
+	}
 	var body struct {
 		wireStatement
 		Batch []wireStatement `json:"batch"`
@@ -166,11 +169,11 @@ func (r *Runtime) serveSQLite(w http.ResponseWriter, req *http.Request, b *bindi
 			return invalid("sql is missing")
 		}
 	}
-	results, err := b.sqlite.query(req.Context(), statements)
+	results, bookmark, err := b.sqlite.query(req.Context(), statements)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]any{"results": results})
+	writeJSON(w, 200, map[string]any{"results": results, "bookmark": bookmark})
 	return nil
 }
 

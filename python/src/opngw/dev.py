@@ -233,12 +233,18 @@ CREATE INDEX IF NOT EXISTS messages_queue ON messages (queue, visible_at, seq);
 # --- SQLite bindings ---------------------------------------------------------------------------
 
 
+_SESSION = re.compile(r"first-primary|first-unconstrained|[0-9a-f]{16}-[0-9a-f]{16}")
+
+
 class _SQLiteDB:
     """A SQLite binding's database with the query API's semantics (D1-like)."""
 
     def __init__(self, file: str | None) -> None:
         self.db = _open_db(file)
         self.lock = threading.Lock()
+        # Committed batches: the bookmark is 0000000000000000-<commits> (always the primary,
+        # opngw ADR-0125).
+        self.commits = 0
 
     @staticmethod
     def _param(value: Any) -> Any:
@@ -258,7 +264,8 @@ class _SQLiteDB:
             return {"blob": base64.b64encode(value).decode()}
         return value
 
-    def query(self, statements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def query(self, statements: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]:
+        """Runs the statements in one transaction; the results and the bookmark after it."""
         with self.lock:
             db = self.db
             db.execute("BEGIN")
@@ -283,11 +290,13 @@ class _SQLiteDB:
                                 "changes": db.total_changes - before,
                                 "last_row_id": _exact(int(last)),
                                 "duration_ms": (time.perf_counter() - started) * 1000,
+                                "served_by_primary": True,
                             },
                         }
                     )
                 db.execute("COMMIT")
-                return results
+                self.commits += 1
+                return results, f"{0:016x}-{self.commits:016x}"
             except BaseException:
                 db.execute("ROLLBACK")
                 raise
@@ -1812,6 +1821,9 @@ class Runtime:
         if tail != "query":
             raise _Fail(404, "unknown_call", "no such call")
         self._allow(method, "POST")
+        session = headers.get("x-opngw-session")
+        if session is not None and not _SESSION.fullmatch(session):
+            raise _invalid("x-opngw-session is first-primary, first-unconstrained or a bookmark")
         data = self._body(body)
         statements = data["batch"] if isinstance(data.get("batch"), list) else [data]
         if not 1 <= len(statements) <= 100:
@@ -1820,7 +1832,8 @@ class Runtime:
             if not isinstance(s.get("sql"), str) or not s["sql"].strip():
                 raise _invalid("sql is missing")
         assert b.sqlite is not None
-        return self._json(200, {"results": b.sqlite.query(statements)})
+        results, bookmark = b.sqlite.query(statements)
+        return self._json(200, {"results": results, "bookmark": bookmark})
 
     def _rpc_bucket(
         self,

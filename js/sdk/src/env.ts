@@ -291,18 +291,23 @@ class EnvState {
         } else if ("queryUrl" in config) {
           const fetchImpl = this.fetch ?? ((i, init) => globalThis.fetch(i, init))
           executor = {
-            query: (statements) =>
+            query: (statements, session) =>
               postSqliteQuery(
                 fetchImpl,
                 config.queryUrl,
-                { authorization: `Bearer ${config.token}` },
+                {
+                  authorization: `Bearer ${config.token}`,
+                  ...(session === undefined ? {} : { "x-opngw-session": session }),
+                },
                 statements,
                 `sqlite ${name}`,
               ),
           }
         } else {
           const rpcFor = () => this.rpc(name, config.url)
-          executor = { query: (statements) => rpcFor().sqliteQuery(name, statements) }
+          executor = {
+            query: (statements, session) => rpcFor().sqliteQuery(name, statements, session),
+          }
         }
         return new SqliteBinding(name, executor)
       }

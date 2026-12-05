@@ -75,8 +75,26 @@ await db.exec("create table a (x); create table b (y);") // split at top-level s
 - Integers outside ±(2^53 − 1), in rows and `meta.last_row_id`, come back as decimal strings, so
   no digit is lost (bind them as `bigint`).
 - SQL errors throw `SqliteError` with the query API's `code` (`sql`, `denied`, `full`, …).
+- `meta.served_by_primary` tells whether the primary answered (`false`: a read replica);
+  `undefined` from servers before read replicas.
 - For typed queries and migrations, use the binding with Strata (`@opngw/strata`, its own
   package): `createDb(bindingDriver(env.cache), { schema })`.
+
+### Sessions and read replicas
+
+With read replication on (opngw ADR-0125), a session may read from read replicas and still sees
+every state it has seen before, exactly like D1's `withSession`:
+
+```ts
+const session = env.cache.withSession() // "first-unconstrained"; or "first-primary", or a bookmark
+const { results } = await session.prepare("select * from carts where owner = ?").bind("ada").all()
+await session.batch([session.prepare("insert into carts (owner) values (?)").bind("ada")])
+const bookmark = session.getBookmark() // e.g. return it to the client and continue later:
+const next = env.cache.withSession(bookmark ?? "first-primary")
+```
+
+Queries outside a session always reach the primary. Writes in a session go to the primary on
+their own. The isolates' bindings (`env.DB.withSession(…)` in workerd) work the same way.
 
 ## Buckets (R2-like)
 

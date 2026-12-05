@@ -283,6 +283,13 @@ impl Runtime {
         if parts.method != Method::POST {
             return Err(method_not_allowed("POST"));
         }
+        if let Some(session) = parts.headers.get("x-opngw-session") {
+            if !session.to_str().is_ok_and(crate::sqlite::valid_session) {
+                return Err(invalid(
+                    "x-opngw-session is first-primary, first-unconstrained or a bookmark",
+                ));
+            }
+        }
         let body = read_json(body)?;
         let single = [body.clone()];
         let wire: &[Json] = match body.get("batch") {
@@ -309,8 +316,11 @@ impl Runtime {
         let Some(db) = &b.sqlite else {
             return Err(Fail::new(502, "unavailable", "the binding has no database"));
         };
-        let results = db.query(&statements)?;
-        Ok(json_answer(200, &json!({ "results": results })))
+        let (results, bookmark) = db.query(&statements)?;
+        Ok(json_answer(
+            200,
+            &json!({ "results": results, "bookmark": bookmark }),
+        ))
     }
 
     fn serve_bucket(

@@ -79,6 +79,13 @@ go = { file = "sqlite.go", symbols = ["Row", "Row.Scan", "Row.Get", "Row.Map", "
 py = { file = "python/src/opngw/sqlite.py", symbols = ["Row", "Row.get_int", "to_int", "SQLiteValue"] }
 rs = { file = "rust/src/sqlite.rs", symbols = ["Value", "Value.as_i64", "Row", "Row.get", "Row.deserialize", "Statement.all_as", "Statement.first_as"] }
 
+[features.sqlite-sessions]
+description = "Sessions over read replicas (opngw ADR-0125, D1's withSession): first-primary, first-unconstrained or a bookmark; x-opngw-session only within a session, the constraint first, then the largest bookmark seen; bookmark and served_by_primary optional (older servers send neither)"
+ts = { file = "js/sdk/src/sqlite.ts", symbols = ["SqliteBinding.withSession", "SqliteSession", "SqliteSession.prepare", "SqliteSession.batch", "SqliteSession.getBookmark", "SqliteSessionConstraint", "SqliteSessionBookmark", "SqliteMeta.served_by_primary", "SqliteMeta.served_by_region"] }
+go = { file = "sqlite.go", symbols = ["SQLite.WithSession", "Session", "Session.Prepare", "Session.Batch", "Session.Bookmark", "FirstPrimary", "FirstUnconstrained", "Meta.ServedByPrimary"] }
+py = { files = ["python/src/opngw/sqlite.py", "python/src/opngw/aio.py"], symbols = ["SQLite.with_session", "Session", "Session.prepare", "Session.batch", "Session.bookmark", "FIRST_PRIMARY", "FIRST_UNCONSTRAINED", "Meta.served_by_primary", "AsyncSQLite.with_session", "AsyncSession", "AsyncSession.prepare", "AsyncSession.batch", "AsyncSession.bookmark"] }
+rs = { file = "rust/src/sqlite.rs", symbols = ["Sqlite.with_session", "Session", "Session.prepare", "Session.batch", "Session.bookmark", "SessionConstraint", "SessionConstraint.FirstPrimary", "SessionConstraint.FirstUnconstrained", "SessionConstraint.Bookmark", "Meta.served_by_primary"] }
+
 [features.sqlite-query-api]
 description = "A database node's SQLite query API reached directly (queryUrl and token) for local development"
 ts = { file = "js/sdk/src/env.ts", symbols = ["BindingConfig"] }
@@ -363,11 +370,11 @@ py = { file = "python/src/opngw/_env.py", symbols = ["BindingConfig.connection_s
 rs = { file = "rust/src/env.rs", symbols = ["BindingConfig.connection_string", "BindingConfig.target"] }
 
 [features.local-sqlite-file]
-description = "A SQLite binding on a local file (BindingConfig file), D1's semantics"
-ts = { file = "js/sdk/src/local-sqlite.ts", symbols = ["LocalSqliteExecutor"] }
-go = { files = ["env.go", "dev/local.go", "dev/sqlite.go"], symbols = ["RegisterLocalTargets", "BindingConfig.File", "serveLocal", "sqliteDB"] }
-py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.file", "_serve_local", "_SQLiteDB"] }
-rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/sqlite.rs"], symbols = ["BindingConfig.file", "serve_local", "SqliteDb.query"] }
+description = "A SQLite binding on a local file (BindingConfig file), D1's semantics; sessions on the one file (opngw ADR-0125): x-opngw-session checked (400 invalid), always the primary (served_by_primary true), bookmarks 0000000000000000-<commits> of a local commit counter"
+ts = { files = ["js/sdk/src/local-sqlite.ts", "js/sdk/src/sqlite.ts"], symbols = ["LocalSqliteExecutor", "LocalSqliteExecutor.query", "SESSION_PATTERN"] }
+go = { files = ["env.go", "dev/local.go", "dev/sqlite.go"], symbols = ["RegisterLocalTargets", "BindingConfig.File", "serveLocal", "sqliteDB", "sqliteDB.bookmark", "validSession"] }
+py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.file", "_serve_local", "_SQLiteDB", "_SQLiteDB.query", "_SESSION"] }
+rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/sqlite.rs", "rust/src/sqlite.rs"], symbols = ["BindingConfig.file", "serve_local", "SqliteDb.query", "valid_session"] }
 
 [features.memory-bucket]
 description = "An in-memory bucket (BindingConfig memory) with R2's conditions and ranges"

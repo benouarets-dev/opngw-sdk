@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
 
@@ -25,6 +26,9 @@ type Meta struct {
 	LastRowID int64
 	// Duration is how long the database took for the statement.
 	Duration time.Duration
+	// ServedByPrimary tells whether the primary answered (true) or a read replica (false); nil
+	// from servers before read replicas (opngw ADR-0125).
+	ServedByPrimary *bool
 }
 
 // Row is one row of a result.
@@ -98,6 +102,14 @@ func (d *SQLite) Prepare(sql string) *Statement {
 
 // Batch runs the statements in one transaction: all of them or none.
 func (d *SQLite) Batch(ctx context.Context, statements ...*Statement) ([]*Result, error) {
+	wire, err := d.wireBatch(statements)
+	if err != nil || wire == nil {
+		return nil, err
+	}
+	return d.query(ctx, wire)
+}
+
+func (d *SQLite) wireBatch(statements []*Statement) ([]wireStatement, error) {
 	if len(statements) == 0 {
 		return nil, nil
 	}
@@ -112,7 +124,7 @@ func (d *SQLite) Batch(ctx context.Context, statements ...*Statement) ([]*Result
 		}
 		wire[i] = w
 	}
-	return d.query(ctx, wire)
+	return wire, nil
 }
 
 // ExecResult is what Exec reports.
@@ -146,30 +158,119 @@ func (d *SQLite) Exec(ctx context.Context, sql string) (ExecResult, error) {
 }
 
 func (d *SQLite) query(ctx context.Context, statements []wireStatement) ([]*Result, error) {
-	raw, err := d.exec.query(ctx, d.name, statements)
+	results, _, err := d.querySession(ctx, "", statements)
+	return results, err
+}
+
+// querySession runs statements with the session header (none when session is empty) and
+// returns the answer's bookmark too ("" from servers before read replicas).
+func (d *SQLite) querySession(ctx context.Context, session string, statements []wireStatement) ([]*Result, string, error) {
+	answer, err := d.exec.query(ctx, d.name, session, statements)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	raw := answer.Results
 	if len(raw) != len(statements) {
-		return nil, newError(d.name, "unavailable",
+		return nil, "", newError(d.name, "unavailable",
 			fmt.Sprintf("the SQLite query API returned %d results for %d statements", len(raw), len(statements)), ErrUnavailable)
 	}
 	out := make([]*Result, len(raw))
 	for i, r := range raw {
 		res, err := r.result()
 		if err != nil {
-			return nil, newError(d.name, "unavailable", err.Error(), ErrUnavailable)
+			return nil, "", newError(d.name, "unavailable", err.Error(), ErrUnavailable)
 		}
 		out[i] = res
 	}
-	return out, nil
+	return out, answer.Bookmark, nil
+}
+
+// Session constraints for WithSession (Cloudflare D1's names).
+const (
+	// FirstPrimary sends the session's first query to the primary.
+	FirstPrimary = "first-primary"
+	// FirstUnconstrained lets the session's first query read from any copy (a read replica).
+	FirstUnconstrained = "first-unconstrained"
+)
+
+// Session is a sequence of queries with sequential consistency over read replicas (opngw
+// ADR-0125, D1's withSession): every query sees at least the state of the queries before it in
+// the session. Reads may be answered by a read replica; writes always reach the primary. A
+// Session is safe for concurrent use.
+type Session struct {
+	db      *SQLite
+	initial string
+
+	mu       sync.Mutex
+	bookmark string
+}
+
+// WithSession starts a session. constraintOrBookmark is FirstPrimary, FirstUnconstrained (also
+// for "") or a bookmark from an earlier session's Bookmark, to continue at least from there.
+func (d *SQLite) WithSession(constraintOrBookmark string) *Session {
+	if constraintOrBookmark == "" {
+		constraintOrBookmark = FirstUnconstrained
+	}
+	return &Session{db: d, initial: constraintOrBookmark}
+}
+
+// Bookmark returns the latest state the session has seen ("" before its first query, or from
+// servers before read replicas); pass it to WithSession to continue in another session.
+func (s *Session) Bookmark() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bookmark
+}
+
+// Prepare returns a statement that runs in the session.
+func (s *Session) Prepare(sql string) *Statement {
+	return &Statement{db: s.db, session: s, sql: sql}
+}
+
+// Batch runs the statements in one transaction in the session.
+func (s *Session) Batch(ctx context.Context, statements ...*Statement) ([]*Result, error) {
+	wire, err := s.db.wireBatch(statements)
+	if err != nil || wire == nil {
+		return nil, err
+	}
+	return s.query(ctx, wire)
+}
+
+// header is the session's x-opngw-session: the largest bookmark seen, before that the
+// constraint or the initial bookmark.
+func (s *Session) header() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bookmark == "" {
+		return s.initial
+	}
+	if s.initial != FirstPrimary && s.initial != FirstUnconstrained && s.initial > s.bookmark {
+		return s.initial
+	}
+	return s.bookmark
+}
+
+func (s *Session) query(ctx context.Context, statements []wireStatement) ([]*Result, error) {
+	results, bookmark, err := s.db.querySession(ctx, s.header(), statements)
+	if err != nil {
+		return nil, err
+	}
+	if bookmark != "" {
+		s.mu.Lock()
+		if bookmark > s.bookmark {
+			s.bookmark = bookmark
+		}
+		s.mu.Unlock()
+	}
+	return results, nil
 }
 
 // Statement is a prepared statement. Statements are immutable: Bind returns a new one.
 type Statement struct {
-	db     *SQLite
-	sql    string
-	params []any
+	db      *SQLite
+	session *Session // nil outside a session
+	sql     string
+	params  []any
 }
 
 // SQL returns the statement's text.
@@ -179,7 +280,7 @@ func (s *Statement) SQL() string { return s.sql }
 // nil, bool (as 1/0), integers (64 bits), floats, string, []byte (a blob), time.Time (RFC 3339
 // text in UTC), json.Number, *big.Int (64 bits) and driver.Valuer such as sql.NullString.
 func (s *Statement) Bind(values ...any) *Statement {
-	return &Statement{db: s.db, sql: s.sql, params: append([]any(nil), values...)}
+	return &Statement{db: s.db, session: s.session, sql: s.sql, params: append([]any(nil), values...)}
 }
 
 // All runs the statement and returns all rows.
@@ -213,7 +314,12 @@ func (s *Statement) one(ctx context.Context) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	results, err := s.db.query(ctx, []wireStatement{w})
+	var results []*Result
+	if s.session != nil {
+		results, err = s.session.query(ctx, []wireStatement{w})
+	} else {
+		results, err = s.db.query(ctx, []wireStatement{w})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -243,10 +349,17 @@ type wireResult struct {
 	Columns []string `json:"columns"`
 	Rows    [][]any  `json:"rows"`
 	Meta    struct {
-		Changes    json.Number `json:"changes"`
-		LastRowID  any         `json:"last_row_id"`
-		DurationMS json.Number `json:"duration_ms"`
+		Changes         json.Number `json:"changes"`
+		LastRowID       any         `json:"last_row_id"`
+		DurationMS      json.Number `json:"duration_ms"`
+		ServedByPrimary *bool       `json:"served_by_primary"`
 	} `json:"meta"`
+}
+
+// wireAnswer is the query API's answer; bookmark is absent from servers before read replicas.
+type wireAnswer struct {
+	Results  []wireResult `json:"results"`
+	Bookmark string       `json:"bookmark"`
 }
 
 func (w *wireResult) result() (*Result, error) {
@@ -254,9 +367,10 @@ func (w *wireResult) result() (*Result, error) {
 		Columns: w.Columns,
 		Rows:    make([]Row, len(w.Rows)),
 		Meta: Meta{
-			Changes:   int64Of(w.Meta.Changes),
-			LastRowID: int64Of(w.Meta.LastRowID),
-			Duration:  milliseconds(w.Meta.DurationMS),
+			Changes:         int64Of(w.Meta.Changes),
+			LastRowID:       int64Of(w.Meta.LastRowID),
+			Duration:        milliseconds(w.Meta.DurationMS),
+			ServedByPrimary: w.Meta.ServedByPrimary,
 		},
 	}
 	for i, row := range w.Rows {
@@ -274,9 +388,9 @@ func (w *wireResult) result() (*Result, error) {
 }
 
 // sqliteExecutor runs statements with the semantics of the SQLite query API: one call, one
-// transaction.
+// transaction. session is the x-opngw-session header, "" for none.
 type sqliteExecutor interface {
-	query(ctx context.Context, name string, statements []wireStatement) ([]wireResult, error)
+	query(ctx context.Context, name, session string, statements []wireStatement) (*wireAnswer, error)
 }
 
 // rpcSQLite is POST /v1/sqlite/{name}/query on the bindings proxy.
@@ -286,12 +400,12 @@ type rpcSQLite struct {
 	override string
 }
 
-func (x *rpcSQLite) query(ctx context.Context, name string, statements []wireStatement) ([]wireResult, error) {
+func (x *rpcSQLite) query(ctx context.Context, name, session string, statements []wireStatement) (*wireAnswer, error) {
 	r, err := x.env.rpc(name, x.override)
 	if err != nil {
 		return nil, err
 	}
-	return postQuery(ctx, r.client, r.base+"/v1/sqlite/"+url.PathEscape(name)+"/query", "", name, statements)
+	return postQuery(ctx, r.client, r.base+"/v1/sqlite/"+url.PathEscape(name)+"/query", "", name, session, statements)
 }
 
 // directSQLite is a database node's query API (ADR-0064) with a bearer token.
@@ -301,12 +415,13 @@ type directSQLite struct {
 	client *http.Client
 }
 
-func (x *directSQLite) query(ctx context.Context, name string, statements []wireStatement) ([]wireResult, error) {
-	return postQuery(ctx, x.client, x.url, x.token, name, statements)
+func (x *directSQLite) query(ctx context.Context, name, session string, statements []wireStatement) (*wireAnswer, error) {
+	return postQuery(ctx, x.client, x.url, x.token, name, session, statements)
 }
 
-// postQuery posts {"sql", "params"} for one statement or {"batch": […]} for several.
-func postQuery(ctx context.Context, client *http.Client, target, token, name string, statements []wireStatement) ([]wireResult, error) {
+// postQuery posts {"sql", "params"} for one statement or {"batch": […]} for several, with
+// x-opngw-session when session is not empty.
+func postQuery(ctx context.Context, client *http.Client, target, token, name, session string, statements []wireStatement) (*wireAnswer, error) {
 	var body any = map[string]any{"batch": statements}
 	if len(statements) == 1 {
 		body = statements[0]
@@ -319,6 +434,9 @@ func postQuery(ctx context.Context, client *http.Client, target, token, name str
 	if token != "" {
 		header.Set("Authorization", "Bearer "+token)
 	}
+	if session != "" {
+		header.Set(sessionHeader, session)
+	}
 	req := call{binding: name, method: http.MethodPost, url: target, header: header, body: bytes.NewReader(data), sqlite: true}
 	res, err := send(ctx, client, req)
 	if err != nil {
@@ -327,11 +445,12 @@ func postQuery(ctx context.Context, client *http.Client, target, token, name str
 	if res.StatusCode != http.StatusOK {
 		return nil, responseError(res, req)
 	}
-	var out struct {
-		Results []wireResult `json:"results"`
-	}
+	var out wireAnswer
 	if err := decodeJSON(res, name, &out); err != nil {
 		return nil, err
 	}
-	return out.Results, nil
+	return &out, nil
 }
+
+// sessionHeader carries a query's session: a constraint or a bookmark (opngw ADR-0125).
+const sessionHeader = "x-opngw-session"

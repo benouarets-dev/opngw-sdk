@@ -49,7 +49,7 @@ from .kv import KV, KVList, KVValue, Seconds
 from .postgres import ConnInfo, Postgres, Role
 from .queue import ContentType, Message, Queue, QueueMessage, Retry
 from .service import RequestContent, Service, ServiceResponse
-from .sqlite import ExecResult, Result, SQLite, SQLiteValue, Statement
+from .sqlite import ExecResult, Result, Session, SQLite, SQLiteValue, Statement
 from .workflow_binding import _NO_PARAMS, InstanceStatus, WorkflowBinding, WorkflowInstance
 
 __all__ = [
@@ -66,6 +66,7 @@ __all__ = [
     "AsyncSQLite",
     "AsyncService",
     "AsyncServiceResponse",
+    "AsyncSession",
     "AsyncStatement",
     "AsyncWorkflowBinding",
     "AsyncWorkflowInstance",
@@ -215,6 +216,27 @@ class AsyncSQLite:
 
     async def exec(self, sql: str) -> ExecResult:
         return await _thread(self.sync.exec, sql)
+
+    def with_session(self, constraint_or_bookmark: str | None = None) -> AsyncSession:
+        return AsyncSession(self.sync.with_session(constraint_or_bookmark))
+
+
+class AsyncSession:
+    """A SQLite session with ``async`` methods; see :class:`opngw.sqlite.Session`."""
+
+    def __init__(self, session: Session) -> None:
+        self.sync = session
+
+    def prepare(self, sql: str) -> AsyncStatement:
+        return AsyncStatement(self.sync.prepare(sql))
+
+    async def batch(self, statements: Sequence[AsyncStatement | Statement]) -> list[Result]:
+        plain = [s.statement if isinstance(s, AsyncStatement) else s for s in statements]
+        return await _thread(self.sync.batch, plain)
+
+    @property
+    def bookmark(self) -> str | None:
+        return self.sync.bookmark
 
 
 class AsyncBucket:

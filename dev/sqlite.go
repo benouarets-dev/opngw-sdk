@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -23,6 +24,16 @@ const maxSafe = 1<<53 - 1
 type sqliteDB struct {
 	mu sync.Mutex
 	db *sql.DB
+	// commits counts the committed batches; the bookmark is 0000000000000000-<commits> (a dev
+	// runtime is always the primary, opngw ADR-0125).
+	commits uint64
+}
+
+// validSession is what x-opngw-session takes: a constraint or a bookmark.
+var validSession = regexp.MustCompile(`^(first-primary|first-unconstrained|[0-9a-f]{16}-[0-9a-f]{16})$`)
+
+func (d *sqliteDB) bookmark() string {
+	return fmt.Sprintf("%016x-%016x", 0, d.commits)
 }
 
 type wireStatement struct {
@@ -37,9 +48,10 @@ type wireResult struct {
 }
 
 type wireMeta struct {
-	Changes    int64   `json:"changes"`
-	LastRowID  any     `json:"last_row_id"`
-	DurationMs float64 `json:"duration_ms"`
+	Changes         int64   `json:"changes"`
+	LastRowID       any     `json:"last_row_id"`
+	DurationMs      float64 `json:"duration_ms"`
+	ServedByPrimary bool    `json:"served_by_primary"`
 }
 
 // sqlError is a statement that SQLite refused: 400 sql.
@@ -103,9 +115,20 @@ func wireValue(v any) any {
 	return v
 }
 
-func (d *sqliteDB) query(ctx context.Context, statements []wireStatement) ([]wireResult, error) {
+// query runs the statements in one transaction and returns their results and the bookmark
+// after it.
+func (d *sqliteDB) query(ctx context.Context, statements []wireStatement) ([]wireResult, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	results, err := d.run(ctx, statements)
+	if err != nil {
+		return nil, "", err
+	}
+	d.commits++
+	return results, d.bookmark(), nil
+}
+
+func (d *sqliteDB) run(ctx context.Context, statements []wireStatement) ([]wireResult, error) {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -167,9 +190,10 @@ func (d *sqliteDB) query(ctx context.Context, statements []wireStatement) ([]wir
 			Columns: columns,
 			Rows:    out,
 			Meta: wireMeta{
-				Changes:    after - before,
-				LastRowID:  exactInt(last),
-				DurationMs: float64(time.Since(started).Microseconds()) / 1000,
+				Changes:         after - before,
+				LastRowID:       exactInt(last),
+				DurationMs:      float64(time.Since(started).Microseconds()) / 1000,
+				ServedByPrimary: true,
 			},
 		})
 	}

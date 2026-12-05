@@ -24,11 +24,14 @@ export {
 export {
   SqliteBinding,
   SqlitePreparedStatement,
+  SqliteSession,
   type SqliteExecutor,
   type SqliteMeta,
   type SqliteQuery,
   type SqliteRawResult,
   type SqliteResult,
+  type SqliteSessionBookmark,
+  type SqliteSessionConstraint,
 } from "./sqlite.js"
 export type { SqliteBindValue, SqliteValue } from "./values.js"
 export {

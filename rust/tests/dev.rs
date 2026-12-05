@@ -107,6 +107,58 @@ async fn sqlite_has_d1_semantics() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Posts one statement with this `x-opngw-session` and returns the raw HTTP answer.
+async fn post_with_session(url: &str, session: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let address = url.trim_start_matches("http://").trim_end_matches('/');
+    let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+    let body = r#"{"sql":"SELECT 1","params":[]}"#;
+    let request = format!(
+        "POST /v1/sqlite/db/query HTTP/1.1\r\nhost: {address}\r\ncontent-type: application/json\r\nx-opngw-session: {session}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+#[tokio::test]
+async fn sqlite_sessions_and_bookmarks() {
+    let (runtime, env) = start(Options {
+        bindings: bindings([("db", Binding::new("sqlite"))]),
+        ..Default::default()
+    });
+    let db = env.sqlite("db").unwrap();
+    let session = db.with_session(opngw::sqlite::SessionConstraint::FirstPrimary);
+    session.prepare("CREATE TABLE t (x)").run().await.unwrap();
+    assert_eq!(
+        session.bookmark().as_deref(),
+        Some("0000000000000000-0000000000000001")
+    );
+    let insert = session
+        .prepare("INSERT INTO t VALUES (1)")
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(insert.meta.served_by_primary, Some(true));
+    let bookmark = session.bookmark().unwrap();
+    assert_eq!(bookmark, "0000000000000000-0000000000000002");
+    let later = db.with_session(bookmark.clone());
+    let n: Option<i64> = later
+        .prepare("SELECT count(*) AS n FROM t")
+        .first_value("n")
+        .await
+        .unwrap();
+    assert_eq!(n, Some(1));
+    assert!(later.bookmark().unwrap() >= bookmark);
+    for value in ["first-replica", "00000000000000AA-0000000000000001", "1-2"] {
+        let answer = post_with_session(runtime.url(), value).await;
+        assert!(answer.starts_with("HTTP/1.1 400"), "{value}: {answer}");
+        assert!(answer.contains(r#""invalid""#), "{value}: {answer}");
+    }
+}
+
 #[tokio::test]
 async fn bucket_versions_conditions_ranges() {
     let (_runtime, env) = start(Options {

@@ -568,7 +568,8 @@ export class DevRuntime<E = unknown> {
             params: (Array.isArray(s.params) ? s.params : []) as WireStatement["params"],
           }
         })
-        return json(200, { results: await b.sqlite!.query(statements) })
+        const session = header("x-opngw-session")
+        return json(200, await b.sqlite!.query(statements, session ?? undefined))
       }
       case "bucket": {
         if (tail === "objects" || tail === "versions") {

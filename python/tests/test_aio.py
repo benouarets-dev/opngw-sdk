@@ -107,3 +107,25 @@ def test_from_env(monkeypatch: pytest.MonkeyPatch, proxy: FakeProxy) -> None:
     aenv = opngw.aio.from_env()
     asyncio.run(aenv.discover())
     assert aenv.names() == ["cache", "files"]
+
+
+def test_async_sessions(proxy: FakeProxy) -> None:
+    sessions: list[str | None] = []
+
+    def query(r: Request) -> Answer:
+        sessions.append(r.headers.get("x-opngw-session"))
+        one = {"columns": ["n"], "rows": [[1]], "meta": {"changes": 0, "duration_ms": 1}}
+        return Answer(body={"results": [one], "bookmark": "0000000000000000-0000000000000001"})
+
+    proxy.on("POST", "/v1/sqlite/cache/query", query)
+
+    async def main() -> None:
+        aenv = proxy.env({"cache": {"kind": "sqlite"}}).aio
+        session = aenv.sqlite("cache").with_session("first-primary")
+        assert session.bookmark is None
+        assert (await session.prepare("select 1").first("n")) == 1
+        await session.batch([session.prepare("select 1")])
+        assert session.bookmark == "0000000000000000-0000000000000001"
+
+    asyncio.run(main())
+    assert sessions == ["first-primary", "0000000000000000-0000000000000001"]

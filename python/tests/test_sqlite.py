@@ -141,3 +141,68 @@ def test_split_statements() -> None:
         "select $$c;d$$",
         "e",
     ]
+
+
+def test_sessions_send_the_largest_bookmark(proxy: FakeProxy) -> None:
+    sessions: list[str | None] = []
+    bookmarks = ["0000000000000001-0000000000000005", "0000000000000001-0000000000000003", None]
+    primary = [True, False, True]
+
+    def answer(r: Request) -> Answer:
+        sessions.append(r.headers.get("x-opngw-session"))
+        body: dict[str, object] = {"results": [result([], [], served_by_primary=primary.pop(0))]}
+        bookmark = bookmarks.pop(0)
+        if bookmark:
+            body["bookmark"] = bookmark
+        return Answer(body=body)
+
+    proxy.on("POST", "/v1/sqlite/cache/query", answer)
+    db = proxy.env({"cache": {"kind": "sqlite"}}).sqlite("cache")
+    assert db.prepare("select 1").run().meta.served_by_primary is True
+    session = db.with_session()
+    assert session.bookmark is None
+    assert session.prepare("select ?").bind(1).all().meta.served_by_primary is False
+    assert session.bookmark == "0000000000000001-0000000000000003"
+    session.batch([session.prepare("select 2")])
+    assert session.bookmark == "0000000000000001-0000000000000003"
+    assert sessions == [None, "first-unconstrained", "0000000000000001-0000000000000003"]
+
+
+def test_sessions_from_a_bookmark_on_old_servers(proxy: FakeProxy) -> None:
+    sessions: list[str | None] = []
+
+    def answer(r: Request) -> Answer:
+        sessions.append(r.headers.get("x-opngw-session"))
+        return Answer(body={"results": [result([], [])]})
+
+    proxy.on("POST", "/v1/sqlite/cache/query", answer)
+    db = proxy.env({"cache": {"kind": "sqlite"}}).sqlite("cache")
+    first = db.with_session(opngw.FIRST_PRIMARY).prepare("select 1").run()
+    assert first.meta.served_by_primary is None
+    later = db.with_session("00000000000000aa-0000000000000001")
+    later.prepare("select 1").first()
+    later.prepare("select 1").raw()
+    assert later.bookmark is None
+    assert sessions == ["first-primary"] + ["00000000000000aa-0000000000000001"] * 2
+
+
+def test_sessions_are_safe_for_concurrent_use(proxy: FakeProxy) -> None:
+    import threading
+
+    lock = threading.Lock()
+    count = [0]
+
+    def answer(_: Request) -> Answer:
+        with lock:
+            count[0] += 1
+            bookmark = f"{0:016x}-{count[0]:016x}"
+        return Answer(body={"results": [result([], [])], "bookmark": bookmark})
+
+    proxy.on("POST", "/v1/sqlite/cache/query", answer)
+    session = proxy.env({"cache": {"kind": "sqlite"}}).sqlite("cache").with_session()
+    threads = [threading.Thread(target=session.prepare("select 1").run) for _ in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert session.bookmark == f"{0:016x}-{16:016x}"

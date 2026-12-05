@@ -32,6 +32,59 @@ describe("workerd bindings module", () => {
     expect(JSON.parse(calls[0]?.body ?? "{}")).toEqual({ sql: "SELECT ? AS one", params: [1] })
   })
 
+  it("runs D1 sessions: the constraint first, then the largest bookmark", async () => {
+    const headers: (string | null)[] = []
+    const bookmarks = [
+      "0000000000000001-0000000000000005",
+      "0000000000000001-0000000000000003",
+      undefined,
+    ]
+    let primary = true
+    const { rpc } = socket((_url, init) => {
+      headers.push(new Headers(init?.headers).get("x-opngw-session"))
+      const meta = { changes: 0, last_row_id: 0, duration_ms: 1, served_by_primary: primary }
+      primary = !primary
+      const bookmark = bookmarks.shift()
+      return Response.json({
+        results: [{ columns: [], rows: [], meta }],
+        ...(bookmark ? { bookmark } : {}),
+      })
+    })
+    const db = sqlite({ rpc, name: "cache" })
+    const plain = await db.prepare("SELECT 1").run()
+    expect(plain.meta.served_by_primary).toBe(true)
+    const session = db.withSession()
+    expect(session.getBookmark()).toBeNull()
+    const first = await session.prepare("SELECT ?").bind(1).run()
+    expect(first.meta.served_by_primary).toBe(false)
+    expect(session.getBookmark()).toBe("0000000000000001-0000000000000003")
+    await session.batch([session.prepare("SELECT 2")])
+    expect(session.getBookmark()).toBe("0000000000000001-0000000000000003")
+    expect(headers).toEqual([null, "first-unconstrained", "0000000000000001-0000000000000003"])
+  })
+
+  it("starts sessions at the primary or at a bookmark; old servers send none", async () => {
+    const headers: (string | null)[] = []
+    const { rpc } = socket((_url, init) => {
+      headers.push(new Headers(init?.headers).get("x-opngw-session"))
+      return Response.json({
+        results: [{ columns: [], rows: [], meta: { changes: 0, last_row_id: 0, duration_ms: 1 } }],
+      })
+    })
+    const db = sqlite({ rpc, name: "cache" })
+    const run = await db.withSession("first-primary").prepare("SELECT 1").run()
+    expect(run.meta.served_by_primary).toBeUndefined()
+    const later = db.withSession("00000000000000aa-0000000000000001")
+    await later.prepare("SELECT 1").first()
+    await later.prepare("SELECT 1").raw()
+    expect(later.getBookmark()).toBeNull()
+    expect(headers).toEqual([
+      "first-primary",
+      "00000000000000aa-0000000000000001",
+      "00000000000000aa-0000000000000001",
+    ])
+  })
+
   it("builds an R2-like bucket binding over the socket", async () => {
     const { rpc, calls } = socket(() => new Response(null, { status: 204 }))
     const files = bucket({ rpc, name: "files" })

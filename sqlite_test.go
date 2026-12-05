@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -360,5 +362,103 @@ func TestSplitStatements(t *testing.T) {
 		if got := splitStatements(in); !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestSQLiteSessionHeaderAndBookmarks(t *testing.T) {
+	f, db := sqliteEnv(t)
+	var headers []string
+	answers := []string{"0000000000000009-0000000000000000", "0000000000000001-0000000000000005", "0000000000000001-0000000000000003", ""}
+	primary := true
+	f.sqlite = func(_ string, _ map[string]any, h http.Header) (int, any) {
+		headers = append(headers, strings.Join(h.Values("x-opngw-session"), ","))
+		meta := map[string]any{"changes": 0, "last_row_id": 0, "duration_ms": 1, "served_by_primary": primary}
+		answer := map[string]any{"results": []any{okResult(nil, nil, meta)}}
+		if b := answers[0]; b != "" {
+			answer["bookmark"] = b
+		}
+		answers = answers[1:]
+		primary = !primary
+		return 200, answer
+	}
+	ctx := context.Background()
+	// Outside a session: no header, the bookmark is ignored.
+	meta, err := db.Prepare("select 1").Run(ctx)
+	if err != nil || meta.ServedByPrimary == nil || !*meta.ServedByPrimary {
+		t.Fatalf("meta %+v %v", meta, err)
+	}
+	s := db.WithSession("")
+	if s.Bookmark() != "" {
+		t.Fatalf("bookmark before a query %q", s.Bookmark())
+	}
+	// A smaller bookmark does not move the session back; an answer without one keeps it.
+	meta, err = s.Prepare("select ?").Bind(1).Run(ctx)
+	if err != nil || meta.ServedByPrimary == nil || *meta.ServedByPrimary {
+		t.Fatalf("meta %+v %v", meta, err)
+	}
+	if _, err := s.Batch(ctx, s.Prepare("select 2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prepare("select 3").All(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.Bookmark() != "0000000000000001-0000000000000005" {
+		t.Fatalf("bookmark %q", s.Bookmark())
+	}
+	want := []string{"", FirstUnconstrained, "0000000000000001-0000000000000005", "0000000000000001-0000000000000005"}
+	if !reflect.DeepEqual(headers, want) {
+		t.Fatalf("headers\n got %q\nwant %q", headers, want)
+	}
+	if db.WithSession(FirstPrimary).initial != FirstPrimary {
+		t.Fatal("first-primary")
+	}
+}
+
+func TestSQLiteSessionFromBookmarkAndOldServers(t *testing.T) {
+	f, db := sqliteEnv(t)
+	var headers []string
+	f.sqlite = func(_ string, _ map[string]any, h http.Header) (int, any) {
+		headers = append(headers, h.Get("x-opngw-session"))
+		return 200, map[string]any{"results": []any{okResult(nil, nil, nil)}}
+	}
+	ctx := context.Background()
+	s := db.WithSession("00000000000000aa-0000000000000001")
+	for i := 0; i < 2; i++ {
+		meta, err := s.Prepare("select 1").Run(ctx)
+		if err != nil || meta.ServedByPrimary != nil {
+			t.Fatalf("meta %+v %v", meta, err)
+		}
+	}
+	if s.Bookmark() != "" || !reflect.DeepEqual(headers, []string{"00000000000000aa-0000000000000001", "00000000000000aa-0000000000000001"}) {
+		t.Fatalf("bookmark %q headers %q", s.Bookmark(), headers)
+	}
+	if _, err := s.Batch(ctx, db.Prepare("select 1")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLiteSessionIsSafeForConcurrentUse(t *testing.T) {
+	f, db := sqliteEnv(t)
+	var mu sync.Mutex
+	n := 0
+	f.sqlite = func(string, map[string]any, http.Header) (int, any) {
+		mu.Lock()
+		n++
+		b := fmt.Sprintf("0000000000000000-%016x", n)
+		mu.Unlock()
+		return 200, map[string]any{"results": []any{okResult(nil, nil, nil)}, "bookmark": b}
+	}
+	s := db.WithSession(FirstPrimary)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = s.Prepare("select 1").Run(context.Background())
+		}()
+	}
+	wg.Wait()
+	if s.Bookmark() != "0000000000000000-0000000000000014" {
+		t.Fatalf("bookmark %q", s.Bookmark())
 	}
 }

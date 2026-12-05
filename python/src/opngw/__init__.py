@@ -107,7 +107,19 @@ from .kv import KV, KVKey, KVList, KVValue
 from .postgres import ConnInfo, Postgres, Role, parse_connection_string
 from .queue import Message, MessageBatch, Queue, QueueMessage, Retry
 from .service import Service, ServiceResponse
-from .sqlite import ExecResult, Meta, Result, Row, SQLite, SQLiteValue, Statement, to_int
+from .sqlite import (
+    FIRST_PRIMARY,
+    FIRST_UNCONSTRAINED,
+    ExecResult,
+    Meta,
+    Result,
+    Row,
+    Session,
+    SQLite,
+    SQLiteValue,
+    Statement,
+    to_int,
+)
 from .workflow_binding import (
     InstanceError,
     InstanceStatus,
@@ -134,6 +146,8 @@ from . import objects  # needs __version__
 
 __all__ = [
     "EMAIL_PATH",
+    "FIRST_PRIMARY",
+    "FIRST_UNCONSTRAINED",
     "IDENTITY_HEADER",
     "IDENTITY_LEEWAY",
     "KINDS",
@@ -225,6 +239,7 @@ __all__ = [
     "ScheduledController",
     "Service",
     "ServiceResponse",
+    "Session",
     "Statement",
     "Step",
     "StepConfig",

@@ -11,9 +11,23 @@
 //!              cache.prepare("delete from carts where owner = ?").bind("bob")]).await?;
 //! # Ok(()) }
 //! ```
+//!
+//! A [`Session`] (opngw ADR-0125, D1's `withSession`) may read from read replicas and still sees
+//! at least every state it has seen before:
+//!
+//! ```no_run
+//! # async fn demo(env: opngw::Env) -> opngw::Result<()> {
+//! use opngw::sqlite::SessionConstraint;
+//!
+//! let cache = env.sqlite("cache")?;
+//! let session = cache.with_session(SessionConstraint::FirstUnconstrained);
+//! session.prepare("select count(*) from carts").all().await?;
+//! let bookmark = session.bookmark(); // continue elsewhere with cache.with_session(bookmark)
+//! # Ok(()) }
+//! ```
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use http::Method;
@@ -234,6 +248,9 @@ pub struct Meta {
     pub last_row_id: i64,
     /// How long the database took, in milliseconds.
     pub duration_ms: f64,
+    /// Whether the primary answered (`Some(false)`: a read replica); `None` from servers before
+    /// read replicas (opngw ADR-0125).
+    pub served_by_primary: Option<bool>,
 }
 
 /// One row: values by column name or position.
@@ -355,6 +372,7 @@ impl fmt::Debug for Sqlite {
 #[derive(Clone)]
 pub struct Statement {
     db: Sqlite,
+    session: Option<Session>,
     sql: String,
     params: Vec<Value>,
 }
@@ -388,7 +406,10 @@ impl Statement {
 
     /// Runs the statement and returns all rows.
     pub async fn all(&self) -> Result<QueryResult> {
-        let mut results = self.db.query(std::slice::from_ref(self)).await?;
+        let mut results = self
+            .db
+            .query(std::slice::from_ref(self), self.session.as_ref())
+            .await?;
         Ok(results.remove(0))
     }
 
@@ -483,6 +504,7 @@ impl Sqlite {
     pub fn prepare(&self, sql: impl Into<String>) -> Statement {
         Statement {
             db: self.clone(),
+            session: None,
             sql: sql.into(),
             params: Vec::new(),
         }
@@ -492,6 +514,30 @@ impl Sqlite {
     pub async fn batch(
         &self,
         statements: impl IntoIterator<Item = Statement>,
+    ) -> Result<Vec<QueryResult>> {
+        self.batch_in(statements, None).await
+    }
+
+    /// Starts a session (D1's `withSession`, opngw ADR-0125): its queries see at least the state
+    /// of the session's earlier queries, while reads may be answered by a read replica. Start
+    /// with [`SessionConstraint::FirstUnconstrained`] (any copy), `FirstPrimary`, or a bookmark
+    /// of an earlier session's [`Session::bookmark`] to continue at least from there; a `&str`
+    /// or `String` converts (`""` is first-unconstrained). Queries outside a session always reach
+    /// the primary.
+    pub fn with_session(&self, constraint: impl Into<SessionConstraint>) -> Session {
+        Session {
+            db: self.clone(),
+            state: Arc::new(SessionState {
+                initial: constraint.into(),
+                bookmark: Mutex::new(None),
+            }),
+        }
+    }
+
+    async fn batch_in(
+        &self,
+        statements: impl IntoIterator<Item = Statement>,
+        session: Option<&Session>,
     ) -> Result<Vec<QueryResult>> {
         let statements: Vec<Statement> = statements.into_iter().collect();
         if statements.is_empty() {
@@ -505,7 +551,7 @@ impl Sqlite {
                 ));
             }
         }
-        self.query(&statements).await
+        self.query(&statements, session).await
     }
 
     /// Runs SQL text without parameters, split at top-level semicolons, as one transaction.
@@ -520,14 +566,18 @@ impl Sqlite {
             });
         }
         let statements: Vec<Statement> = parts.into_iter().map(|p| self.prepare(p)).collect();
-        let results = self.query(&statements).await?;
+        let results = self.query(&statements, None).await?;
         Ok(ExecResult {
             count: results.len(),
             duration_ms: results.iter().map(|r| r.meta.duration_ms).sum(),
         })
     }
 
-    async fn query(&self, statements: &[Statement]) -> Result<Vec<QueryResult>> {
+    async fn query(
+        &self,
+        statements: &[Statement],
+        session: Option<&Session>,
+    ) -> Result<Vec<QueryResult>> {
         let mut wire = statements
             .iter()
             .map(Statement::wire)
@@ -551,6 +601,9 @@ impl Sqlite {
         if let (Some(_), Some(token)) = (&self.config.query_url, &self.config.token) {
             call = call.header("authorization", &format!("Bearer {token}"))?;
         }
+        if let Some(session) = session {
+            call = call.header(SESSION_HEADER, &session.header())?;
+        }
         let response = send_ok(self.env.transport(), call).await?;
         let answer: Json = decode_json(response, name).await?;
         let raw = answer.get("results").and_then(Json::as_array);
@@ -564,7 +617,160 @@ impl Sqlite {
                 ),
             ));
         };
-        raw.iter().map(|r| result(name, r)).collect()
+        let results = raw
+            .iter()
+            .map(|r| result(name, r))
+            .collect::<Result<Vec<_>>>()?;
+        if let (Some(session), Some(bookmark)) =
+            (session, answer.get("bookmark").and_then(Json::as_str))
+        {
+            session.saw(bookmark);
+        }
+        Ok(results)
+    }
+}
+
+/// The header of a query's session: a constraint or a bookmark (opngw ADR-0125).
+pub(crate) const SESSION_HEADER: &str = "x-opngw-session";
+
+/// Whether `value` is what `x-opngw-session` takes: `first-primary`, `first-unconstrained` or a
+/// bookmark (`<16 lowercase hex>-<16 lowercase hex>`).
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+pub(crate) fn valid_session(value: &str) -> bool {
+    let hex = |s: &str| s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    value == FIRST_PRIMARY
+        || value == FIRST_UNCONSTRAINED
+        || value.split_once('-').is_some_and(|(g, s)| hex(g) && hex(s))
+}
+
+const FIRST_PRIMARY: &str = "first-primary";
+const FIRST_UNCONSTRAINED: &str = "first-unconstrained";
+
+/// How a [`Session`] starts (D1's `D1SessionConstraint`) or where it continues (a bookmark,
+/// D1's `D1SessionBookmark`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SessionConstraint {
+    /// The first query goes to the primary.
+    FirstPrimary,
+    /// The first query may read from any copy.
+    #[default]
+    FirstUnconstrained,
+    /// At least the state of this bookmark (opaque; a larger string is a later state).
+    Bookmark(String),
+}
+
+impl SessionConstraint {
+    fn as_str(&self) -> &str {
+        match self {
+            SessionConstraint::FirstPrimary => FIRST_PRIMARY,
+            SessionConstraint::FirstUnconstrained => FIRST_UNCONSTRAINED,
+            SessionConstraint::Bookmark(b) => b,
+        }
+    }
+}
+
+impl From<&str> for SessionConstraint {
+    fn from(value: &str) -> Self {
+        match value {
+            FIRST_PRIMARY => SessionConstraint::FirstPrimary,
+            "" | FIRST_UNCONSTRAINED => SessionConstraint::FirstUnconstrained,
+            bookmark => SessionConstraint::Bookmark(bookmark.to_string()),
+        }
+    }
+}
+
+impl From<String> for SessionConstraint {
+    fn from(value: String) -> Self {
+        SessionConstraint::from(value.as_str())
+    }
+}
+
+impl From<&String> for SessionConstraint {
+    fn from(value: &String) -> Self {
+        SessionConstraint::from(value.as_str())
+    }
+}
+
+impl From<Option<String>> for SessionConstraint {
+    fn from(value: Option<String>) -> Self {
+        value.map_or_else(SessionConstraint::default, SessionConstraint::from)
+    }
+}
+
+struct SessionState {
+    initial: SessionConstraint,
+    bookmark: Mutex<Option<String>>,
+}
+
+/// A session of a SQLite binding (D1's `D1DatabaseSession`, opngw ADR-0125): a sequence of
+/// queries with sequential consistency over read replicas. It sends the largest bookmark it has
+/// seen with every query. Cheap to clone (clones share the session) and safe for concurrent use.
+#[derive(Clone)]
+pub struct Session {
+    db: Sqlite,
+    state: Arc<SessionState>,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("db", &self.db.name)
+            .field("bookmark", &self.bookmark())
+            .finish()
+    }
+}
+
+impl Session {
+    /// A statement that runs in this session.
+    pub fn prepare(&self, sql: impl Into<String>) -> Statement {
+        Statement {
+            db: self.db.clone(),
+            session: Some(self.clone()),
+            sql: sql.into(),
+            params: Vec::new(),
+        }
+    }
+
+    /// Runs the statements in one transaction in this session.
+    pub async fn batch(
+        &self,
+        statements: impl IntoIterator<Item = Statement>,
+    ) -> Result<Vec<QueryResult>> {
+        self.db.batch_in(statements, Some(self)).await
+    }
+
+    /// The latest state the session has seen, for [`Sqlite::with_session`]; `None` before the
+    /// first query (and from servers before read replicas).
+    pub fn bookmark(&self) -> Option<String> {
+        self.state
+            .bookmark
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The `x-opngw-session` of the next query: the largest bookmark seen, before that the
+    /// constraint or the initial bookmark.
+    fn header(&self) -> String {
+        let initial = self.state.initial.as_str();
+        match self.bookmark() {
+            None => initial.to_string(),
+            Some(b) => match &self.state.initial {
+                SessionConstraint::Bookmark(i) if i.as_str() > b.as_str() => i.clone(),
+                _ => b,
+            },
+        }
+    }
+
+    fn saw(&self, bookmark: &str) {
+        let mut current = self
+            .state
+            .bookmark
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if current.as_deref().is_none_or(|c| bookmark > c) {
+            *current = Some(bookmark.to_string());
+        }
     }
 }
 
@@ -608,6 +814,9 @@ fn result(binding: Option<&str>, raw: &Json) -> Result<QueryResult> {
                 .and_then(|m| m.get("duration_ms"))
                 .and_then(Json::as_f64)
                 .unwrap_or(0.0),
+            served_by_primary: meta
+                .and_then(|m| m.get("served_by_primary"))
+                .and_then(Json::as_bool),
         },
     })
 }
@@ -828,7 +1037,8 @@ mod tests {
             Meta {
                 changes: 1,
                 last_row_id: i64::MAX,
-                duration_ms: 0.5
+                duration_ms: 0.5,
+                served_by_primary: None,
             }
         );
         r.into_first().unwrap()
@@ -886,6 +1096,40 @@ mod tests {
         let map: std::collections::BTreeMap<String, Json> = row.deserialize().unwrap();
         assert_eq!(map["t"], json!("zwölf"));
         assert_eq!(map["data"], json!([0, 255]));
+    }
+
+    #[test]
+    fn session_constraints_and_headers() {
+        assert_eq!(
+            SessionConstraint::from(""),
+            SessionConstraint::FirstUnconstrained
+        );
+        assert_eq!(
+            SessionConstraint::from("first-primary"),
+            SessionConstraint::FirstPrimary
+        );
+        assert!(valid_session("first-unconstrained"));
+        assert!(valid_session("00000000000000aa-0000000000000001"));
+        assert!(!valid_session("00000000000000AA-0000000000000001"));
+        assert!(!valid_session("first-replica"));
+        assert!(!valid_session("1-2"));
+        let env = Env::builder().vars([("X", "y")]).build().unwrap();
+        let db = Sqlite::new(env, "cache", BindingConfig::new("sqlite"));
+        let s = db.with_session("0000000000000002-0000000000000000");
+        assert_eq!(s.header(), "0000000000000002-0000000000000000");
+        s.saw("0000000000000001-0000000000000009");
+        assert_eq!(s.header(), "0000000000000002-0000000000000000");
+        s.saw("0000000000000002-0000000000000001");
+        s.saw("0000000000000002-0000000000000000");
+        assert_eq!(s.bookmark().unwrap(), "0000000000000002-0000000000000001");
+        assert_eq!(s.header(), "0000000000000002-0000000000000001");
+        let meta = result(
+            None,
+            &json!({"columns": [], "rows": [], "meta": {"served_by_primary": false}}),
+        )
+        .unwrap()
+        .meta;
+        assert_eq!(meta.served_by_primary, Some(false));
     }
 
     #[test]

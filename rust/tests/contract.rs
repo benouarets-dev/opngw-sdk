@@ -232,6 +232,18 @@ async fn sqlite() {
             .await
             .unwrap();
         assert_eq!(n, Some(1));
+        // Sessions (opngw ADR-0125): servers before read replicas send no bookmark.
+        let session = db.with_session(opngw::sqlite::SessionConstraint::FirstPrimary);
+        let n: Option<i64> = session
+            .prepare(format!("SELECT count(*) AS n FROM {table}"))
+            .first_value("n")
+            .await
+            .unwrap();
+        assert_eq!(n, Some(1));
+        if let Some(b) = session.bookmark() {
+            let (g, s) = b.split_once('-').unwrap();
+            assert!(g.len() == 16 && s.len() == 16, "bookmark {b}");
+        }
         assert!(
             db.prepare(format!("SELECT * FROM {table} WHERE id = 5"))
                 .first()

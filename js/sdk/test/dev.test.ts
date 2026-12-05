@@ -54,6 +54,26 @@ describe("dev runtime", () => {
     expect(await db.prepare("SELECT count(*) AS n FROM t").first("n")).toBe(2)
   })
 
+  it("SQLite sessions: bookmarks of a local counter, a bad session header is invalid", async () => {
+    const { runtime, env } = await dev({ bindings: { db: { kind: "sqlite" } } })
+    const db = env.db as SqliteBinding
+    const session = db.withSession("first-primary")
+    await session.prepare("CREATE TABLE t (x)").run()
+    expect(session.getBookmark()).toBe("0000000000000000-0000000000000001")
+    const insert = await session.prepare("INSERT INTO t VALUES (1)").run()
+    expect(insert.meta.served_by_primary).toBe(true)
+    expect(session.getBookmark()).toBe("0000000000000000-0000000000000002")
+    for (const value of ["first-replica", "00000000000000AA-0000000000000001", "1-2"]) {
+      const res = await fetch(`${runtime.url}/v1/sqlite/db/query`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-opngw-session": value },
+        body: JSON.stringify({ sql: "SELECT 1", params: [] }),
+      })
+      expect(res.status).toBe(400)
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("invalid")
+    }
+  })
+
   it("buckets: versions, conditions, ranges, metadata", async () => {
     const { env } = await dev({
       bindings: { files: { kind: "bucket" }, archive: { kind: "bucket", versioning: true } },

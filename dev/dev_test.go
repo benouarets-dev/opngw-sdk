@@ -403,3 +403,40 @@ func TestLocalTargetsAndOtherProcesses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSQLiteSessionsAndBookmarks(t *testing.T) {
+	ctx := context.Background()
+	r, env := start(t, dev.Options{Dir: t.TempDir(), Bindings: map[string]dev.Binding{"db": {Kind: opngw.KindSQLite}}})
+	db, _ := env.SQLite("db")
+	s := db.WithSession(opngw.FirstPrimary)
+	if _, err := s.Prepare("CREATE TABLE t (x)").Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := s.Bookmark()
+	meta, err := s.Prepare("INSERT INTO t VALUES (1)").Run(ctx)
+	if err != nil || meta.ServedByPrimary == nil || !*meta.ServedByPrimary {
+		t.Fatalf("meta %+v %v", meta, err)
+	}
+	second := s.Bookmark()
+	if first != "0000000000000000-0000000000000001" || second <= first {
+		t.Fatalf("bookmarks %q %q", first, second)
+	}
+	next := db.WithSession(second)
+	row, err := next.Prepare("SELECT count(*) AS n FROM t").First(ctx)
+	if err != nil || row.Get("n") != int64(1) || next.Bookmark() < second {
+		t.Fatalf("row %v %v bookmark %q", row, err, next.Bookmark())
+	}
+	for _, header := range []string{"first-replica", "00000000000000AA-0000000000000001", "1-2"} {
+		req, _ := http.NewRequest("POST", r.URL()+"/v1/sqlite/db/query", strings.NewReader(`{"sql":"SELECT 1","params":[]}`))
+		req.Header.Set("x-opngw-session", header)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 400 || !strings.Contains(string(body), `"invalid"`) {
+			t.Fatalf("%q: %d %s", header, res.StatusCode, body)
+		}
+	}
+}

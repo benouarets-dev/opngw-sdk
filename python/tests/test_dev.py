@@ -46,6 +46,36 @@ def test_sqlite_has_d1_semantics(tmp_path: Path, clock: Clock) -> None:
     assert (tmp_path / "db.sqlite").exists()
 
 
+def test_sqlite_sessions_and_bookmarks(clock: Clock) -> None:
+    import urllib.error
+    import urllib.request
+
+    with Runtime(bindings={"db": Binding("sqlite")}, clock=clock) as dev:
+        db = dev.env().sqlite("db")
+        session = db.with_session(opngw.FIRST_PRIMARY)
+        session.prepare("CREATE TABLE t (x)").run()
+        assert session.bookmark == "0000000000000000-0000000000000001"
+        assert session.prepare("INSERT INTO t VALUES (1)").run().meta.served_by_primary is True
+        assert session.bookmark == "0000000000000000-0000000000000002"
+        mark = session.bookmark
+        later = db.with_session(mark)
+        assert later.prepare("SELECT count(*) AS n FROM t").first("n") == 1
+        assert later.bookmark is not None
+        assert later.bookmark >= mark
+        url = dev.environ()["OPNGW_BINDINGS_URL"] + "/v1/sqlite/db/query"
+        for value in ["first-replica", "00000000000000AA-0000000000000001", "1-2"]:
+            request = urllib.request.Request(
+                url,
+                data=b'{"sql":"SELECT 1","params":[]}',
+                headers={"content-type": "application/json", "x-opngw-session": value},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(request)
+            assert raised.value.code == 400
+            assert b'"invalid"' in raised.value.read()
+
+
 def test_bucket_versions_conditions_ranges(clock: Clock) -> None:
     bindings = {"files": Binding("bucket"), "archive": Binding("bucket", versioning=True)}
     with Runtime(bindings=bindings, clock=clock) as dev:

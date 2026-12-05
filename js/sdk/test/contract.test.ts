@@ -166,6 +166,11 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
       ]),
     ).rejects.toBeInstanceOf(SqliteError)
     expect(await db.prepare(`SELECT count(*) AS n FROM ${table}`).first("n")).toBe(1)
+    // Sessions (opngw ADR-0125): servers before read replicas send no bookmark.
+    const session = db.withSession("first-primary")
+    expect(await session.prepare(`SELECT count(*) AS n FROM ${table}`).first("n")).toBe(1)
+    const bookmark = session.getBookmark()
+    if (bookmark !== null) expect(bookmark).toMatch(/^[0-9a-f]{16}-[0-9a-f]{16}$/)
     await db.exec(`DROP TABLE ${table}`)
   })
 

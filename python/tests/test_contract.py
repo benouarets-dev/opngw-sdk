@@ -14,6 +14,7 @@ import asyncio
 import datetime as dt
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -167,6 +168,11 @@ def test_sqlite() -> None:
             db.batch([db.prepare(f"INSERT INTO {table} (id) VALUES (1)"),
                       db.prepare("INSERT INTO nowhere VALUES (1)")])  # fmt: skip
         assert db.prepare(f"SELECT count(*) AS n FROM {table}").first("n") == 1
+        # Sessions (opngw ADR-0125): servers before read replicas send no bookmark.
+        session = db.with_session(opngw.FIRST_PRIMARY)
+        assert session.prepare(f"SELECT count(*) AS n FROM {table}").first("n") == 1
+        if session.bookmark is not None:
+            assert re.fullmatch(r"[0-9a-f]{16}-[0-9a-f]{16}", session.bookmark)
         results = db.batch([db.prepare(f"INSERT INTO {table} (id) VALUES (?)").bind(1),
                             db.prepare(f"SELECT id FROM {table} ORDER BY id")])  # fmt: skip
         assert results[1].rows == [(1,), ("9223372036854775807",)]

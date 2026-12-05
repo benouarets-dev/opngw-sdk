@@ -37,7 +37,7 @@ function rpcOf(env: WrappedEnv): BindingsRpc {
 export function sqlite(env: WrappedEnv): SqliteBinding {
   const rpc = rpcOf(env)
   return new SqliteBinding(env.name, {
-    query: (statements) => rpc.sqliteQuery(env.name, statements),
+    query: (statements, session) => rpc.sqliteQuery(env.name, statements, session),
   })
 }
 
