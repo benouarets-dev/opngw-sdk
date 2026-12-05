@@ -471,6 +471,26 @@ public sealed class Env : IDisposable
     /// <see cref="ConfigurationException"/> for a local target that is not an absolute URL.</summary>
     public Service Service(string name) => Binding(name, BindingKind.Service, config => new Service(this, name, config));
 
+    /// <summary>The workflow binding of that name (like a Cloudflare Workflows binding). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public WorkflowBinding Workflow(string name) => Binding(name, BindingKind.Workflow, config => new WorkflowBinding(this, name, config));
+
+    /// <summary>The email binding of that name (Cloudflare's <c>send_email</c>). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public EmailBinding Email(string name) => Binding(name, BindingKind.Email, config => new EmailBinding(this, name, config));
+
+    /// <summary>The vector index of that name (like Cloudflare Vectorize). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public VectorizeIndex Vectorize(string name) => Binding(name, BindingKind.Vectorize, config => new VectorizeIndex(this, name, config));
+
+    /// <summary>The images binding of that name (like Cloudflare's images binding). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public ImagesBinding Images(string name) => Binding(name, BindingKind.Images, config => new ImagesBinding(this, name, config));
+
+    /// <summary>The browser binding of that name (like Cloudflare Browser Rendering). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public Browser Browser(string name) => Binding(name, BindingKind.Browser, config => new Browser(this, name, config));
+
     /// <summary>Closes the environment's connections. Bindings taken from it stop working.</summary>
     public void Dispose() => Transport.Dispose();
 

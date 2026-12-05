@@ -104,6 +104,58 @@ automatic preparation off and keep session state inside transactions. A service 
 answers come back as they are, error statuses included; only failures of the binding itself
 (`binding_not_found`, `wrong_kind`, `unavailable`, …) throw.
 
+## Workflows, email, vector indexes, images, browsers
+
+```csharp
+var checkout = env.Workflow("checkout"); // like a Cloudflare Workflows binding
+var instance = await checkout.CreateAsync(new WorkflowCreateOptions { Id = "order-7", Params = new { order = 7 } });
+await checkout.CreateBatchAsync([new() { Id = "a" }, new() { Id = "b" }]); // idempotent: a taken id gives that instance
+var status = await instance.StatusAsync();                               // Status, Output (JsonElement), Error
+await instance.SendEventAsync("approved", new { by = "ops" });           // PauseAsync, ResumeAsync, TerminateAsync, RestartAsync
+var again = await checkout.GetAsync("order-7");                          // InstanceNotFoundException when missing
+
+var mail = env.Email("mail"); // Cloudflare's send_email
+var sent = await mail.SendAsync(new EmailMessageBuilder
+{
+    From = new EmailAddress("noreply@example.com", "Shop"), To = ["ada@example.com"], Subject = "Receipt",
+    Text = "Thanks", Html = "<p>Thanks</p>",
+    Attachments = [new Attachment(pdf, "receipt.pdf", "application/pdf")],
+}, idempotencyKey: "order-7");
+await mail.SendRawAsync("noreply@example.com", ["ada@example.com"], mime);
+var delivery = await mail.StatusAsync(sent.MessageId);                   // Status, Events
+
+var index = env.Vectorize("docs"); // like Cloudflare Vectorize
+await index.UpsertAsync([new Vector("a", embedding) { Namespace = "en" }.WithMetadata(new { genre = "doc" })]);
+var found = await index.QueryAsync(embedding, new VectorQuery { TopK = 3, Filter = new { genre = "doc" }, ReturnMetadata = ReturnMetadata.All });
+// QueryByIdAsync, GetByIdsAsync, DeleteByIdsAsync, DescribeAsync
+
+var images = env.Images("media"); // like Cloudflare's images binding
+var info = await images.InfoAsync(bytes);                                // Format, FileSize, Width, Height
+var result = await images.Input(bytes).Transform(new { width = 200, fit = "cover" })
+    .Draw(logo, new ImageDrawOptions { Bottom = 8, Right = 8, Opacity = 0.8 })
+    .OutputAsync(new ImageOutput { Format = "webp", Quality = 80 }); // result.ContentType, result.Bytes, result.Image()
+
+var browser = env.Browser("browser"); // like Cloudflare Browser Rendering
+var session = await browser.AcquireAsync(TimeSpan.FromMinutes(1));
+var ws = browser.WebSocketUrl(session); // PuppeteerSharp's BrowserWSEndpoint, Playwright's ConnectOverCDPAsync
+var html = await browser.ContentAsync(new { url = "https://example.com" });
+var png = await browser.ScreenshotAsync(new { url = "https://example.com" });
+// SessionsAsync, HistoryAsync, LimitsAsync, GetSessionAsync, CloseSessionAsync, QuickActionAsync, MarkdownAsync,
+// LinksAsync, ScrapeAsync, SnapshotAsync, JsonAsync, AccessibilityTreeAsync, PdfAsync
+```
+
+Instance ids are 1–100 characters of `[A-Za-z0-9_-]` not starting with `-`
+(`WorkflowBinding.ValidInstanceId`); params and event payloads at most 1 MiB of JSON. The email
+service's refusals throw `EmailSendException` with Cloudflare's `E_*` code (`RetryAfter` on
+`E_RATE_LIMIT_EXCEEDED`); a message that does not match the interface throws `ArgumentException`
+before any request. Vectorize's limits are checked before a call: ids 1–64 bytes, 1–1536 finite
+values, metadata a JSON object of at most 10 KiB, 1000 vectors or ids per call, `TopK` 1–100 (50
+with values or all metadata). The image engine's refusals throw `ImagesException` with Cloudflare's
+number (`ImagesCode`, `Message` reads `IMAGES_TRANSFORM_ERROR <code>: <message>`); text overlays,
+`rgb`/`rgba`, composites other than `over` and nested draws are refused with 9432 before a call. A
+quick action's failure envelope throws with Cloudflare's code as a string (`"2001"`) and the HTTP
+status; `too_many_sessions` is a `RateLimitedException`.
+
 ## Errors
 
 Every error of a call is an `OpngwException` with `Code`, `Status` (0 without an answer),

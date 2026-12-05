@@ -333,11 +333,74 @@ internal sealed partial class Transport : IDisposable
         }
     }
 
+    /// <summary>Reads an answer's body to the end and disposes the answer; a broken body is
+    /// <c>unavailable</c> or <c>timeout</c>.</summary>
+    internal static async Task<byte[]> ReadBytesAsync(HttpResponseMessage response, string? binding, CancellationToken cancellationToken)
+    {
+        using (response)
+        {
+            try
+            {
+                return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException)
+            {
+                throw NetworkError(binding, error);
+            }
+        }
+    }
+
     /// <summary>A JSON request body.</summary>
     internal static ByteArrayContent JsonContent(byte[] utf8)
     {
         var content = new ByteArrayContent(utf8);
         content.Headers.TryAddWithoutValidation("Content-Type", "application/json");
         return content;
+    }
+
+    /// <summary>Compact JSON written by <paramref name="write"/> (non-ASCII kept as UTF-8).</summary>
+    internal static byte[] WriteJson(Action<Utf8JsonWriter> write)
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            write(writer);
+        }
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    /// <summary>Sends the call; a status of 300 or more throws its error, a success answers its
+    /// JSON (an empty body is <see langword="null"/> when <paramref name="expectJson"/> is
+    /// false).</summary>
+    internal async Task<JsonDocument?> CallJsonAsync(RpcCall call, CancellationToken cancellationToken, bool expectJson = true)
+    {
+        var response = await SendAsync(call, cancellationToken).ConfigureAwait(false);
+        if ((int)response.StatusCode >= 300)
+        {
+            throw await ErrorAsync(response, call, cancellationToken).ConfigureAwait(false);
+        }
+        if (!expectJson)
+        {
+            await ReadBytesAsync(response, call.Binding, cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+        return await ReadJsonAsync(response, call.Binding, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Like <see cref="CallJsonAsync"/>, the answer a JSON object (anything else is
+    /// <c>unavailable</c>).</summary>
+    internal async Task<JsonDocument> CallObjectAsync(RpcCall call, CancellationToken cancellationToken)
+    {
+        var doc = (await CallJsonAsync(call, cancellationToken).ConfigureAwait(false))!;
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            doc.Dispose();
+            throw new UnavailableException("the answer is not the expected JSON object", "unavailable", 200, call.Binding);
+        }
+        return doc;
     }
 }
