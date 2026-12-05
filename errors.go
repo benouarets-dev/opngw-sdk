@@ -1,6 +1,9 @@
 package opngw
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // Error is the error of every binding call. Match its category with [errors.Is] and the
 // sentinels below (errors.Is(err, opngw.ErrObjectNotFound)); read the code and status with
@@ -17,6 +20,9 @@ type Error struct {
 	Binding string
 	// Size is the object's size from content-range on range_not_satisfiable, else -1.
 	Size int64
+	// RetryAfter is the answer's Retry-After on rate_limited and queue_full (ErrRateLimited),
+	// else 0.
+	RetryAfter time.Duration
 	// Err is the underlying error (a network error, a context error), if any.
 	Err error
 
@@ -73,6 +79,16 @@ var (
 	ErrInstanceFinished error = sentinel("opngw: instance finished")
 	// ErrBusy: a call of the workflow engine holds the instance; restart it later (409 busy).
 	ErrBusy error = sentinel("opngw: instance busy")
+	// ErrMessageNotFound: a message of an email binding does not exist (404
+	// message_not_found, ADR-0108).
+	ErrMessageNotFound error = sentinel("opngw: message not found")
+	// ErrRejected: the binding's policy or the sending setup refused the message (ADR-0108):
+	// from_not_allowed, destination_not_allowed (403), domain_not_verified,
+	// recipient_suppressed (422); [Error.Code] says which.
+	ErrRejected error = sentinel("opngw: rejected")
+	// ErrRateLimited: too many messages for now (429 rate_limited or queue_full, ADR-0108);
+	// [Error.RetryAfter] is the answer's Retry-After.
+	ErrRateLimited error = sentinel("opngw: rate limited")
 	// ErrPreconditionFailed: an if-match condition did not hold (412 precondition_failed).
 	ErrPreconditionFailed error = sentinel("opngw: precondition failed")
 	// ErrNotModified: an if-none-match condition did not hold (304).
@@ -148,6 +164,12 @@ func kindOf(code string, sqlite bool) error {
 		return ErrInstanceFinished
 	case "busy":
 		return ErrBusy
+	case "message_not_found":
+		return ErrMessageNotFound
+	case "from_not_allowed", "destination_not_allowed", "domain_not_verified", "recipient_suppressed":
+		return ErrRejected
+	case "rate_limited", "queue_full":
+		return ErrRateLimited
 	}
 	return nil
 }

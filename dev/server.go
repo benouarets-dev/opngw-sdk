@@ -111,7 +111,7 @@ func (r *Runtime) serve(w http.ResponseWriter, req *http.Request) error {
 		return invalid("the binding name is not valid")
 	}
 	kinds := map[string]opngw.Kind{"sqlite": opngw.KindSQLite, "buckets": opngw.KindBucket, "postgres": opngw.KindPostgres,
-		"service": opngw.KindService, "kv": opngw.KindKV, "queue": opngw.KindQueue, "workflow": opngw.KindWorkflow}
+		"service": opngw.KindService, "kv": opngw.KindKV, "queue": opngw.KindQueue, "workflow": opngw.KindWorkflow, "email": opngw.KindEmail}
 	kind, ok := kinds[area]
 	if !ok {
 		return unknownCall()
@@ -133,6 +133,8 @@ func (r *Runtime) serve(w http.ResponseWriter, req *http.Request) error {
 		return r.serveKV(w, req, b, tail)
 	case opngw.KindQueue:
 		return r.serveQueue(w, req, b, tail)
+	case opngw.KindEmail:
+		return r.serveEmail(w, req, b, tail)
 	default:
 		return r.serveWorkflow(w, req, b, tail)
 	}

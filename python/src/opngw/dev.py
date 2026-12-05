@@ -148,6 +148,13 @@ class Binding:
     #: PostgreSQL: what ``GET /v1/postgres/{name}`` answers (and ``owner`` for role=owner).
     connection_string: str | None = None
     owner_connection_string: str | None = None
+    #: Email: the From addresses (or bare domains for any address there) the binding may send
+    #: from; ``None`` allows any.
+    allowed_sender_addresses: list[str] | None = None
+    #: Email: the one recipient every message must have (excludes the next field).
+    destination_address: str | None = None
+    #: Email: the recipients a message may have; ``None`` allows any.
+    allowed_destination_addresses: list[str] | None = None
 
 
 # --- errors and helpers ------------------------------------------------------------------------
@@ -1347,6 +1354,10 @@ class _Bound:
     sqlite: _SQLiteDB | None = None
     engine: WorkflowEngine | None = None
     settings: _QueueSettings = field(default_factory=_QueueSettings)
+    #: Email: the messages' views (with their MIME bytes under ``_raw``) by id.
+    emails: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Email: idempotency key -> (request body, message id).
+    idempotency: dict[str, tuple[bytes, str]] = field(default_factory=dict)
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -1452,6 +1463,12 @@ class Runtime:
             bound.sqlite = _SQLiteDB(file)
         elif b.kind == "workflow":
             bound.engine = self._engine(name, b)
+        elif b.kind == "email":
+            if b.destination_address and b.allowed_destination_addresses:
+                raise ValueError(
+                    f"binding {name}: destination_address and allowed_destination_addresses "
+                    "exclude each other"
+                )
         elif b.kind not in ("bucket", "kv", "queue", "service", "postgres"):
             raise ValueError(f"binding {name}: kind {b.kind!r} is not served by the dev runtime")
         if b.consumer is not None and b.kind != "queue":
@@ -1753,6 +1770,7 @@ class Runtime:
             "kv": "kv",
             "queue": "queue",
             "workflow": "workflow",
+            "email": "email",
         }
         if area not in kinds:
             raise _Fail(404, "unknown_call", "no such call")
@@ -2096,6 +2114,214 @@ class Runtime:
         return self._json(
             200, {"id": instance_id, "status": _WIRE_STATUS.get(found.status, found.status)}
         )
+
+    def _rpc_email(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: Any,
+        headers: dict[str, str],
+        body: bytes,
+        _: str,
+    ) -> Any:
+        parts = (tail or "").split("/")
+        if parts[0] != "messages" or len(parts) > 2:
+            raise _Fail(404, "unknown_call", "no such call")
+        if len(parts) == 2:
+            self._allow(method, "GET")
+            message_id = urllib.parse.unquote(parts[1])
+            with self._lock:
+                view = b.emails.get(message_id)
+            if view is None:
+                raise _Fail(404, "message_not_found", f"no message {message_id}")
+            out = {k: v for k, v in view.items() if k != "_raw"}
+            out["events"] = [
+                {"id": f"{message_id}-1", "type": "queued", "created_at": view["created_at"]},
+                {"id": f"{message_id}-2", "type": "sent", "created_at": view["created_at"]},
+            ]
+            return self._json(200, out)
+        self._allow(method, "POST")
+        if len(body) > _MAX_EMAIL_BODY:
+            raise _Fail(413, "too_large", "the message is too large")
+        key = headers.get("idempotency-key")
+        if key is not None and not 1 <= len(key) <= 255:
+            raise _invalid("Idempotency-Key has 1 to 255 characters")
+        if key is not None:
+            with self._lock:
+                seen = b.idempotency.get(key)
+            if seen is not None:
+                if seen[0] != body:
+                    raise _Fail(
+                        409, "idempotency_conflict", "the key was used with another message"
+                    )
+                view = b.emails[seen[1]]
+                out = {k: v for k, v in view.items() if k != "_raw"}
+                return self._json(200, out, {"idempotent-replayed": "true"})
+        data = self._body(body)
+        if not isinstance(data, dict):
+            raise _invalid("the body is a JSON object")
+        sender, recipients, cc, bcc = _email_envelope(data)
+        _email_policy(b.config, sender, recipients + cc + bcc)
+        message_id = str(uuid.uuid4())
+        now = _iso(self.clock.ms())
+        if "raw" in data:
+            raw = _b64decode(data["raw"], "raw")
+        else:
+            raw = _email_mime(data, message_id, sender, recipients, cc, self.clock.now())
+        view = {
+            "id": message_id,
+            "status": "sent",
+            "from": sender,
+            "recipients": recipients + cc + bcc,
+            "size": len(raw),
+            "attempts": 1,
+            "last_error": None,
+            "idempotency_key": key,
+            "created_at": now,
+            "updated_at": now,
+            "sent_at": now,
+        }
+        path = None
+        if self.dir:
+            folder = os.path.join(self.dir, "email", b.name)
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, f"{message_id}.eml")
+            with open(path, "wb") as f:
+                f.write(raw)
+        with self._lock:
+            b.emails[message_id] = {**view, "_raw": raw}
+            if key is not None:
+                b.idempotency[key] = (body, message_id)
+        line = (
+            f"opngw dev: email {b.name}: {message_id} from {sender} to "
+            f"{', '.join(view['recipients'])} ({len(raw)} bytes)"
+        )
+        print(line + (f" -> {path}" if path else ""), file=sys.stderr)
+        return self._json(202, view)
+
+
+# --- email -------------------------------------------------------------------------------------
+
+_MAX_EMAIL_BODY = 40 << 20
+
+
+def _b64decode(value: Any, what: str) -> bytes:
+    if not isinstance(value, str):
+        raise _invalid(f"{what} is base64 text")
+    try:
+        return base64.b64decode(value, validate=True)
+    except ValueError:
+        raise _invalid(f"{what} is not valid base64") from None
+
+
+def _address_list(value: Any, what: str) -> list[str]:
+    if value is None:
+        return []
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list) or not all(isinstance(a, str) and a for a in items):
+        raise _invalid(f"{what} is an address or a list of addresses")
+    return list(items)
+
+
+def _email_envelope(data: dict[str, Any]) -> tuple[str, list[str], list[str], list[str]]:
+    sender = data.get("from")
+    if not isinstance(sender, str) or not sender:
+        raise _invalid("from is required")
+    to = _address_list(data.get("to"), "to")
+    if not to:
+        raise _invalid("to names at least one recipient")
+    if "raw" in data:
+        return sender, to, [], []
+    subject = data.get("subject")
+    if not isinstance(subject, str) or not subject:
+        raise _invalid("subject is required")
+    if not isinstance(data.get("text"), str) and not isinstance(data.get("html"), str):
+        raise _invalid("a message has text, html or both")
+    return sender, to, _address_list(data.get("cc"), "cc"), _address_list(data.get("bcc"), "bcc")
+
+
+def _email_policy(config: Binding, sender: str, recipients: list[str]) -> None:
+    allowed = config.allowed_sender_addresses
+    if allowed:
+        low = sender.lower()
+        domain = low.rpartition("@")[2]
+        if not any(a.lower() == low or ("@" not in a and a.lower() == domain) for a in allowed):
+            raise _Fail(403, "from_not_allowed", f"{sender} is not an allowed sender")
+    fixed = config.destination_address
+    if fixed and any(r.lower() != fixed.lower() for r in recipients):
+        raise _Fail(403, "destination_not_allowed", f"every recipient must be {fixed}")
+    listed = config.allowed_destination_addresses
+    if listed:
+        lows = {a.lower() for a in listed}
+        refused = [r for r in recipients if r.lower() not in lows]
+        if refused:
+            raise _Fail(
+                403, "destination_not_allowed", f"not allowed recipients: {', '.join(refused)}"
+            )
+
+
+def _email_mime(
+    data: dict[str, Any],
+    message_id: str,
+    sender: str,
+    to: list[str],
+    cc: list[str],
+    now: dt.datetime,
+) -> bytes:
+    lines = [f"From: {sender}", f"To: {', '.join(to)}"]
+    if cc:
+        lines.append(f"Cc: {', '.join(cc)}")
+    if isinstance(data.get("reply_to"), str):
+        lines.append(f"Reply-To: {data['reply_to']}")
+    lines += [
+        f"Subject: {data['subject']}",
+        f"Date: {email.utils.format_datetime(now.astimezone(_UTC))}",
+        f"Message-ID: <{message_id}@opngw.dev>",
+        "MIME-Version: 1.0",
+    ]
+    extra = data.get("headers")
+    if isinstance(extra, dict):
+        lines += [f"{k}: {v}" for k, v in extra.items()]
+    parts: list[tuple[list[str], str]] = []
+    for kind in ("text", "html"):
+        if isinstance(data.get(kind), str):
+            content_type = "text/plain" if kind == "text" else "text/html"
+            parts.append(
+                (
+                    [
+                        f"Content-Type: {content_type}; charset=utf-8",
+                        "Content-Transfer-Encoding: 8bit",
+                    ],
+                    data[kind].replace("\r\n", "\n").replace("\n", "\r\n"),
+                )
+            )
+    attachments = data.get("attachments") or []
+    if not isinstance(attachments, list):
+        raise _invalid("attachments is a list")
+    for a in attachments:
+        if not isinstance(a, dict) or not isinstance(a.get("filename"), str):
+            raise _invalid("an attachment has a filename and content")
+        content = _b64decode(a.get("content"), "an attachment's content")
+        disposition = a.get("disposition") or "attachment"
+        head = [
+            f"Content-Type: {a.get('content_type') or 'application/octet-stream'}",
+            f'Content-Disposition: {disposition}; filename="{a["filename"]}"',
+        ]
+        if a.get("content_id"):
+            head.append(f"Content-ID: <{a['content_id']}>")
+        head.append("Content-Transfer-Encoding: base64")
+        encoded = base64.b64encode(content).decode()
+        parts.append((head, "\r\n".join(encoded[i : i + 76] for i in range(0, len(encoded), 76))))
+    if len(parts) == 1 and not attachments:
+        head, text = parts[0]
+        return "\r\n".join([*lines, *head, "", text]).encode()
+    boundary = f"opngw-{message_id}"
+    out = [*lines, f'Content-Type: multipart/mixed; boundary="{boundary}"', ""]
+    for head, text in parts:
+        out += [f"--{boundary}", *head, "", text]
+    out += [f"--{boundary}--", ""]
+    return "\r\n".join(out).encode()
 
 
 # --- local targets of BindingConfig ------------------------------------------------------------

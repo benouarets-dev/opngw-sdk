@@ -9,6 +9,7 @@ The client for the bindings of an application on [opngw](https://opngw.com), mod
 - KV like Workers KV, queues like Cloudflare Queues
 - service bindings, cron triggers and durable workflows like Workers, workflow bindings to start
   them from code
+- email bindings like Cloudflare's `send_email` (sending), Email Workers (receiving)
 - Durable Objects in isolates, typed like Cloudflare's, and in containers (`@opngw/sdk/objects`)
 
 It is ESM, has no runtime dependencies and runs on Node 22.12+, Bun and workerd.
@@ -281,6 +282,36 @@ app.use(opngwMiddleware({ scheduled }))
 ```
 
 A failed fire (the handler throws: `500`) is not retried; the next fire is the next attempt.
+
+## Sending mail (send_email-like)
+
+A `kind: email` resource (opngw ADR-0108) sends mail through opngw's email service; its policy
+(`allowed_sender_addresses`, `destination_address` or `allowed_destination_addresses`) is the
+manifest's, and the binding holds no key. `send` takes a structured message, or a raw MIME
+message: this SDK's `EmailMessage`, Cloudflare's `EmailMessage` from `cloudflare:email`
+(Workers code runs unchanged) or any `{ from, to, raw }`.
+
+```ts
+import { email } from "@opngw/sdk"
+
+const mail = email("mail", env)
+const sent = await mail.send({
+  from: "Shop <noreply@example.com>",
+  to: "a@example.org",
+  subject: "Your receipt",
+  text: "Thanks!",
+  attachments: [{ filename: "receipt.pdf", content: pdf, contentType: "application/pdf" }],
+  idempotencyKey: `receipt-${order}`,
+})
+await mail.sendRaw("noreply@example.com", ["a@example.org"], mime)
+const { status, events } = await mail.status(sent.id) // queued, deferred, sent, failed
+```
+
+`send` answers once the message is queued (`replayed` when the idempotency key was used
+before). `RejectedError` means the policy, the domain or the suppression list refused it,
+`RateLimitedError` (`retryAfter`) that too many are on their way. In the dev runtime a
+`{ kind: "email" }` binding applies the same policy and writes each message to
+`<dir>/email/<name>/<id>.eml` instead of sending it.
 
 ## Receiving mail (Email Workers-like)
 
@@ -605,5 +636,6 @@ Every error is an `OpngwError` with `code` and `status`. The subclasses are
 `PreconditionFailedError`, `NotModifiedError`, `RangeNotSatisfiableError` (with `size`),
 `TooLargeError`, `FullError`, `InstanceNotFoundError` and `WorkflowNotFoundError` (both
 `NotFoundError`s), `InstanceExistsError`, `InstanceFinishedError`, `InstanceBusyError`,
-`UnavailableError`, `TimeoutError`, `SqliteError` and `ConfigurationError`. See
+`MessageNotFoundError` (a `NotFoundError`), `RejectedError`, `RateLimitedError` (with
+`retryAfter`), `UnavailableError`, `TimeoutError`, `SqliteError` and `ConfigurationError`. See
 [docs/contract.md](../../docs/contract.md).

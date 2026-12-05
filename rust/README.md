@@ -2,7 +2,8 @@
 
 Bindings to the data services of an application's environment on [opngw](https://opngw.com):
 SQLite (like D1), buckets (like R2), PostgreSQL (like Hyperdrive), KV (like Workers KV), queues
-(like Cloudflare Queues), workflows (like Cloudflare Workflows), service bindings, and the
+(like Cloudflare Queues), workflows (like Cloudflare Workflows), email sending (like Cloudflare's
+`send_email`), service bindings, and the
 invocations opngw sends to a component (cron fires, queue batches, received mail, workflow calls).
 
 The crate is `opngw-sdk`, the library `opngw`. Async on tokio, typed rows through serde, the
@@ -61,6 +62,13 @@ async fn demo() -> opngw::Result<()> {
     let checkout = env.workflow("checkout")?;
     let instance = checkout.create(opngw::workflow_binding::CreateOptions::id("order-7")).await?;
     let status = instance.status().await?; // pause/resume/terminate/restart/send_event
+
+    // Email, like Cloudflare's send_email binding: structured, or a whole MIME message.
+    let mail = env.email("mail")?;
+    let sent = mail
+        .send(opngw::OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "Receipt").text("Thanks"))
+        .await?;
+    let status = mail.status(&sent.id).await?; // events: queued, sent, delivered, bounced, …
 
     // Service bindings, like a Workers service binding.
     let response = env.service("payments")?
@@ -159,7 +167,8 @@ own (`impl WorkflowEntrypoint for Checkout`, served by `Workflow::from_entrypoin
 - **Dev runtime** (feature `dev`): `opngw::dev::Runtime::start(Options { bindings, crons,
   invocations, clock, .. })` is a local opngw — SQLite with D1 semantics, buckets with versions,
   KV with expiration, queues with consumers and dead-letter queues, a workflow engine, cron,
-  service and PostgreSQL bindings — behind a bindings RPC server: `runtime.env()` for this
+  service and PostgreSQL bindings, email bindings with the manifest's sender and recipient
+  policy that keep each message as `<dir>/email/<binding>/<id>.eml` — behind a bindings RPC server: `runtime.env()` for this
   process, `runtime.environ()` for another SDK or a container. On a virtual `Clock`,
   `runtime.drain(0)` runs sleeps, retries and delayed messages to their end in milliseconds; the
   state (`state.sqlite`) has the same tables as the other SDKs' dev runtimes.

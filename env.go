@@ -23,6 +23,8 @@ const (
 	KindKV       Kind = "kv"
 	KindQueue    Kind = "queue"
 	KindWorkflow Kind = "workflow"
+	// KindEmail is an email binding (opngw ADR-0108): [Env.Email].
+	KindEmail Kind = "email"
 	// KindDurableObject is a Durable Object namespace (opngw ADR-0091, ADR-0121):
 	// [Env.DurableObject].
 	KindDurableObject Kind = "durable_object"

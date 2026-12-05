@@ -37,6 +37,7 @@ from .bucket import (
     VersionListing,
 )
 from .durable_object import DurableObjectId, DurableObjectNamespace, DurableObjectStub
+from .email_binding import EmailBinding, EmailSendResult, EmailStatus, OutgoingEmail, RawEmail
 from .kv import KV, KVList, KVValue, Seconds
 from .postgres import ConnInfo, Postgres, Role
 from .queue import ContentType, Message, Queue, QueueMessage, Retry
@@ -49,6 +50,7 @@ __all__ = [
     "AsyncBucket",
     "AsyncDurableObjectNamespace",
     "AsyncDurableObjectStub",
+    "AsyncEmailBinding",
     "AsyncEnv",
     "AsyncKV",
     "AsyncObjectBody",
@@ -467,6 +469,32 @@ class AsyncWorkflowBinding:
         return AsyncWorkflowInstance(await _thread(self.sync.get, id))
 
 
+class AsyncEmailBinding:
+    """An email binding with ``async`` methods; see :class:`opngw.EmailBinding`."""
+
+    def __init__(self, binding: EmailBinding) -> None:
+        self.sync = binding
+        self.name = binding.name
+
+    async def send(self, message: OutgoingEmail | RawEmail) -> EmailSendResult:
+        return await _thread(self.sync.send, message)
+
+    async def send_raw(
+        self,
+        from_: str,
+        to: str | Sequence[str],
+        raw: bytes | str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> EmailSendResult:
+        return await _thread(
+            functools.partial(self.sync.send_raw, from_, to, raw, idempotency_key=idempotency_key)
+        )
+
+    async def status(self, id: str) -> EmailStatus:  # noqa: A002
+        return await _thread(self.sync.status, id)
+
+
 class AsyncServiceResponse:
     """The target's answer with an ``async`` body; ``async with`` closes it."""
 
@@ -559,6 +587,9 @@ class AsyncEnv:
 
     def workflow(self, name: str) -> AsyncWorkflowBinding:
         return AsyncWorkflowBinding(self.sync.workflow(name))
+
+    def email(self, name: str) -> AsyncEmailBinding:
+        return AsyncEmailBinding(self.sync.email(name))
 
     def service(self, name: str) -> AsyncService:
         return AsyncService(self.sync.service(name))

@@ -19,6 +19,7 @@ __all__ = [
     "InstanceNotFoundError",
     "InvalidRequestError",
     "KeyNotFoundError",
+    "MessageNotFoundError",
     "MethodNotAllowedError",
     "NotFoundError",
     "NotModifiedError",
@@ -27,6 +28,8 @@ __all__ = [
     "OpngwError",
     "PreconditionFailedError",
     "RangeNotSatisfiableError",
+    "RateLimitedError",
+    "RejectedError",
     "SQLiteError",
     "TimeoutError",
     "TooLargeError",
@@ -95,6 +98,23 @@ class InstanceNotFoundError(NotFoundError):
 
 class WorkflowNotFoundError(NotFoundError):
     """No live deployment has the bound workflow (``404 workflow_not_found``)."""
+
+
+class MessageNotFoundError(NotFoundError):
+    """A message sent through an email binding does not exist (``404 message_not_found``)."""
+
+
+class RejectedError(OpngwError):
+    """The email binding's policy or the sending setup refused the message: ``403
+    from_not_allowed``, ``destination_not_allowed``, ``422 domain_not_verified``,
+    ``recipient_suppressed``; ``code`` says which."""
+
+
+class RateLimitedError(OpngwError):
+    """Too many messages (``429 rate_limited``) or a full send queue (``429 queue_full``);
+    ``retry_after`` is the answer's ``Retry-After`` in seconds, when it had one."""
+
+    retry_after: float | None = None
 
 
 class UnknownCallError(OpngwError):
@@ -208,6 +228,13 @@ _BY_CODE_NOT_SQLITE: dict[str, type[OpngwError]] = {
     "instance_exists": InstanceExistsError,
     "instance_finished": InstanceFinishedError,
     "busy": BusyError,
+    "message_not_found": MessageNotFoundError,
+    "from_not_allowed": RejectedError,
+    "destination_not_allowed": RejectedError,
+    "domain_not_verified": RejectedError,
+    "recipient_suppressed": RejectedError,
+    "rate_limited": RateLimitedError,
+    "queue_full": RateLimitedError,
 }
 
 

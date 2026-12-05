@@ -1,6 +1,7 @@
 //! Errors of every binding call (opngw ADR-0083, ADR-0090, ADR-0091).
 
 use std::fmt;
+use std::time::Duration;
 
 /// A boxed error, as step functions and handlers return it.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -22,6 +23,15 @@ pub enum ErrorKind {
     InstanceNotFound,
     /// `404 workflow_not_found`: no live deployment has the bound workflow.
     WorkflowNotFound,
+    /// `404 message_not_found`: an email binding's message does not exist (or was not sent
+    /// through this binding).
+    MessageNotFound,
+    /// `403 from_not_allowed`, `403 destination_not_allowed`, `422 domain_not_verified`,
+    /// `422 recipient_suppressed`: the email binding's policy or the sending setup refused the
+    /// message ([`Error::code`] says which).
+    Rejected,
+    /// `429 rate_limited`, `429 queue_full`: try again later ([`Error::retry_after`]).
+    RateLimited,
     /// `404 unknown_call`: the proxy does not know the call (an SDK newer than the proxy).
     UnknownCall,
     /// `405 method_not_allowed`: the path exists, the method does not ([`Error::allow`]).
@@ -74,6 +84,7 @@ impl ErrorKind {
                 | Self::KeyNotFound
                 | Self::InstanceNotFound
                 | Self::WorkflowNotFound
+                | Self::MessageNotFound
         )
     }
 
@@ -107,6 +118,12 @@ impl ErrorKind {
             "instance_exists" => Self::InstanceExists,
             "instance_finished" => Self::InstanceFinished,
             "busy" => Self::Busy,
+            "message_not_found" => Self::MessageNotFound,
+            "from_not_allowed"
+            | "destination_not_allowed"
+            | "domain_not_verified"
+            | "recipient_suppressed" => Self::Rejected,
+            "rate_limited" | "queue_full" => Self::RateLimited,
             _ => Self::Other,
         }
     }
@@ -129,6 +146,7 @@ struct Inner {
     binding: Option<String>,
     size: Option<u64>,
     allow: Option<String>,
+    retry_after: Option<Duration>,
     source: Option<BoxError>,
 }
 
@@ -144,6 +162,7 @@ impl Error {
                 binding: None,
                 size: None,
                 allow: None,
+                retry_after: None,
                 source: None,
             }),
         }
@@ -170,6 +189,10 @@ impl Error {
 
     pub(crate) fn set_allow(&mut self, allow: String) {
         self.inner.allow = Some(allow);
+    }
+
+    pub(crate) fn set_retry_after(&mut self, after: Duration) {
+        self.inner.retry_after = Some(after);
     }
 
     /// The exception a Durable Object's method threw: its remote name (`Error`, `TypeError`, a
@@ -224,8 +247,14 @@ impl Error {
         self.inner.allow.as_deref()
     }
 
+    /// How long to wait before trying again, from the `Retry-After` header (seconds) of a
+    /// [`ErrorKind::RateLimited`] answer, when it had one.
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.inner.retry_after
+    }
+
     /// Whether the error is one of the "does not exist" codes (binding, object, key, instance,
-    /// workflow).
+    /// workflow, message).
     pub fn is_not_found(&self) -> bool {
         self.inner.kind.is_not_found()
     }
@@ -312,6 +341,19 @@ mod tests {
         assert_eq!(ErrorKind::of_code("invalid", true), ErrorKind::Invalid);
         assert_eq!(ErrorKind::of_code("sql", true), ErrorKind::Sqlite);
         assert_eq!(ErrorKind::of_code("whatever", false), ErrorKind::Other);
+        assert_eq!(
+            ErrorKind::of_code("message_not_found", false),
+            ErrorKind::MessageNotFound
+        );
+        assert!(ErrorKind::MessageNotFound.is_not_found());
+        assert_eq!(
+            ErrorKind::of_code("recipient_suppressed", false),
+            ErrorKind::Rejected
+        );
+        assert_eq!(
+            ErrorKind::of_code("queue_full", false),
+            ErrorKind::RateLimited
+        );
         let e = Error::invalid(Some("files"), "bad key");
         assert_eq!(e.to_string(), "opngw: binding files: bad key (invalid)");
         let e = Error::new(ErrorKind::Other, "x", "");

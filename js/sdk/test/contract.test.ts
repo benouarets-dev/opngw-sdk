@@ -13,12 +13,14 @@ import {
   BindingNotFoundError,
   bindingNames,
   bucket,
+  email,
   InstanceExistsError,
   InstanceFinishedError,
   InstanceNotFoundError,
   InvalidRequestError,
   kv,
   loadEnv,
+  MessageNotFoundError,
   queue,
   parseConnectionString,
   postgres,
@@ -596,5 +598,22 @@ describe.skipIf(!url)("contract against a real bindings proxy", () => {
       ])
     }
     expect(() => workflow("config", env)).toThrow(WrongKindError)
+  })
+
+  test("email (ADR-0108), when the server has an email binding mail", async (ctx) => {
+    expect(() => email("config", env)).toThrow(WrongKindError)
+    if (!bindingNames(env).includes("mail")) return ctx.skip()
+    const mail = email("mail", env)
+    await expect(mail.status("00000000-0000-4000-8000-000000000000")).rejects.toBeInstanceOf(
+      MessageNotFoundError,
+    )
+    for (const [path, status, code] of [
+      ["/v1/email/config/messages", 409, "wrong_kind"],
+      ["/v1/email/nope/messages", 404, "binding_not_found"],
+    ] as const) {
+      const res = await fetch(`${url}${path}`, { method: "POST", body: "{}" })
+      await res.body?.cancel()
+      expect([path, res.status, res.headers.get("x-opngw-error")]).toEqual([path, status, code])
+    }
   })
 })

@@ -4,17 +4,18 @@ The authoritative contract is ADR-0083 ("SDK endpoint (bindings RPC, version 1)"
 Decision) in the opngw repository. This page records how the SDKs read it and where they still
 differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts` for TypeScript;
 `transport.go` (HTTP and errors) with `sqlite.go`, `bucket.go`, `postgres.go`, `service.go`,
-`kv.go`, `queue.go` and `workflow_binding.go` for Go; `python/src/opngw/_http.py` (HTTP and
+`kv.go`, `queue.go`, `workflow_binding.go` and `email_binding.go` for Go; `python/src/opngw/_http.py` (HTTP and
 errors) with one module per binding (`sqlite.py`, `bucket.py`, …) for Python;
 `rust/src/rpc.rs` (HTTP and errors) with one module per binding for Rust. KV and queues
-are ADR-0090's additions within v1, workflow bindings ADR-0091's; Durable Objects (ADR-0091)
+are ADR-0090's additions within v1, workflow bindings ADR-0091's, email bindings ADR-0108's
+(§8); Durable Objects (ADR-0091)
 are not part of it.
 
 ## Discovery
 
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
   `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
-  "queue" | "workflow"}}`; a workflow entry also names its component: `{"kind": "workflow",
+  "queue" | "workflow" | "email"}}`; a workflow entry also names its component: `{"kind": "workflow",
   "workflow": "<component>"}`; a Durable Object namespace is `{"kind": "durable_object",
   "class_name", "component"}`, see below). PostgreSQL entries
   (bindings and the environment's own instances) also carry the application role's `host`,
@@ -197,6 +198,31 @@ event payloads and outputs are JSON of at most 1 MiB each.
   `Terminate`, `Restart`, `SendEvent(ctx, type, payload)`. In isolates the runtime builds
   `env.<name>` from the bindings module's `workflow` entrypoint.
 
+## Email
+
+ADR-0108 §8, §9: send mail through opngw's email service with the binding's policy from the
+manifest (`allowed_sender_addresses`, `destination_address` or `allowed_destination_addresses`,
+as Cloudflare's `send_email`); the proxy forwards to the control plane with the environment's
+email token, which only it holds.
+
+- `POST /v1/email/{name}/messages` with a structured message `{"from", "to": [..], "cc"?,
+  "bcc"?, "reply_to"?, "subject", "text"?, "html"?, "headers"?, "attachments"?: [{"filename",
+  "content" (base64), "content_type"?, "disposition"?, "content_id"?}], "unsubscribe"?}` or a raw
+  one `{"from", "to": [..], "raw" (base64 MIME)}`, optional `Idempotency-Key` (1–255 characters)
+  → `202` with the message view `{"id", "status" (queued | deferred | sent | failed), "from",
+  "recipients", "size", "attempts", "last_error", "created_at", "sent_at", …}`, `200` with
+  `Idempotent-Replayed: true` on a replay.
+- `GET /v1/email/{name}/messages/{id}` → the view plus `"events": [{"id", "type", "recipient"?,
+  "detail"?, "created_at"}]`.
+- Codes besides the generic ones: `403 from_not_allowed`, `403 destination_not_allowed`,
+  `422 domain_not_verified`, `422 recipient_suppressed` (the rejections), `404
+  message_not_found`, `409 idempotency_conflict`, `413 too_large`, `429 rate_limited` and `429
+  queue_full` with `Retry-After`, `503 unavailable`.
+- SDK shape: `email(name)` / `Env.Email` / `env.email` / `Env::email` with `send(message)`
+  (structured, or raw; TypeScript also takes Cloudflare's `EmailMessage` and this SDK's),
+  `sendRaw(from, to, raw)` and `status(id)`. The dev runtimes apply the same policy and keep every
+  message as `<dir>/email/<binding>/<id>.eml` instead of sending it.
+
 ## Durable Objects
 
 ADR-0091: a `kind: durable_object` resource is a namespace of a class exported by a `kind:
@@ -284,6 +310,10 @@ bucket `get` raises for a missing object and failed conditions, and KV `get` rai
 | `409 instance_exists` | `InstanceExistsError` (not from `createBatch`) | `ErrInstanceExists` (not from `CreateBatch`) |
 | `409 instance_finished` | `InstanceFinishedError` | `ErrInstanceFinished` |
 | `409 busy` | `InstanceBusyError` | `ErrBusy` |
+| `404 message_not_found` | `MessageNotFoundError` (a `NotFoundError`) | `ErrMessageNotFound` |
+| `403 from_not_allowed`, `destination_not_allowed`, `422 domain_not_verified`, `recipient_suppressed` | `RejectedError` | `ErrRejected` |
+| `429 rate_limited`, `queue_full` (also a bare `429`) | `RateLimitedError` (`retryAfter`, seconds) | `ErrRateLimited` (`Error.RetryAfter`) |
+| `409 idempotency_conflict` | `OpngwError` with the code | `*Error` with the code |
 | `413 too_large` | `TooLargeError` | `ErrTooLarge` |
 | `507 full` | `FullError` | `ErrFull` |
 | `416 range_not_satisfiable` | `RangeNotSatisfiableError` (`size`) | `ErrRangeNotSatisfiable` (`Error.Size`) |

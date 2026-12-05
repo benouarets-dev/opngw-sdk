@@ -800,3 +800,40 @@ func TestContractWorkflow(t *testing.T) {
 		t.Fatalf("kind: %v", err)
 	}
 }
+
+// TestContractEmail runs the email calls (ADR-0108) when the test server has an email binding
+// named mail.
+func TestContractEmail(t *testing.T) {
+	env := contractEnv(t, nil)
+	ctx := context.Background()
+	if _, err := env.Email("config"); !errors.Is(err, opngw.ErrWrongKind) {
+		t.Fatalf("kind: %v", err)
+	}
+	if kind, ok := env.Kind("mail"); !ok || kind != opngw.KindEmail {
+		t.Skip("the test server has no email binding mail")
+	}
+	mail, err := env.Email("mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mail.Status(ctx, "00000000-0000-4000-8000-000000000000"); !errors.Is(err, opngw.ErrMessageNotFound) {
+		t.Fatalf("status: %v", err)
+	}
+	for _, c := range []struct {
+		path   string
+		status int
+		code   string
+	}{
+		{"/v1/email/config/messages", 409, "wrong_kind"},
+		{"/v1/email/nope/messages", 404, "binding_not_found"},
+	} {
+		res, err := http.Post(rpcURL(t)+c.path, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != c.status || res.Header.Get("x-opngw-error") != c.code {
+			t.Errorf("POST %s = %d %q, want %d %q", c.path, res.StatusCode, res.Header.Get("x-opngw-error"), c.status, c.code)
+		}
+	}
+}

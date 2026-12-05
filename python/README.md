@@ -35,6 +35,19 @@ checkout = env.workflow("checkout")  # like a Cloudflare Workflows binding
 instance = checkout.create(id="order-7", params={"order": 7})
 instance.status().status  # queued, running, waiting, paused, complete, errored, terminated, …
 
+mail = env.email("mail")  # like Cloudflare's send_email binding
+sent = mail.send(
+    opngw.OutgoingEmail(
+        from_="noreply@example.com",
+        to="ada@example.com",
+        subject="Receipt",
+        text="Thanks!",
+        idempotency_key="order-7",
+    )
+)
+mail.send_raw("noreply@example.com", ["ada@example.com"], mime_bytes)  # a whole MIME message
+mail.status(sent.id).events  # queued, sent, delivered, bounced, …
+
 res = env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})
 ```
 

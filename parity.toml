@@ -35,10 +35,10 @@ rs = { file = "rust/src/env.rs", symbols = ["Env.discover"] }
 
 [features.binding-accessors]
 description = "One accessor per kind; a missing binding is binding_not_found, another kind wrong_kind"
-ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service"] }
-go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service"] }
-py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service"] }
-rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service"] }
+ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service", "email"] }
+go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email"] }
+py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email"] }
+rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email"] }
 
 [features.version]
 description = "The SDK's version, the same in every language (one tag releases all)"
@@ -50,11 +50,11 @@ rs = { file = "rust/src/lib.rs", symbols = ["VERSION"] }
 # --- errors -------------------------------------------------------------------------------------
 
 [features.errors]
-description = "One category per RPC code (code, status, binding; size for 416, allow for 405)"
-ts = { file = "js/sdk/src/errors.ts", symbols = ["OpngwError", "NotFoundError", "BindingNotFoundError", "ObjectNotFoundError", "WrongKindError", "InvalidRequestError", "UnknownCallError", "MethodNotAllowedError", "PreconditionFailedError", "NotModifiedError", "RangeNotSatisfiableError", "TooLargeError", "FullError", "InstanceNotFoundError", "WorkflowNotFoundError", "InstanceExistsError", "InstanceFinishedError", "InstanceBusyError", "UnavailableError", "TimeoutError", "SqliteError", "ConfigurationError", "UnsupportedError"] }
-go = { file = "errors.go", symbols = ["Error", "Error.Is", "ErrBindingNotFound", "ErrObjectNotFound", "ErrKeyNotFound", "ErrWrongKind", "ErrInvalid", "ErrPreconditionFailed", "ErrNotModified", "ErrRangeNotSatisfiable", "ErrTooLarge", "ErrFull", "ErrInstanceNotFound", "ErrWorkflowNotFound", "ErrInstanceExists", "ErrInstanceFinished", "ErrBusy", "ErrUnavailable", "ErrTimeout", "ErrSQLite", "ErrUnsupported", "ErrConfiguration"] }
-py = { file = "python/src/opngw/_errors.py", symbols = ["OpngwError", "NotFoundError", "BindingNotFoundError", "ObjectNotFoundError", "KeyNotFoundError", "WrongKindError", "InvalidRequestError", "UnknownCallError", "MethodNotAllowedError", "PreconditionFailedError", "NotModifiedError", "RangeNotSatisfiableError", "TooLargeError", "FullError", "InstanceNotFoundError", "WorkflowNotFoundError", "InstanceExistsError", "InstanceFinishedError", "BusyError", "UnavailableError", "TimeoutError", "SQLiteError", "UnsupportedError", "ConfigurationError", "ObjectError"] }
-rs = { file = "rust/src/error.rs", symbols = ["Error", "Error.kind", "Error.size", "Error.allow", "ErrorKind.BindingNotFound", "ErrorKind.ObjectNotFound", "ErrorKind.KeyNotFound", "ErrorKind.WrongKind", "ErrorKind.Invalid", "ErrorKind.UnknownCall", "ErrorKind.MethodNotAllowed", "ErrorKind.PreconditionFailed", "ErrorKind.NotModified", "ErrorKind.RangeNotSatisfiable", "ErrorKind.TooLarge", "ErrorKind.Full", "ErrorKind.InstanceNotFound", "ErrorKind.WorkflowNotFound", "ErrorKind.InstanceExists", "ErrorKind.InstanceFinished", "ErrorKind.Busy", "ErrorKind.Unavailable", "ErrorKind.Timeout", "ErrorKind.Sqlite", "ErrorKind.Unsupported", "ErrorKind.Object", "ErrorKind.Configuration", "BoxError", "Result", "OptionalExt"] }
+description = "One category per RPC code (code, status, binding; size for 416, allow for 405, retry-after for 429)"
+ts = { file = "js/sdk/src/errors.ts", symbols = ["OpngwError", "NotFoundError", "BindingNotFoundError", "ObjectNotFoundError", "WrongKindError", "InvalidRequestError", "UnknownCallError", "MethodNotAllowedError", "PreconditionFailedError", "NotModifiedError", "RangeNotSatisfiableError", "TooLargeError", "FullError", "InstanceNotFoundError", "WorkflowNotFoundError", "InstanceExistsError", "InstanceFinishedError", "InstanceBusyError", "MessageNotFoundError", "RejectedError", "RateLimitedError", "RateLimitedError.retryAfter", "UnavailableError", "TimeoutError", "SqliteError", "ConfigurationError", "UnsupportedError"] }
+go = { file = "errors.go", symbols = ["Error", "Error.Is", "ErrBindingNotFound", "ErrObjectNotFound", "ErrKeyNotFound", "ErrWrongKind", "ErrInvalid", "ErrPreconditionFailed", "ErrNotModified", "ErrRangeNotSatisfiable", "ErrTooLarge", "ErrFull", "ErrInstanceNotFound", "ErrWorkflowNotFound", "ErrInstanceExists", "ErrInstanceFinished", "ErrBusy", "ErrMessageNotFound", "ErrRejected", "ErrRateLimited", "Error.RetryAfter", "ErrUnavailable", "ErrTimeout", "ErrSQLite", "ErrUnsupported", "ErrConfiguration"] }
+py = { file = "python/src/opngw/_errors.py", symbols = ["OpngwError", "NotFoundError", "BindingNotFoundError", "ObjectNotFoundError", "KeyNotFoundError", "WrongKindError", "InvalidRequestError", "UnknownCallError", "MethodNotAllowedError", "PreconditionFailedError", "NotModifiedError", "RangeNotSatisfiableError", "TooLargeError", "FullError", "InstanceNotFoundError", "WorkflowNotFoundError", "InstanceExistsError", "InstanceFinishedError", "BusyError", "MessageNotFoundError", "RejectedError", "RateLimitedError", "UnavailableError", "TimeoutError", "SQLiteError", "UnsupportedError", "ConfigurationError", "ObjectError"] }
+rs = { file = "rust/src/error.rs", symbols = ["Error", "Error.kind", "Error.size", "Error.allow", "ErrorKind.BindingNotFound", "ErrorKind.ObjectNotFound", "ErrorKind.KeyNotFound", "ErrorKind.WrongKind", "ErrorKind.Invalid", "ErrorKind.UnknownCall", "ErrorKind.MethodNotAllowed", "ErrorKind.PreconditionFailed", "ErrorKind.NotModified", "ErrorKind.RangeNotSatisfiable", "ErrorKind.TooLarge", "ErrorKind.Full", "ErrorKind.InstanceNotFound", "ErrorKind.WorkflowNotFound", "ErrorKind.InstanceExists", "ErrorKind.InstanceFinished", "ErrorKind.Busy", "ErrorKind.MessageNotFound", "ErrorKind.Rejected", "ErrorKind.RateLimited", "Error.retry_after", "ErrorKind.Unavailable", "ErrorKind.Timeout", "ErrorKind.Sqlite", "ErrorKind.Unsupported", "ErrorKind.Object", "ErrorKind.Configuration", "BoxError", "Result", "OptionalExt"] }
 
 # --- SQLite -------------------------------------------------------------------------------------
 
@@ -207,6 +207,15 @@ ts = { file = "js/sdk/src/workflow-binding.ts", symbols = ["WorkflowBinding.crea
 go = { file = "workflow_binding.go", symbols = ["WorkflowBinding.Create", "WorkflowBinding.CreateBatch", "WorkflowBinding.Get", "WorkflowInstance.Status", "WorkflowInstance.Pause", "WorkflowInstance.Resume", "WorkflowInstance.Terminate", "WorkflowInstance.Restart", "WorkflowInstance.SendEvent", "ValidInstanceID", "WorkflowCreateOptions", "InstanceStatus", "InstanceError"] }
 py = { file = "python/src/opngw/workflow_binding.py", symbols = ["WorkflowBinding.create", "WorkflowBinding.create_batch", "WorkflowBinding.get", "WorkflowInstance.status", "WorkflowInstance.pause", "WorkflowInstance.resume", "WorkflowInstance.terminate", "WorkflowInstance.restart", "WorkflowInstance.send_event", "valid_instance_id", "InstanceStatus", "InstanceError"] }
 rs = { file = "rust/src/workflow_binding.rs", symbols = ["WorkflowBinding.create", "WorkflowBinding.create_batch", "WorkflowBinding.get", "WorkflowInstance.status", "WorkflowInstance.pause", "WorkflowInstance.resume", "WorkflowInstance.terminate", "WorkflowInstance.restart", "WorkflowInstance.send_event", "valid_instance_id", "CreateOptions", "InstanceStatus", "InstanceError"] }
+
+# --- email bindings -----------------------------------------------------------------------------
+
+[features.email-send]
+description = "Email bindings (opngw ADR-0108 §8): send a structured message (attachments, idempotency key) or a raw MIME message (TypeScript: also Cloudflare's EmailMessage), sendRaw, status with delivery events"
+ts = { files = ["js/sdk/src/email-binding.ts", "js/sdk/src/email.ts"], symbols = ["EmailBinding.send", "EmailBinding.sendRaw", "EmailBinding.status", "OutgoingEmail", "OutgoingAttachment", "RawEmailLike", "EmailMessage", "EmailSendOptions", "EmailSendResult", "EmailStatus", "EmailEvent"] }
+go = { file = "email_binding.go", symbols = ["EmailBinding.Send", "EmailBinding.SendRaw", "EmailBinding.Status", "OutgoingMessage", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
+py = { files = ["python/src/opngw/email_binding.py", "python/src/opngw/aio.py"], symbols = ["EmailBinding.send", "EmailBinding.send_raw", "EmailBinding.status", "AsyncEmailBinding.send", "AsyncEmailBinding.send_raw", "AsyncEmailBinding.status", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
+rs = { file = "rust/src/email_binding.rs", symbols = ["EmailBinding.send", "EmailBinding.send_raw", "EmailBinding.status", "OutgoingMessage", "OutgoingEmail", "OutgoingAttachment", "RawEmail", "EmailSendResult", "EmailStatus", "EmailEvent"] }
 
 # --- writing workflows --------------------------------------------------------------------------
 
@@ -401,6 +410,13 @@ ts = { file = "js/sdk/src/dev/cron.ts", symbols = ["Cron", "Cron.matches", "Cron
 go = { file = "dev/cron.go", symbols = ["ParseCron", "Cron.Matches", "Cron.Next"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Cron", "Cron.matches", "Cron.next"] }
 rs = { file = "rust/src/dev/cron.rs", symbols = ["Cron", "Cron.parse", "Cron.matches", "Cron.next"] }
+
+[features.email-dev]
+description = "The dev runtime's email binding: the manifest's policy (allowed_sender_addresses, destination_address or allowed_destination_addresses), idempotency, every message kept as <dir>/email/<binding>/<id>.eml and logged instead of sent"
+ts = { files = ["js/sdk/src/dev/index.ts", "js/sdk/src/dev/email.ts"], symbols = ["DevBinding.allowedSenderAddresses", "DevBinding.destinationAddress", "DevBinding.allowedDestinationAddresses", "DevMailbox.send", "DevMailbox.status"] }
+go = { files = ["dev/runtime.go", "dev/email.go"], symbols = ["Binding.AllowedSenderAddresses", "Binding.DestinationAddress", "Binding.AllowedDestinationAddresses", "Runtime.serveEmail", "checkEmail", "buildEmail"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime._rpc_email"] }
+rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/email.rs"], symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime.serve_email"] }
 
 # --- public names that are no feature of their own ---------------------------------------------
 

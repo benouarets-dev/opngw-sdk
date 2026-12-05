@@ -13,6 +13,7 @@ export {
   kv,
   queue,
   workflow,
+  email,
   durableObject,
   type Env,
   type EnvOptions,
@@ -101,6 +102,18 @@ export {
   type InstanceStatus,
   type InstanceStatusName,
 } from "./workflow-binding.js"
+export {
+  EmailBinding,
+  type EmailBackend,
+  type EmailEvent,
+  type EmailSendOptions,
+  type EmailSendResult,
+  type EmailStatus,
+  type EmailStatusName,
+  type OutgoingAttachment,
+  type OutgoingEmail,
+  type RawEmailLike,
+} from "./email-binding.js"
 export { DurableObjectClient, ObjectId } from "./durable-objects.js"
 export { encodeValue, decodeValue, type WireValue } from "./rpc-value.js"
 export type {
@@ -142,6 +155,9 @@ export {
   InstanceExistsError,
   InstanceFinishedError,
   InstanceBusyError,
+  MessageNotFoundError,
+  RejectedError,
+  RateLimitedError,
   UnavailableError,
   TimeoutError,
   SqliteError,

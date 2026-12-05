@@ -15,6 +15,7 @@ use serde_json::{Value as Json, json};
 use tokio::sync::{Notify, oneshot};
 
 use super::cron::Cron;
+use super::email::Outbox;
 use super::queue::{QueueRetry, QueueSettings};
 use super::sqlite::SqliteDb;
 use super::state::State;
@@ -37,7 +38,7 @@ pub type ServiceHandler = Arc<
 /// One binding of the dev runtime.
 #[derive(Clone, Default)]
 pub struct Binding {
-    /// `sqlite`, `bucket`, `kv`, `queue`, `workflow`, `service` or `postgres`.
+    /// `sqlite`, `bucket`, `kv`, `queue`, `workflow`, `service`, `postgres` or `email`.
     pub kind: String,
     /// SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`.
     pub file: Option<PathBuf>,
@@ -61,6 +62,14 @@ pub struct Binding {
     pub connection_string: Option<String>,
     /// … and for `role=owner`.
     pub owner_connection_string: Option<String>,
+    /// Email: the senders allowed (addresses, or bare domains for any address there); empty
+    /// allows any (the manifest's `allowed_sender_addresses`).
+    pub allowed_sender_addresses: Vec<String>,
+    /// Email: the one recipient every message must go to (`destination_address`).
+    pub destination_address: Option<String>,
+    /// Email: the recipients allowed (`allowed_destination_addresses`); excludes
+    /// `destination_address`.
+    pub allowed_destination_addresses: Vec<String>,
 }
 
 impl fmt::Debug for Binding {
@@ -159,6 +168,7 @@ pub(crate) struct Bound {
     pub sqlite: Option<SqliteDb>,
     pub engine: Option<WorkflowEngine>,
     pub settings: QueueSettings,
+    pub email: Option<Outbox>,
 }
 
 pub(crate) struct Inner {
@@ -278,6 +288,15 @@ impl Runtime {
                             .map_err(|e| config_error(format!("dev: binding {name}: {e}")))?,
                     );
                 }
+                "email" => {
+                    if b.destination_address.is_some()
+                        && !b.allowed_destination_addresses.is_empty()
+                    {
+                        return Err(config_error(format!(
+                            "dev: binding {name}: destination_address and allowed_destination_addresses exclude each other"
+                        )));
+                    }
+                }
                 "workflow" | "bucket" | "kv" | "queue" | "service" | "postgres" => {}
                 other => {
                     return Err(config_error(format!(
@@ -297,7 +316,13 @@ impl Runtime {
                 dead_letter: c.dead_letter.filter(|d| !d.is_empty()),
                 delivery_delay: b.delivery_delay,
             };
-            opened.push((name.clone(), b.clone(), sqlite, settings));
+            let outbox = (b.kind == "email").then(|| {
+                Outbox::new(
+                    name,
+                    options.dir.as_ref().map(|d| d.join("email").join(name)),
+                )
+            });
+            opened.push((name.clone(), b.clone(), sqlite, settings, outbox));
         }
         let addr = options.addr.as_deref().unwrap_or("127.0.0.1:0");
         let listener = std::net::TcpListener::bind(addr)
@@ -317,7 +342,7 @@ impl Runtime {
         let inner = Arc::new_cyclic(|weak: &Weak<Inner>| {
             let bindings = opened
                 .into_iter()
-                .map(|(name, config, sqlite, settings)| {
+                .map(|(name, config, sqlite, settings, email)| {
                     let engine = (config.kind == "workflow")
                         .then(|| engine(weak, &name, &config, &clock, invocations.as_ref()));
                     let bound = Bound {
@@ -326,6 +351,7 @@ impl Runtime {
                         sqlite,
                         engine,
                         settings,
+                        email,
                     };
                     (name, bound)
                 })

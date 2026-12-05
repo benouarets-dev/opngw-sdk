@@ -25,6 +25,7 @@ from ._errors import (
     ObjectNotFoundError,
     OpngwError,
     RangeNotSatisfiableError,
+    RateLimitedError,
     TimeoutError,  # noqa: A004
     UnavailableError,
     error_class,
@@ -303,12 +304,15 @@ _UNSATISFIED_RANGE = re.compile(r"^bytes \*/(\d+)$")
 _STATUS_TEXT = {
     304: "Not Modified",
     400: "Bad Request",
+    403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
     409: "Conflict",
     412: "Precondition Failed",
     413: "Content Too Large",
     416: "Range Not Satisfiable",
+    422: "Unprocessable Content",
+    429: "Too Many Requests",
     502: "Bad Gateway",
     503: "Service Unavailable",
     504: "Gateway Timeout",
@@ -339,6 +343,7 @@ def code_of_status(status: int, call: Call) -> str:
         503: "unavailable",
         504: "timeout",
         408: "timeout",
+        429: "rate_limited",
     }.get(status, f"http_{status}")
 
 
@@ -373,6 +378,9 @@ def response_error(response: Response, call: Call) -> OpngwError:
             error.size = int(match.group(1))
     if isinstance(error, MethodNotAllowedError):
         error.allow = response.headers.get("allow")
+    if isinstance(error, RateLimitedError):
+        with contextlib.suppress(ValueError):
+            error.retry_after = float(response.headers.get("retry-after", ""))
     return error
 
 

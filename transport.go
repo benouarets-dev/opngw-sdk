@@ -150,6 +150,11 @@ func responseError(res *http.Response, req call) *Error {
 	}
 	e := newError(req.binding, code, message, kind)
 	e.Status = res.StatusCode
+	if kind == ErrRateLimited {
+		if seconds, err := strconv.ParseFloat(strings.TrimSpace(res.Header.Get("retry-after")), 64); err == nil && seconds >= 0 {
+			e.RetryAfter = time.Duration(seconds * float64(time.Second))
+		}
+	}
 	if m := unsatisfiedRange.FindStringSubmatch(res.Header.Get("content-range")); m != nil {
 		if size, err := strconv.ParseInt(m[1], 10, 64); err == nil {
 			e.Size = size
@@ -184,6 +189,8 @@ func codeOfStatus(status int, req call) string {
 		return "too_large"
 	case http.StatusInsufficientStorage:
 		return "full"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
 	case http.StatusRequestedRangeNotSatisfiable:
 		return "range_not_satisfiable"
 	case http.StatusBadGateway, http.StatusServiceUnavailable:

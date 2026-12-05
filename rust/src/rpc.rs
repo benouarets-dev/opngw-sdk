@@ -316,11 +316,25 @@ fn code_of_status(status: u16, call: &CallInfo) -> String {
         413 => "too_large",
         507 => "full",
         416 => "range_not_satisfiable",
+        429 => "rate_limited",
         502 | 503 => "unavailable",
         504 | 408 => "timeout",
         _ => return format!("http_{status}"),
     }
     .to_string()
+}
+
+/// A `Retry-After` value: seconds, or an HTTP date (as the time from now).
+fn retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse::<f64>() {
+        return (secs.is_finite() && secs >= 0.0).then(|| Duration::from_secs_f64(secs));
+    }
+    let at = crate::util::parse_http_date(value)?;
+    Some(
+        at.duration_since(std::time::SystemTime::now())
+            .unwrap_or_default(),
+    )
 }
 
 fn status_text(status: u16) -> String {
@@ -396,6 +410,9 @@ pub(crate) async fn response_error(response: Response<Incoming>, call: &CallInfo
             error.set_allow(allow);
         }
     }
+    if let Some(after) = header("retry-after").and_then(|v| retry_after(&v)) {
+        error.set_retry_after(after);
+    }
     error
 }
 
@@ -458,6 +475,12 @@ mod tests {
         );
         assert_eq!(code_of_status(400, &info(true, false, false)), "sql");
         assert_eq!(code_of_status(418, &info(false, false, false)), "http_418");
+        assert_eq!(
+            code_of_status(429, &info(false, false, false)),
+            "rate_limited"
+        );
+        assert_eq!(retry_after("30"), Some(Duration::from_secs(30)));
+        assert_eq!(retry_after("soon"), None);
         assert_eq!(status_text(412), "Precondition Failed");
     }
 }

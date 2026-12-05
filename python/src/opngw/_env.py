@@ -13,6 +13,7 @@ from ._errors import BindingNotFoundError, ConfigurationError, WrongKindError
 from ._http import Call, HTTPClient, decode_json, response_error
 from .bucket import Bucket
 from .durable_object import DurableObjectNamespace
+from .email_binding import EmailBinding
 from .kv import KV
 from .postgres import Postgres, password_variable
 from .queue import Queue
@@ -34,7 +35,7 @@ __all__ = [
 ]
 
 Kind = Literal[
-    "sqlite", "bucket", "postgres", "service", "kv", "queue", "workflow", "durable_object"
+    "sqlite", "bucket", "postgres", "service", "kv", "queue", "workflow", "durable_object", "email"
 ]
 """The kind of a binding. Other strings may come from a newer runner."""
 
@@ -47,6 +48,7 @@ KINDS: tuple[str, ...] = (
     "queue",
     "workflow",
     "durable_object",
+    "email",
 )
 
 _B = TypeVar("_B")
@@ -298,6 +300,10 @@ class Env:
     def workflow(self, name: str) -> WorkflowBinding:
         """The workflow binding of that name (like a Cloudflare Workflows binding)."""
         return self._binding(name, "workflow", lambda c: WorkflowBinding(self, name, c))
+
+    def email(self, name: str) -> EmailBinding:
+        """The email binding of that name (like Cloudflare's ``send_email`` binding)."""
+        return self._binding(name, "email", lambda c: EmailBinding(self, name, c))
 
     def service(self, name: str) -> Service:
         """The service binding of that name (like a Workers service binding)."""

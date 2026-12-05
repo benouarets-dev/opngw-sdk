@@ -19,6 +19,7 @@ import { ServiceBinding } from "./service.js"
 import { SqliteBinding, type SqliteExecutor } from "./sqlite.js"
 import { BindingsRpc, postSqliteQuery, type FetchLike, type PostgresRole } from "./transport.js"
 import { WorkflowBinding } from "./workflow-binding.js"
+import { EmailBinding } from "./email-binding.js"
 
 /**
  * How one binding is reached. `{ kind }` alone uses the bindings RPC (what the runner injects);
@@ -66,6 +67,8 @@ export type BindingConfig =
   | { kind: "queue"; memory: true }
   /** A workflow of the same application and environment over the bindings RPC (ADR-0091). */
   | { kind: "workflow"; url?: string }
+  /** An email binding over the bindings RPC (ADR-0108): send mail and read its status. */
+  | { kind: "email"; url?: string }
   /**
    * A Durable Object namespace (ADR-0091, ADR-0121): in isolates workerd's own binding for its
    * classes, handed out unchanged; elsewhere a {@link DurableObjectClient} over the bindings RPC.
@@ -87,6 +90,7 @@ export type Binding =
   | KvNamespace
   | QueueBinding
   | WorkflowBinding
+  | EmailBinding
   | DurableObjectNamespace
 
 /**
@@ -126,6 +130,7 @@ const KINDS = new Set([
   "kv",
   "queue",
   "workflow",
+  "email",
   "durable_object",
 ])
 
@@ -340,6 +345,13 @@ class EnvState {
           event: (id, e) => rpcFor().workflowEvent(name, id, e),
         })
       }
+      case "email": {
+        const rpcFor = () => this.rpc(name, config.url)
+        return new EmailBinding(name, {
+          send: (b, k) => rpcFor().emailSend(name, b, k),
+          status: (id) => rpcFor().emailStatus(name, id),
+        })
+      }
       case "durable_object":
         return new DurableObjectClient(name, config, () => this.rpc(name, config.url))
       case "service": {
@@ -504,6 +516,14 @@ export function queue(name: string, e: Env = env): QueueBinding {
  */
 export function workflow<P = unknown>(name: string, e: Env = env): WorkflowBinding<P> {
   return typed<WorkflowBinding<P>>(e, name, "workflow")
+}
+
+/**
+ * The email binding of that name (ADR-0108): `send`, `sendRaw` and `status`; throws when it is
+ * missing or of another kind.
+ */
+export function email(name: string, e: Env = env): EmailBinding {
+  return typed<EmailBinding>(e, name, "email")
 }
 
 /**

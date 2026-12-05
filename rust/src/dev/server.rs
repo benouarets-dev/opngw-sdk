@@ -31,7 +31,7 @@ const MAX_OBJECT: usize = 512 << 20;
 /// The largest JSON body of a call.
 const MAX_JSON: usize = 4 << 20;
 
-type Answer = Response<Full<Bytes>>;
+pub(crate) type Answer = Response<Full<Bytes>>;
 
 /// Serves the RPC on `listener` until `stop` fires (or its sender is dropped), on a tokio
 /// runtime of this thread.
@@ -108,7 +108,7 @@ async fn answer(runtime: Weak<Inner>, request: http::Request<Incoming>) -> Answe
     }
 }
 
-fn respond(status: u16, headers: Vec<(HeaderName, String)>, body: Bytes) -> Answer {
+pub(crate) fn respond(status: u16, headers: Vec<(HeaderName, String)>, body: Bytes) -> Answer {
     let mut response = Response::new(Full::new(body));
     *response.status_mut() = http::StatusCode::from_u16(status).unwrap_or_default();
     for (k, v) in headers {
@@ -119,7 +119,7 @@ fn respond(status: u16, headers: Vec<(HeaderName, String)>, body: Bytes) -> Answ
     response
 }
 
-fn json_answer(status: u16, value: &Json) -> Answer {
+pub(crate) fn json_answer(status: u16, value: &Json) -> Answer {
     respond(
         status,
         vec![(http::header::CONTENT_TYPE, "application/json".into())],
@@ -149,11 +149,11 @@ fn failure(f: Fail, head: bool) -> Answer {
     respond(f.status, headers, Bytes::from(body.to_string()))
 }
 
-fn method_not_allowed(allow: &str) -> Fail {
+pub(crate) fn method_not_allowed(allow: &str) -> Fail {
     Fail::new(405, "method_not_allowed", format!("use {allow}")).header("allow", allow)
 }
 
-fn unknown_call() -> Fail {
+pub(crate) fn unknown_call() -> Fail {
     Fail::new(404, "unknown_call", "no such call")
 }
 
@@ -253,6 +253,7 @@ impl Runtime {
             "kv" => "kv",
             "queue" => "queue",
             "workflow" => "workflow",
+            "email" => "email",
             _ => return Err(unknown_call()),
         };
         let b = self.lookup(&name, kind)?;
@@ -264,6 +265,7 @@ impl Runtime {
             "service" => self.serve_service(parts, b, tail, body).await,
             "kv" => self.serve_kv(parts, &q, b, tail, &body),
             "queue" => self.serve_queue(parts, b, tail, &body),
+            "email" => self.serve_email(parts, b, tail, &body),
             _ => self.serve_workflow(parts, b, tail, &body),
         }
     }

@@ -467,6 +467,19 @@ def test_workflow() -> None:
         env.workflow("config")
 
 
+def test_email() -> None:
+    env = contract_env()
+    with pytest.raises(opngw.WrongKindError):
+        env.email("config")
+    if env.kind("mail") != "email":
+        pytest.skip("the test server has no email binding mail")
+    mail = env.email("mail")
+    with pytest.raises(opngw.MessageNotFoundError):
+        mail.status("00000000-0000-4000-8000-000000000000")
+    assert raw("POST", "/v1/email/config/messages", b"{}") == (409, "wrong_kind")
+    assert raw("POST", "/v1/email/nope/messages", b"{}") == (404, "binding_not_found")
+
+
 def test_async_api() -> None:
     async def main() -> None:
         env = opngw.Env(url=URL, environ={}).aio

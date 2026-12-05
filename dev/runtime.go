@@ -53,6 +53,16 @@ type Binding struct {
 	// answers.
 	ConnectionString      string
 	OwnerConnectionString string
+
+	// AllowedSenderAddresses are the senders an email binding allows (addresses, or domains for
+	// any address there); empty allows any. Every message is kept (<Dir>/email/<name>/<id>.eml,
+	// else in memory) and logged instead of sent.
+	AllowedSenderAddresses []string
+	// DestinationAddress is the one recipient every message of an email binding must go to; it
+	// excludes AllowedDestinationAddresses.
+	DestinationAddress string
+	// AllowedDestinationAddresses are the recipients an email binding allows; empty allows any.
+	AllowedDestinationAddresses []string
 }
 
 // Consumer is a queue's consumer (the manifest's triggers.queues entry).
@@ -99,6 +109,8 @@ type binding struct {
 	config Binding
 	sqlite *sqliteDB
 	engine *WorkflowEngine
+	// mailbox keeps an email binding's messages.
+	mailbox *mailbox
 }
 
 func (b *binding) queueSettings() queueSettings {
@@ -215,6 +227,11 @@ func (r *Runtime) add(name string, b Binding) error {
 		nb.sqlite = &sqliteDB{db: db}
 	case opngw.KindWorkflow:
 		nb.engine = r.workflowEngine(name, b)
+	case opngw.KindEmail:
+		if err := checkEmailPolicy(name, b); err != nil {
+			return err
+		}
+		nb.mailbox = newMailbox()
 	case opngw.KindBucket, opngw.KindKV, opngw.KindQueue, opngw.KindService, opngw.KindPostgres:
 	default:
 		return fmt.Errorf("dev: binding %s: kind %q is not served by the dev runtime", name, b.Kind)

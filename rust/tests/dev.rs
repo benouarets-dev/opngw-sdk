@@ -617,3 +617,153 @@ async fn local_targets_and_other_processes() {
     other.discover().await.unwrap();
     runtime.close().unwrap();
 }
+
+#[tokio::test]
+async fn email_keeps_messages_and_applies_the_policy() {
+    let dir = temp_dir("email");
+    let mail_binding = Binding {
+        allowed_sender_addresses: vec!["noreply@example.com".into(), "shop.example".into()],
+        allowed_destination_addresses: vec!["ada@example.org".into(), "ops@example.org".into()],
+        ..Binding::new("email")
+    };
+    let (runtime, env) = start(Options {
+        dir: Some(dir.clone()),
+        bindings: bindings([
+            ("mail", mail_binding),
+            (
+                "fixed",
+                Binding {
+                    destination_address: Some("ops@example.org".into()),
+                    ..Binding::new("email")
+                },
+            ),
+        ]),
+        ..Default::default()
+    });
+    assert!(
+        runtime
+            .bindings_json()
+            .contains(r#""mail":{"kind":"email"}"#)
+    );
+    let mail = env.email("mail").unwrap();
+    let sent = mail
+        .send(
+            opngw::OutgoingEmail::new("Shop <sales@Shop.example>", ["ada@example.org"], "Receipt")
+                .text("Thanks")
+                .cc("ops@example.org")
+                .attachment(opngw::OutgoingAttachment::new("a.txt", "hello"))
+                .idempotency_key("order-7"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.status, "sent");
+    assert!(!sent.replayed);
+    assert_eq!(sent.recipients, ["ada@example.org", "ops@example.org"]);
+    let eml =
+        std::fs::read_to_string(dir.join("email/mail").join(format!("{}.eml", sent.id))).unwrap();
+    assert_eq!(sent.size, eml.len() as u64);
+    assert!(eml.contains("Subject: Receipt\r\n"));
+    assert!(eml.contains("Cc: ops@example.org\r\n"));
+    assert!(eml.contains("filename=\"a.txt\""));
+    assert!(eml.contains("aGVsbG8=\r\n"));
+    // The same key and message: the first one again.
+    let again = mail
+        .send(
+            opngw::OutgoingEmail::new("Shop <sales@Shop.example>", ["ada@example.org"], "Receipt")
+                .text("Thanks")
+                .cc("ops@example.org")
+                .attachment(opngw::OutgoingAttachment::new("a.txt", "hello"))
+                .idempotency_key("order-7"),
+        )
+        .await
+        .unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.id, sent.id);
+    let e = mail
+        .send(
+            opngw::OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "Other")
+                .text("x")
+                .idempotency_key("order-7"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), "idempotency_conflict");
+    let status = mail.status(&sent.id).await.unwrap();
+    assert_eq!(status.status, "sent");
+    assert_eq!(
+        status
+            .events
+            .iter()
+            .map(|e| e.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["queued", "sent"]
+    );
+    assert_eq!(
+        mail.status("nope").await.unwrap_err().kind(),
+        ErrorKind::MessageNotFound
+    );
+
+    let raw = "From: noreply@example.com\r\nTo: ops@example.org\r\nSubject: Raw\r\n\r\nHi\r\n";
+    let sent = mail
+        .send_raw("noreply@example.com", ["ops@example.org"], raw)
+        .await
+        .unwrap();
+    let kept = std::fs::read(dir.join("email/mail").join(format!("{}.eml", sent.id))).unwrap();
+    assert_eq!(kept, raw.as_bytes());
+
+    let e = mail
+        .send_raw("someone@example.com", ["ada@example.org"], raw)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (e.kind(), e.code(), e.status()),
+        (ErrorKind::Rejected, "from_not_allowed", 403)
+    );
+    let e = mail
+        .send(
+            opngw::OutgoingEmail::new("noreply@example.com", ["ada@example.org"], "x")
+                .text("y")
+                .bcc("eve@example.net"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (e.kind(), e.code()),
+        (ErrorKind::Rejected, "destination_not_allowed")
+    );
+    let e = mail
+        .send(opngw::OutgoingEmail::new(
+            "noreply@example.com",
+            ["ada@example.org"],
+            "x",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid);
+
+    let fixed = env.email("fixed").unwrap();
+    fixed
+        .send_raw("any@where.example", ["OPS@example.org"], raw)
+        .await
+        .unwrap();
+    let e = fixed
+        .send_raw("any@where.example", ["ada@example.org"], raw)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), "destination_not_allowed");
+    runtime.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let both = Runtime::start(Options {
+        bindings: bindings([(
+            "mail",
+            Binding {
+                destination_address: Some("a@example.org".into()),
+                allowed_destination_addresses: vec!["b@example.org".into()],
+                ..Binding::new("email")
+            },
+        )]),
+        ..Default::default()
+    });
+    assert_eq!(both.unwrap_err().kind(), ErrorKind::Configuration);
+}

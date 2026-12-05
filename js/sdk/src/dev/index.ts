@@ -39,6 +39,7 @@ import {
   type WorkflowTestInstance,
 } from "../testing/workflow-engine.js"
 import { Cron } from "./cron.js"
+import { checkEmailPolicy, DevMailbox } from "./email.js"
 import {
   httpDate,
   invalid,
@@ -85,7 +86,7 @@ export interface DevConsumer {
 
 /** One binding of the dev runtime. */
 export interface DevBinding {
-  kind: "sqlite" | "bucket" | "kv" | "queue" | "workflow" | "service" | "postgres"
+  kind: "sqlite" | "bucket" | "kv" | "queue" | "workflow" | "service" | "postgres" | "email"
   /** SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`. */
   file?: string
   /** Bucket: keep every version of the objects (opngw ADR-0107). */
@@ -104,6 +105,15 @@ export interface DevBinding {
   /** PostgreSQL: what `GET /v1/postgres/{name}` answers. */
   connectionString?: string
   ownerConnectionString?: string
+  /**
+   * Email: the senders the binding allows (addresses, or domains for any address there); every
+   * message is kept (`<dir>/email/<name>/<id>.eml`) and logged instead of sent.
+   */
+  allowedSenderAddresses?: string[]
+  /** Email: the one recipient every message must go to; excludes `allowedDestinationAddresses`. */
+  destinationAddress?: string
+  /** Email: the recipients the binding allows. */
+  allowedDestinationAddresses?: string[]
 }
 
 export interface DevRuntimeOptions<E = unknown> {
@@ -137,6 +147,7 @@ interface Bound {
   config: DevBinding
   sqlite?: LocalSqliteExecutor
   engine?: WorkflowTestEngine
+  mailbox?: DevMailbox
   instances: Map<string, WorkflowTestInstance>
   settings: QueueSettings
 }
@@ -150,6 +161,7 @@ const KINDS: Record<string, string> = {
   kv: "kv",
   queue: "queue",
   workflow: "workflow",
+  email: "email",
 }
 
 function parseExact(text: string): unknown {
@@ -219,7 +231,10 @@ export class DevRuntime<E = unknown> {
         config.file ?? (this.options.dir ? join(this.options.dir, `${name}.sqlite`) : ":memory:")
       bound.sqlite = new LocalSqliteExecutor(file)
     } else if (config.kind === "workflow") bound.engine = this.engine(name, config)
-    else if (!["bucket", "kv", "queue", "service", "postgres"].includes(config.kind)) {
+    else if (config.kind === "email") {
+      checkEmailPolicy(name, config)
+      bound.mailbox = new DevMailbox(name, config, this.options.dir, () => this.clock.now())
+    } else if (!["bucket", "kv", "queue", "service", "postgres"].includes(config.kind)) {
       throw new Error(
         `binding ${name}: kind ${config.kind as string} is not served by the dev runtime`,
       )
@@ -724,6 +739,17 @@ export class DevRuntime<E = unknown> {
       }
       case "workflow":
         return this.routeWorkflow(b, method, tail, body, allow)
+      case "email": {
+        const mailbox = b.mailbox!
+        if (tail === "messages") {
+          allow("POST")
+          const sent = mailbox.send(await readBody(req), header("idempotency-key"))
+          return json(sent.status, sent.view, sent.headers)
+        }
+        if (!tail?.startsWith("messages/") || tail.split("/").length !== 2) throw unknown()
+        allow("GET")
+        return json(200, mailbox.status(decodeURIComponent(tail.slice("messages/".length))))
+      }
       case "postgres": {
         if (tail !== undefined) throw unknown()
         allow("GET")

@@ -54,6 +54,39 @@ export class WorkflowNotFoundError extends NotFoundError {
   override readonly name = "WorkflowNotFoundError"
 }
 
+/** A message of an email binding that does not exist (`404 message_not_found`, opngw ADR-0108). */
+export class MessageNotFoundError extends NotFoundError {
+  override readonly name = "MessageNotFoundError"
+}
+
+/**
+ * The message was refused by the binding's policy or the sending setup (opngw ADR-0108):
+ * `from_not_allowed`, `destination_not_allowed` (403), `domain_not_verified`,
+ * `recipient_suppressed` (422); `code` says which.
+ */
+export class RejectedError extends OpngwError {
+  override readonly name = "RejectedError"
+}
+
+/**
+ * Too many messages for now (`429 rate_limited` or `queue_full`, opngw ADR-0108); `retryAfter`
+ * is the answer's `Retry-After` in seconds, when it carried one.
+ */
+export class RateLimitedError extends OpngwError {
+  override readonly name = "RateLimitedError"
+  readonly retryAfter: number | undefined
+
+  constructor(
+    code: string,
+    message: string,
+    status = 0,
+    options?: ErrorOptions & { retryAfter?: number },
+  ) {
+    super(code, message, status, options)
+    this.retryAfter = options?.retryAfter
+  }
+}
+
 /** An instance with that id exists already (`409 instance_exists`, opngw ADR-0091). */
 export class InstanceExistsError extends OpngwError {
   override readonly name = "InstanceExistsError"

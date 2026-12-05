@@ -10,12 +10,15 @@ import {
   InstanceFinishedError,
   InstanceNotFoundError,
   InvalidRequestError,
+  MessageNotFoundError,
   MethodNotAllowedError,
   NotModifiedError,
   ObjectNotFoundError,
   OpngwError,
   PreconditionFailedError,
   RangeNotSatisfiableError,
+  RateLimitedError,
+  RejectedError,
   SqliteError,
   TimeoutError,
   TooLargeError,
@@ -29,10 +32,12 @@ import type { KvEntry, KvListKey, KvListOptions, KvPutOptions } from "./kv.js"
 import type { QueueAckRequest, QueuePullOptions, WireMessage, WirePulled } from "./queue.js"
 import { toJson, type WireBigInt, type WireValue } from "./values.js"
 import type { WireInstance, WireInstanceStatus, WorkflowAction } from "./workflow-binding.js"
+import type { WireEmailView } from "./email-binding.js"
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
-export type BindingKind = "sqlite" | "bucket" | "postgres" | "service" | "kv" | "queue" | "workflow"
+export type BindingKind =
+  "sqlite" | "bucket" | "postgres" | "service" | "kv" | "queue" | "workflow" | "email"
 
 /** `GET /v1/bindings`. */
 export interface BindingsListing {
@@ -197,6 +202,8 @@ function codeOfStatus(status: number, kind: CallKind): string {
       return "precondition_failed"
     case 413:
       return "too_large"
+    case 429:
+      return "rate_limited"
     case 507:
       return "full"
     case 416:
@@ -277,6 +284,25 @@ export async function errorFromResponse(
       return new InstanceFinishedError(code, text, status)
     case "busy":
       return new InstanceBusyError(code, text, status)
+    case "message_not_found":
+      return new MessageNotFoundError(code, text, status)
+    case "from_not_allowed":
+    case "destination_not_allowed":
+    case "domain_not_verified":
+    case "recipient_suppressed":
+      return new RejectedError(code, text, status)
+    case "rate_limited":
+    case "queue_full": {
+      const seconds = Number(response.headers.get("retry-after") ?? "")
+      return new RateLimitedError(
+        code,
+        text,
+        status,
+        response.headers.has("retry-after") && Number.isFinite(seconds) && seconds >= 0
+          ? { retryAfter: seconds }
+          : {},
+      )
+    }
     case "unavailable":
     case "overloaded":
       return new UnavailableError(code, text, status)
@@ -710,6 +736,41 @@ export class BindingsRpc {
   ): Promise<void> {
     const res = await this.workflowCall(name, "POST", `/${encodeURIComponent(id)}/events`, event)
     await res.body?.cancel()
+  }
+
+  // --- Email (ADR-0108) ------------------------------------------------------------------
+
+  /**
+   * `POST /v1/email/{name}/messages` (structured or `{"from", "to", "raw"}`, optional
+   * `Idempotency-Key`) → `202` with the message, `200` on an idempotent replay.
+   */
+  async emailSend(
+    name: string,
+    body: Record<string, unknown>,
+    idempotencyKey: string | undefined,
+  ): Promise<{ view: WireEmailView; replayed: boolean }> {
+    const ctx = `email ${name}`
+    const headers: Record<string, string> = { "content-type": "application/json" }
+    if (idempotencyKey !== undefined) headers["idempotency-key"] = idempotencyKey
+    const res = await this.expectOk(
+      await this.call(
+        `${this.baseUrl}/v1/email/${encodeURIComponent(name)}/messages`,
+        { method: "POST", headers, body: JSON.stringify(body) },
+        ctx,
+      ),
+      ctx,
+    )
+    const replayed =
+      res.status === 200 || res.headers.get("idempotent-replayed")?.toLowerCase() === "true"
+    return { view: (await res.json()) as WireEmailView, replayed }
+  }
+
+  /** `GET /v1/email/{name}/messages/{id}`: the message and its delivery events. */
+  async emailStatus(name: string, id: string): Promise<WireEmailView> {
+    const ctx = `email ${name}`
+    const url = `${this.baseUrl}/v1/email/${encodeURIComponent(name)}/messages/${encodeURIComponent(id)}`
+    const res = await this.expectOk(await this.call(url, {}, ctx), ctx)
+    return (await res.json()) as WireEmailView
   }
 
   // --- Services -----------------------------------------------------------------------------

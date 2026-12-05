@@ -23,8 +23,8 @@ Every SDK also has:
 
 - **A dev runtime** for development and tests: SQLite bindings on files or in memory (D1's
   semantics), buckets with conditions, ranges, metadata and versions, KV with expiration, queues
-  with consumers, retries and a dead-letter queue, a workflow engine, cron, service and
-  PostgreSQL bindings, behind a bindings RPC server that other SDKs and containers use too
+  with consumers, retries and a dead-letter queue, a workflow engine, cron, service,
+  PostgreSQL and email bindings (messages kept as `.eml` files), behind a bindings RPC server that other SDKs and containers use too
   (`@opngw/sdk/dev`, the Go module `github.com/benouarets-dev/opngw-sdk/dev`, `opngw.dev`,
   Rust feature `dev`).
 - **Bucket versions** (opngw ADR-0107): get, head and delete by version id, the version listing.
@@ -40,6 +40,7 @@ import { env } from "@opngw/sdk"
 const carts = await env.cache.prepare("select * from carts where id = ?").bind(id).all() // SQLite, like D1
 await env.files.put(`receipts/${id}.pdf`, body) // bucket, like R2
 const pool = new pg.Pool({ connectionString: (await env.db.info()).connectionString }) // PostgreSQL, like Hyperdrive
+await env.mail.send({ from: "noreply@example.com", to: "a@example.org", subject: "Hi", text: "Hello" }) // email (ADR-0108)
 ```
 
 Durable Objects (opngw ADR-0091, ADR-0121): isolates keep workerd's namespace binding
@@ -90,6 +91,10 @@ id, err := jobs.Send(ctx, map[string]int{"order": 7}, nil)
 checkout, err := env.Workflow("checkout") // like a Cloudflare Workflows binding (ADR-0091)
 instance, err := checkout.Create(ctx, &opngw.WorkflowCreateOptions{ID: "order-7", Params: order})
 status, err := instance.Status(ctx) // status.Status, status.Output; Pause/Resume/Terminate/Restart/SendEvent
+
+mail, err := env.Email("mail") // send mail through opngw (ADR-0108), like Cloudflare's send_email
+sent, err := mail.Send(ctx, &opngw.OutgoingEmail{From: "noreply@example.com", To: []string{"a@example.org"}, Subject: "Hi", Text: "Hello"})
+delivery, err := mail.Status(ctx, sent.ID) // SendRaw for a MIME message; ErrRejected, ErrRateLimited
 
 counters, err := env.DurableObject("counters") // Durable Objects in isolates or class hosts (ADR-0121)
 res, err := counters.GetByName("lobby").Call(ctx, "increment", 1) // *opngw.ObjectError when it threw
@@ -209,6 +214,7 @@ dsn = env.postgres("db").connection_string()            # for psycopg (prepare_t
 env.kv("config").put("flags", "{}", expiration_ttl=3600)
 env.queue("jobs").send({"order": 7})
 env.workflow("checkout").create(id="order-7", params={"order": 7})
+env.email("mail").send(opngw.OutgoingEmail(from_="noreply@example.com", to=["a@example.org"], subject="Hi", text="Hello"))
 env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})
 
 app = opngw.Invocations(scheduled=clean_up, queue=ship, workflow=checkout).asgi(fastapi_app)
@@ -234,6 +240,7 @@ let dsn = env.postgres("db")?.connection_string(opngw::postgres::Role::App).awai
 env.kv("config")?.put("flags", "{}", Default::default()).await?;
 env.queue("jobs")?.send_json(&json!({"order": 7})).await?;
 env.workflow("checkout")?.create(CreateOptions::id("order-7")).await?;
+env.email("mail")?.send(OutgoingEmail::new("noreply@example.com", ["a@example.org"], "Hi").text("Hello")).await?;
 let res = env.service("payments")?.fetch(http::Request::post("http://payments/charges").body(body)?).await?;
 
 let app = axum::Router::new().route("/", get(home)).layer(invocations.layer()); // feature "tower"

@@ -11,6 +11,7 @@ package speaks the bindings RPC (version 1) of opngw's ADR-0083 to the host's bi
     env.kv("config").put("flags", '{"beta": true}', expiration_ttl=3600)
     env.queue("jobs").send({"order": 7})
     env.workflow("checkout").create(id="order-7", params={"order": 7})
+    env.email("mail").send_raw("noreply@example.com", "a@example.com", mime_bytes)
 
 Every method has an ``async`` twin in :mod:`opngw.aio` (``opngw.aio.from_env()`` or
 ``env.aio``). :class:`Invocations` answers cron fires, queue batches, received mail and
@@ -32,6 +33,7 @@ from ._errors import (
     InstanceNotFoundError,
     InvalidRequestError,
     KeyNotFoundError,
+    MessageNotFoundError,
     MethodNotAllowedError,
     NotFoundError,
     NotModifiedError,
@@ -40,6 +42,8 @@ from ._errors import (
     OpngwError,
     PreconditionFailedError,
     RangeNotSatisfiableError,
+    RateLimitedError,
+    RejectedError,
     SQLiteError,
     TimeoutError,  # noqa: A004
     TooLargeError,
@@ -65,6 +69,15 @@ from .bucket import (
 )
 from .durable_object import DurableObjectId, DurableObjectNamespace, DurableObjectStub
 from .email import EmailAttachment, EmailAuth, EmailMessage
+from .email_binding import (
+    EmailBinding,
+    EmailEvent,
+    EmailSendResult,
+    EmailStatus,
+    OutgoingAttachment,
+    OutgoingEmail,
+    RawEmail,
+)
 from .identity import (
     IDENTITY_HEADER,
     IDENTITY_LEEWAY,
@@ -140,7 +153,11 @@ __all__ = [
     "DurableObjectStub",
     "EmailAttachment",
     "EmailAuth",
+    "EmailBinding",
+    "EmailEvent",
     "EmailMessage",
+    "EmailSendResult",
+    "EmailStatus",
     "Env",
     "ExecResult",
     "FullError",
@@ -165,6 +182,7 @@ __all__ = [
     "Listing",
     "Message",
     "MessageBatch",
+    "MessageNotFoundError",
     "Meta",
     "MethodNotAllowedError",
     "NonRetryableError",
@@ -177,12 +195,17 @@ __all__ = [
     "ObjectRange",
     "ObjectVersion",
     "OpngwError",
+    "OutgoingAttachment",
+    "OutgoingEmail",
     "Postgres",
     "PreconditionFailedError",
     "Queue",
     "QueueMessage",
     "Range",
     "RangeNotSatisfiableError",
+    "RateLimitedError",
+    "RawEmail",
+    "RejectedError",
     "RemoteIdentityKeys",
     "Result",
     "Retry",

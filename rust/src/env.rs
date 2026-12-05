@@ -10,6 +10,7 @@ use serde_json::Value as Json;
 
 use crate::bucket::Bucket;
 use crate::durable_object::DurableObjectNamespace;
+use crate::email_binding::EmailBinding;
 use crate::error::{Error, ErrorKind, Result};
 use crate::kv::Kv;
 use crate::postgres::{ConnInfo, Postgres};
@@ -20,7 +21,7 @@ use crate::sqlite::Sqlite;
 use crate::workflow_binding::WorkflowBinding;
 
 /// The kinds of bindings this SDK knows; a newer runner may send others.
-pub const KINDS: [&str; 8] = [
+pub const KINDS: [&str; 9] = [
     "sqlite",
     "bucket",
     "postgres",
@@ -29,6 +30,7 @@ pub const KINDS: [&str; 8] = [
     "queue",
     "workflow",
     "durable_object",
+    "email",
 ];
 
 /// How one binding is reached: an entry of `OPNGW_BINDINGS`.
@@ -38,7 +40,8 @@ pub const KINDS: [&str; 8] = [
 /// configuration serves all of them.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct BindingConfig {
-    /// `sqlite`, `bucket`, `postgres`, `service`, `kv`, `queue`, `workflow`, `durable_object`.
+    /// `sqlite`, `bucket`, `postgres`, `service`, `kv`, `queue`, `workflow`, `durable_object`,
+    /// `email`.
     pub kind: String,
     /// Overrides the bindings RPC endpoint (`OPNGW_BINDINGS_URL`) for this binding.
     pub url: Option<String>,
@@ -495,6 +498,15 @@ impl Env {
             self.clone(),
             name,
             self.binding(name, "workflow")?,
+        ))
+    }
+
+    /// The email binding of that name (opngw ADR-0108 §8, like Cloudflare's `send_email`).
+    pub fn email(&self, name: &str) -> Result<EmailBinding> {
+        Ok(EmailBinding::new(
+            self.clone(),
+            name,
+            self.binding(name, "email")?,
         ))
     }
 
