@@ -689,9 +689,7 @@ class DevRuntimeTest {
       OpngwException e = assertThrows(OpngwException.class, () -> env.browser("web").acquire());
       assertEquals(501, e.status());
       assertEquals("unsupported_in_dev", e.code());
-      OpngwException w =
-          assertThrows(OpngwException.class, () -> env.workflow("checkout").create("i-1", null));
-      assertEquals("unsupported_in_dev", w.code());
+      assertEquals("queued", env.workflow("checkout").create("i-1", null).status().status());
       assertEquals(
           "{\"checkout\":{\"kind\":\"workflow\",\"workflow\":\"checkout\"},\"web\":{\"kind\":\"browser\"}}",
           r.bindingsJson());

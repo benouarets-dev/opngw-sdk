@@ -4,9 +4,13 @@ import com.opngw.sdk.BindingConfig;
 import com.opngw.sdk.Env;
 import com.opngw.sdk.Invocations;
 import com.opngw.sdk.Kind;
+import com.opngw.sdk.OpngwException;
+import com.opngw.sdk.Workflow;
 import com.opngw.sdk.json.Json;
 import com.opngw.sdk.json.JsonArray;
 import com.opngw.sdk.json.JsonException;
+import com.opngw.sdk.json.JsonNull;
+import com.opngw.sdk.json.JsonNumber;
 import com.opngw.sdk.json.JsonObject;
 import com.opngw.sdk.json.JsonString;
 import com.opngw.sdk.json.JsonValue;
@@ -46,11 +50,12 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * A local opngw for development and tests: SQLite bindings on files or in memory (D1's semantics,
  * sessions on the one file), buckets with conditions, ranges, metadata and versions, KV with
- * expiration, queues with consumers, retries and dead-letter queues, cron, service and PostgreSQL
- * bindings, all behind a bindings RPC server (version 1), so the SDK in this process ({@link
- * #env()}), any other SDK, or a container ({@link #environ()}) uses it unchanged. Cron fires and
- * queue batches reach an {@link InvocationTarget} in this process or a component's URL, on a real
- * or virtual {@link DevClock} ({@link #tick()}, {@link #drain()}, {@link #run()}).
+ * expiration, queues with consumers, retries and dead-letter queues, cron, workflows on a {@link
+ * WorkflowEngine}, email kept as {@code .eml} files, vector indexes, low-fidelity images, service
+ * and PostgreSQL bindings, all behind a bindings RPC server (version 1), so the SDK in this process
+ * ({@link #env()}), any other SDK, or a container ({@link #environ()}) uses it unchanged. Cron
+ * fires and queue batches reach an {@link InvocationTarget} in this process or a component's URL,
+ * on a real or virtual {@link DevClock} ({@link #tick()}, {@link #drain()}, {@link #run()}).
  *
  * <pre>{@code
  * try (DevRuntime dev = DevRuntime.builder()
@@ -65,8 +70,12 @@ import java.util.concurrent.locks.ReentrantLock;
  * }
  * }</pre>
  *
- * <p>Workflow, email, vector index, images, browser, stream and media bindings are listed (for
- * discovery) and their calls answer 501 {@code unsupported_in_dev}. Safe for concurrent use.
+ * <p>Workflows run in this process when the {@link Invocations} given to {@link
+ * Builder#invocations(Invocations)} has them (on the runtime's clock), else each call goes to the
+ * invocations target ({@code POST /.opngw/v1/workflow}). Browser, stream and media bindings are
+ * listed (for discovery) and their calls answer 501 {@code unsupported_in_dev}: browsers run on
+ * opngw runners only, stream and media bindings on opngw's control plane (ADR-0131). Safe for
+ * concurrent use.
  */
 public final class DevRuntime implements AutoCloseable {
   /** The largest object the dev runtime keeps (it holds bodies in SQLite). */
@@ -109,7 +118,13 @@ public final class DevRuntime implements AutoCloseable {
 
   /** A binding with what the runtime keeps for it. */
   private record Bound(
-      String name, DevBinding config, SqliteDb sqlite, State.QueueSettings queue) {}
+      String name,
+      DevBinding config,
+      SqliteDb sqlite,
+      State.QueueSettings queue,
+      WorkflowEngine engine,
+      Mail mail,
+      VectorIndex vectors) {}
 
   /** An answer of the bindings RPC. */
   record Reply(int status, Map<String, String> headers, byte[] body) {}
@@ -119,6 +134,7 @@ public final class DevRuntime implements AutoCloseable {
   private final String token;
   private final List<Cron> crons;
   private final InvocationTarget invocations;
+  private final Invocations sdkInvocations;
   private final String target;
   private final State state;
   private final HttpClient http;
@@ -140,6 +156,7 @@ public final class DevRuntime implements AutoCloseable {
     }
     this.crons = List.copyOf(parsed);
     this.invocations = b.invocations;
+    this.sdkInvocations = b.sdkInvocations;
     this.target = b.target;
     String t = b.token;
     if (t == null || t.isEmpty()) {
@@ -197,6 +214,23 @@ public final class DevRuntime implements AutoCloseable {
       throw new IllegalArgumentException("dev: binding " + name + ": only a queue has a consumer");
     }
     SqliteDb sqlite = null;
+    WorkflowEngine engine = null;
+    Mail mail = null;
+    VectorIndex vectors = null;
+    switch (b.kind()) {
+      case Kind.WORKFLOW -> engine = engine(name, b);
+      case Kind.EMAIL -> {
+        Mail.checkBinding(name, b);
+        mail = new Mail(name, b, dir, clock);
+      }
+      case Kind.VECTORIZE -> {
+        VectorIndex.checkBinding(name, b);
+        vectors = new VectorIndex(state, name, b);
+      }
+      default -> {
+        // no state of its own
+      }
+    }
     if (b.kind().equals(Kind.SQLITE)) {
       String file = b.file();
       if (file == null && dir != null) {
@@ -213,10 +247,44 @@ public final class DevRuntime implements AutoCloseable {
             b.deliveryDelay().toMillis());
     lock.lock();
     try {
-      bindings.put(name, new Bound(name, b, sqlite, settings));
+      bindings.put(name, new Bound(name, b, sqlite, settings, engine, mail, vectors));
     } finally {
       lock.unlock();
     }
+  }
+
+  /**
+   * A workflow binding's engine: the workflow in this process when the SDK's {@link Invocations}
+   * has it, else calls of the invocations target.
+   */
+  private WorkflowEngine engine(String name, DevBinding b) {
+    String workflow = b.workflow() != null ? b.workflow() : name;
+    WorkflowEngine.Builder e =
+        WorkflowEngine.builder().name(workflow).retries(b.retries()).clock(clock);
+    Workflow found = sdkInvocations != null ? sdkInvocations.workflowFor(workflow) : null;
+    if (found != null) {
+      return e.workflow(found).build();
+    }
+    return e.caller(body -> invoke(InvocationTarget.WORKFLOW_PATH, body)).build();
+  }
+
+  /**
+   * The engine of a workflow binding.
+   *
+   * @throws IllegalArgumentException when there is no workflow binding {@code name}
+   */
+  public WorkflowEngine workflow(String name) {
+    Bound b;
+    lock.lock();
+    try {
+      b = bindings.get(name);
+    } finally {
+      lock.unlock();
+    }
+    if (b == null || b.engine() == null) {
+      throw new IllegalArgumentException("dev: " + name + " is not a workflow binding");
+    }
+    return b.engine();
   }
 
   // --- what other processes need -----------------------------------------------------------------
@@ -248,11 +316,18 @@ public final class DevRuntime implements AutoCloseable {
   private JsonObject discovery() {
     JsonObject.Builder out = JsonObject.builder();
     for (Bound b : bound()) {
-      JsonObject.Builder entry = JsonObject.builder().put("kind", b.config().kind());
-      if (b.config().kind().equals(Kind.WORKFLOW)) {
-        entry.put("workflow", b.config().workflow() != null ? b.config().workflow() : b.name());
+      Map<String, JsonValue> fields = new TreeMap<>();
+      fields.put("kind", new JsonString(b.config().kind()));
+      if (b.engine() != null) {
+        fields.put("workflow", new JsonString(b.engine().name()));
       }
-      out.put(b.name(), entry.build());
+      if (b.config().kind().equals(Kind.VECTORIZE)) {
+        Integer d = b.config().dimensions();
+        fields.put("dimensions", d == null ? JsonNull.INSTANCE : JsonNumber.of(d.longValue()));
+        fields.put(
+            "metric", new JsonString(b.config().metric() != null ? b.config().metric() : "cosine"));
+      }
+      out.put(b.name(), new JsonObject(fields));
     }
     return out.build();
   }
@@ -475,9 +550,9 @@ public final class DevRuntime implements AutoCloseable {
 
   /**
    * Does the work that is due at the runtime's time, once: cron fires of the current minute (the
-   * first tick only notes the minute; fires of the last five minutes are caught up) and one batch
-   * per queue with a consumer and visible messages. A failed fire or batch does not stop the
-   * others.
+   * first tick only notes the minute; fires of the last five minutes are caught up), one batch per
+   * queue with a consumer and visible messages, and a call of every due workflow instance. A failed
+   * fire or batch does not stop the others.
    *
    * @return whether it did anything
    * @throws IllegalStateException after all the work, when something failed (the first failure as
@@ -521,15 +596,17 @@ public final class DevRuntime implements AutoCloseable {
       }
     }
     for (Bound b : bound()) {
-      if (b.config().consumer() == null) {
-        continue;
-      }
-      try {
-        if (deliverQueue(b.name()).messages() > 0) {
-          did = true;
+      if (b.config().consumer() != null) {
+        try {
+          if (deliverQueue(b.name()).messages() > 0) {
+            did = true;
+          }
+        } catch (RuntimeException e) {
+          errors.add(e);
         }
-      } catch (RuntimeException e) {
-        errors.add(e);
+      }
+      if (b.engine() != null && b.engine().runDue() > 0) {
+        did = true;
       }
     }
     return did;
@@ -548,10 +625,25 @@ public final class DevRuntime implements AutoCloseable {
     throw e;
   }
 
-  /** The earliest time something becomes due (a delayed or retried message), if any. */
+  /**
+   * The earliest time something becomes due (a delayed or retried message, a workflow's sleep or
+   * retry), if any.
+   */
   private Instant nextDue() {
     Instant next = null;
     for (Bound b : bound()) {
+      if (b.engine() != null) {
+        for (DevWorkflowInstance i : b.engine().instances()) {
+          String s = i.status();
+          Instant t = i.nextAt().orElse(null);
+          if (t == null || i.ended() || s.equals("paused") || s.equals("waiting")) {
+            continue;
+          }
+          if (next == null || t.isBefore(next)) {
+            next = t;
+          }
+        }
+      }
       if (b.config().consumer() == null) {
         continue;
       }
@@ -577,9 +669,9 @@ public final class DevRuntime implements AutoCloseable {
   }
 
   /**
-   * Does all work until nothing is left but future cron fires: it ticks, and on a virtual clock
-   * moves the clock to the next delayed or retried message. On the real clock it stops when nothing
-   * is due now.
+   * Does all work until nothing is left but waits for events and future cron fires: it ticks, and
+   * on a virtual clock moves the clock to the next delayed or retried message, workflow sleep or
+   * retry. On the real clock it stops when nothing is due now.
    *
    * @param maxTicks bounds the loop
    * @throws IllegalStateException when something failed (after the loop) or the work did not settle
@@ -714,6 +806,23 @@ public final class DevRuntime implements AutoCloseable {
   Reply answer(String method, String target, Map<String, String> headers, byte[] body) {
     try {
       return route(method, target, headers, body);
+    } catch (OpngwException e) {
+      int status = e.status() != 0 ? e.status() : 400;
+      Map<String, String> h = new LinkedHashMap<>();
+      h.put("x-opngw-error", e.code());
+      Reply error =
+          json(
+              status,
+              JsonObject.builder()
+                  .put(
+                      "error",
+                      JsonObject.builder()
+                          .put("code", e.code())
+                          .put("message", e.message())
+                          .build())
+                  .build(),
+              h);
+      return method.equals("HEAD") ? new Reply(status, error.headers(), new byte[0]) : error;
     } catch (Fail f) {
       Map<String, String> h = new LinkedHashMap<>(f.headers);
       if (f.status == 304) {
@@ -757,7 +866,7 @@ public final class DevRuntime implements AutoCloseable {
     }
   }
 
-  private static void allow(String method, String allowed) {
+  static void allow(String method, String allowed) {
     if (!List.of(allowed.split(", ")).contains(method)) {
       throw Fail.methodNotAllowed(allowed);
     }
@@ -797,10 +906,7 @@ public final class DevRuntime implements AutoCloseable {
     return b;
   }
 
-  /**
-   * Routes a call of the bindings RPC to its kind; kinds the Java dev runtime does not serve yet
-   * answer 501 {@code unsupported_in_dev}.
-   */
+  /** Routes a call of the bindings RPC to its kind. */
   private Reply route(String method, String target, Map<String, String> headers, byte[] body)
       throws SQLException {
     int q = target.indexOf('?');
@@ -851,6 +957,10 @@ public final class DevRuntime implements AutoCloseable {
       case Kind.SERVICE -> service(method, b, tail, rawQuery, headers, body);
       case Kind.KV -> kv(method, b, tail, query, headers, body);
       case Kind.QUEUE -> queue(method, b, tail, body);
+      case Kind.WORKFLOW -> workflow(method, b, tail, body);
+      case Kind.EMAIL -> b.mail().serve(method, tail, headers, body);
+      case Kind.VECTORIZE -> json(200, b.vectors().serve(method, tail == null ? "" : tail, body));
+      case Kind.IMAGES -> images(method, tail, headers, body);
       default ->
           throw new Fail(
               501,
@@ -1003,6 +1113,106 @@ public final class DevRuntime implements AutoCloseable {
       }
       default -> throw Fail.methodNotAllowed("GET, HEAD, PUT, DELETE");
     }
+  }
+
+  private static final Map<String, String> WIRE_STATUS =
+      Map.of("retrying", "running", "sleeping", "waiting");
+
+  private static String wireStatus(String status) {
+    return WIRE_STATUS.getOrDefault(status, status);
+  }
+
+  /** {@code /v1/workflow/{name}/instances[/{id}[/{action}]]} on the binding's engine. */
+  private Reply workflow(String method, Bound b, String tail, byte[] body) {
+    WorkflowEngine engine = b.engine();
+    String[] parts = (tail == null ? "" : tail).split("/", -1);
+    if (!parts[0].equals("instances")) {
+      throw Fail.unknownCall();
+    }
+    if (parts.length == 1) {
+      allow(method, "POST");
+      JsonValue data = body(body);
+      JsonValue params = data.get("params");
+      if (params != null && Json.write(params).getBytes(StandardCharsets.UTF_8).length > 1 << 20) {
+        throw new Fail(413, "too_large", "params have at most 1 MiB");
+      }
+      JsonValue id = data.get("id");
+      if (id != null && !id.isNull() && !(id instanceof JsonString)) {
+        throw Fail.invalid("id is a string");
+      }
+      DevWorkflowInstance instance =
+          engine.create(id instanceof JsonString s ? s.value() : null, params);
+      wake();
+      return json(
+          201, JsonObject.builder().put("id", instance.id()).put("status", "queued").build());
+    }
+    String instanceId = Util.pathUnescape(parts[1]);
+    if (instanceId == null) {
+      throw Fail.invalid("the instance id is not valid");
+    }
+    DevWorkflowInstance found = engine.instance(instanceId);
+    if (found == null) {
+      throw new Fail(404, "instance_not_found", "no instance " + instanceId);
+    }
+    if (parts.length == 2) {
+      allow(method, "GET");
+      String status = found.status();
+      JsonObject.Builder out =
+          JsonObject.builder().put("id", instanceId).put("status", wireStatus(status));
+      if (status.equals("complete")) {
+        out.put("output", found.output());
+      }
+      if (status.equals("errored")) {
+        String error = found.error();
+        out.put(
+            "error",
+            JsonObject.builder()
+                .put("name", "Error")
+                .put("message", error != null && !error.isEmpty() ? error : "failed")
+                .build());
+      }
+      return json(200, out.build());
+    }
+    if (parts.length != 3) {
+      throw Fail.unknownCall();
+    }
+    allow(method, "POST");
+    String action = parts[2];
+    if (action.equals("events")) {
+      JsonValue data = body(body);
+      if (!(data.get("type") instanceof JsonString type)
+          || type.value().isEmpty()
+          || type.value().length() > 256) {
+        throw Fail.invalid("type has 1 to 256 characters");
+      }
+      found.sendEvent(type.value(), data.get("payload"));
+      wake();
+      return new Reply(204, Map.of(), new byte[0]);
+    }
+    switch (action) {
+      case "pause" -> found.pause();
+      case "resume" -> found.resume();
+      case "terminate" -> found.terminate();
+      case "restart" -> found.restart();
+      default -> throw Fail.unknownCall();
+    }
+    wake();
+    return json(
+        200,
+        JsonObject.builder()
+            .put("id", instanceId)
+            .put("status", wireStatus(found.status()))
+            .build());
+  }
+
+  /** {@code POST /v1/images/{name}/{info,transform}}, low fidelity (ADR-0131 §2). */
+  private static Reply images(
+      String method, String tail, Map<String, String> headers, byte[] body) {
+    if (!"info".equals(tail) && !"transform".equals(tail)) {
+      throw Fail.unknownCall();
+    }
+    allow(method, "POST");
+    return Images.serve(tail, headers, body);
   }
 
   private Reply postgres(String method, Bound b, String tail, Map<String, String> query) {
@@ -1274,6 +1484,7 @@ public final class DevRuntime implements AutoCloseable {
     private final Map<String, DevBinding> bindings = new LinkedHashMap<>();
     private final List<String> crons = new ArrayList<>();
     private InvocationTarget invocations;
+    private Invocations sdkInvocations;
     private String target;
     private String token;
     private DevClock clock;
@@ -1310,24 +1521,29 @@ public final class DevRuntime implements AutoCloseable {
       return this;
     }
 
-    /** The component in this process that cron fires and queue batches reach. */
+    /** The component in this process that cron fires, queue batches and workflow calls reach. */
     public Builder invocations(InvocationTarget value) {
       this.invocations = value;
+      this.sdkInvocations = null;
       return this;
     }
 
     /**
      * The SDK's {@link Invocations} in this process as the target ({@link
-     * InvocationTarget#of(Invocations)}); give it the runtime's {@link #token(String)}.
+     * InvocationTarget#of(Invocations)}); give it the runtime's {@link #token(String)}. Its
+     * workflows ({@link Invocations#workflowFor(String)}) run in this process on the runtime's
+     * clock.
      */
     public Builder invocations(Invocations value) {
       this.invocations = InvocationTarget.of(value);
+      this.sdkInvocations = value;
       return this;
     }
 
     /**
      * A component's URL (a container's {@code http://localhost:8080}) that answers {@code POST
-     * /.opngw/v1/{scheduled,queue}}, when there is no {@link #invocations(InvocationTarget)}.
+     * /.opngw/v1/{scheduled,queue,workflow}}, when there is no {@link
+     * #invocations(InvocationTarget)}.
      */
     public Builder target(String url) {
       this.target = url;

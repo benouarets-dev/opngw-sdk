@@ -10,7 +10,6 @@
 
 [known]
 dotnet-in-progress = "opngw ADR-0132: the .NET SDK (dotnet/) is built feature by feature; this reason goes when its last feature lands"
-java-in-progress = "opngw ADR-0132: the Java SDK (java/) is built feature by feature; this reason goes when its last feature lands"
 
 # --- environment ----------------------------------------------------------------------------------
 
@@ -606,7 +605,7 @@ go = { file = "dev/workflows.go", symbols = ["WorkflowEngine", "NewWorkflowEngin
 py = { file = "python/src/opngw/dev.py", symbols = ["WorkflowEngine", "WorkflowInstance.run", "WorkflowInstance.restart", "Clock"] }
 rs = { file = "rust/src/dev/workflows.rs", symbols = ["WorkflowEngine", "WorkflowInstance.run", "WorkflowInstance.restart", "Clock"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/WorkflowEngine.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevWorkflowInstance.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevWorkflowStep.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevClock.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java"], symbols = ["WorkflowEngine", "WorkflowEngine.of", "WorkflowEngine.create", "WorkflowEngine.runDue", "WorkflowEngine.Caller", "DevWorkflowInstance", "DevWorkflowInstance.run", "DevWorkflowInstance.restart", "DevWorkflowInstance.sendEvent", "DevWorkflowStep", "DevClock", "DevRuntime.workflow"] }
 
 [features.dev-runtime]
 description = "The dev runtime: bindings of every kind wired into an Env, queue consumers with retries and dead-letter queues, workflows and cron delivered to an in-process handler or a component's URL, on a real or virtual clock (tick, drain, run)"
@@ -633,7 +632,7 @@ go = { files = ["dev/runtime.go", "dev/email.go", "dev/email_send.go"], symbols 
 py = { file = "python/src/opngw/dev.py", symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime._rpc_email", "Runtime._send_email", "_check_headers"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/email.rs", "rust/src/dev/email_send.rs"], symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime.serve_email", "Runtime.send_cloudflare", "check_headers"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevBinding.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Mail.java"], symbols = ["DevBinding.allowedSenderAddresses", "DevBinding.destinationAddress", "DevBinding.allowedDestinationAddresses", "Mail.serve", "Mail.send", "Mail.policy", "Mail.checkHeaders", "Mail.parseBuilder", "Mail.parseRaw"] }
 
 [features.vectorize-dev]
 description = "The dev runtime's vector indexes (opngw ADR-0126 §8): the binding's dimensions (or the first write's), metric and metadata indexes, exhaustive search with the proxy's scores, metadata filters and limits, vectors kept in the state database"
@@ -642,7 +641,7 @@ go = { files = ["dev/runtime.go", "dev/vectorize.go"], symbols = ["Binding.Dimen
 py = { file = "python/src/opngw/dev.py", symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime._rpc_vectorize", "_compile_filter", "_distance", "_indexed"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/vectorize.rs"], symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime.serve_vectorize", "compile_filter", "distance", "indexed"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevBinding.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/VectorIndex.java"], symbols = ["DevBinding.dimensions", "DevBinding.metric", "DevBinding.metadataIndexes", "VectorIndex.serve", "VectorIndex.compileFilter", "VectorIndex.distance", "VectorIndex.indexed"] }
 
 [features.images-dev]
 description = "The dev runtime's images binding, low fidelity like wrangler dev (opngw ADR-0131 §2): info reads format and dimensions from PNG, JPEG, GIF and WebP headers (SVG: the format only); transform passes the input through in its own format and refuses a conversion with 9432"
@@ -651,7 +650,7 @@ go = { files = ["dev/runtime.go", "dev/images.go"], symbols = ["Runtime.serveIma
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._rpc_images", "_sniff_image", "_multipart"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/images.rs"], symbols = ["Runtime.serve_images", "sniff_image", "multipart"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Images.java"], symbols = ["DevRuntime.images", "Images.sniffImage", "Images.multipart"] }
 
 [features.stream-media-dev]
 description = "The dev runtimes accept the kinds stream and media in their bindings and answer every /v1/stream/... and /v1/media/... call with 501 unsupported_in_dev (low fidelity: videos and media jobs live on opngw's control plane, ADR-0131 §7)"

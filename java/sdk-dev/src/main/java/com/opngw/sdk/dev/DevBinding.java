@@ -1,7 +1,11 @@
 package com.opngw.sdk.dev;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 
 /**
  * One binding of the dev runtime: its kind ({@link com.opngw.sdk.Kind}) and the settings of that
@@ -12,6 +16,10 @@ import java.util.Objects;
  *     .consumer(DevConsumer.defaults().withRetries(1).withDeadLetter("jobs-dlq"))
  *     .build();
  * }</pre>
+ *
+ * <p>Email bindings take the manifest's policy ({@link Builder#allowedSenderAddresses}, {@link
+ * Builder#destinationAddress} or {@link Builder#allowedDestinationAddresses}); vector indexes their
+ * {@link Builder#dimensions}, {@link Builder#metric} and {@link Builder#metadataIndexes}.
  */
 public final class DevBinding {
   private final String kind;
@@ -23,6 +31,13 @@ public final class DevBinding {
   private final String target;
   private final String connectionString;
   private final String ownerConnectionString;
+  private final int retries;
+  private final List<String> allowedSenderAddresses;
+  private final String destinationAddress;
+  private final List<String> allowedDestinationAddresses;
+  private final Integer dimensions;
+  private final String metric;
+  private final Map<String, String> metadataIndexes;
 
   private DevBinding(Builder b) {
     this.kind = b.kind;
@@ -34,6 +49,13 @@ public final class DevBinding {
     this.target = b.target;
     this.connectionString = b.connectionString;
     this.ownerConnectionString = b.ownerConnectionString;
+    this.retries = b.retries;
+    this.allowedSenderAddresses = b.allowedSenderAddresses;
+    this.destinationAddress = b.destinationAddress;
+    this.allowedDestinationAddresses = b.allowedDestinationAddresses;
+    this.dimensions = b.dimensions;
+    this.metric = b.metric;
+    this.metadataIndexes = b.metadataIndexes;
   }
 
   /** A binding of {@code kind} with the default settings. */
@@ -97,6 +119,54 @@ public final class DevBinding {
     return ownerConnectionString;
   }
 
+  /** A workflow's retries of a failed call (the component's {@code workflow.retries}; 3). */
+  public int retries() {
+    return retries;
+  }
+
+  /**
+   * The From addresses (or bare domains for any address there) an email binding may send from;
+   * {@code null} allows any.
+   */
+  public List<String> allowedSenderAddresses() {
+    return allowedSenderAddresses;
+  }
+
+  /** The one recipient every message of an email binding must have; {@code null} for none. */
+  public String destinationAddress() {
+    return destinationAddress;
+  }
+
+  /** The recipients a message of an email binding may have; {@code null} allows any. */
+  public List<String> allowedDestinationAddresses() {
+    return allowedDestinationAddresses;
+  }
+
+  /**
+   * A vector index's dimensions (1–1536); {@code null} lets the first write fix them (opngw
+   * ADR-0126).
+   */
+  public Integer dimensions() {
+    return dimensions;
+  }
+
+  /**
+   * A vector index's metric: {@code cosine} (the default, also for {@code null}), {@code euclidean}
+   * or {@code dot-product}.
+   */
+  public String metric() {
+    return metric;
+  }
+
+  /**
+   * A vector index's metadata indexes, property (a dot path) to type ({@code string}, {@code
+   * number} or {@code boolean}): what {@code returnMetadata: "indexed"} returns; {@code null} for
+   * none.
+   */
+  public Map<String, String> metadataIndexes() {
+    return metadataIndexes;
+  }
+
   /** A builder with this binding's values. */
   public Builder toBuilder() {
     Builder b = new Builder(kind);
@@ -108,6 +178,13 @@ public final class DevBinding {
     b.target = target;
     b.connectionString = connectionString;
     b.ownerConnectionString = ownerConnectionString;
+    b.retries = retries;
+    b.allowedSenderAddresses = allowedSenderAddresses;
+    b.destinationAddress = destinationAddress;
+    b.allowedDestinationAddresses = allowedDestinationAddresses;
+    b.dimensions = dimensions;
+    b.metric = metric;
+    b.metadataIndexes = metadataIndexes;
     return b;
   }
 
@@ -127,6 +204,13 @@ public final class DevBinding {
     private String target;
     private String connectionString;
     private String ownerConnectionString;
+    private int retries = 3;
+    private List<String> allowedSenderAddresses;
+    private String destinationAddress;
+    private List<String> allowedDestinationAddresses;
+    private Integer dimensions;
+    private String metric;
+    private Map<String, String> metadataIndexes;
 
     Builder(String kind) {
       this.kind = Objects.requireNonNull(kind, "kind");
@@ -181,6 +265,52 @@ public final class DevBinding {
     /** See {@link DevBinding#ownerConnectionString()}. */
     public Builder ownerConnectionString(String value) {
       this.ownerConnectionString = value;
+      return this;
+    }
+
+    /** See {@link DevBinding#retries()}. */
+    public Builder retries(int value) {
+      if (value < 0) {
+        throw new IllegalArgumentException("retries are 0 or more");
+      }
+      this.retries = value;
+      return this;
+    }
+
+    /** See {@link DevBinding#allowedSenderAddresses()}. */
+    public Builder allowedSenderAddresses(List<String> value) {
+      this.allowedSenderAddresses = value == null ? null : List.copyOf(value);
+      return this;
+    }
+
+    /** See {@link DevBinding#destinationAddress()}. */
+    public Builder destinationAddress(String value) {
+      this.destinationAddress = value;
+      return this;
+    }
+
+    /** See {@link DevBinding#allowedDestinationAddresses()}. */
+    public Builder allowedDestinationAddresses(List<String> value) {
+      this.allowedDestinationAddresses = value == null ? null : List.copyOf(value);
+      return this;
+    }
+
+    /** See {@link DevBinding#dimensions()}. */
+    public Builder dimensions(Integer value) {
+      this.dimensions = value;
+      return this;
+    }
+
+    /** See {@link DevBinding#metric()}. */
+    public Builder metric(String value) {
+      this.metric = value;
+      return this;
+    }
+
+    /** See {@link DevBinding#metadataIndexes()}. */
+    public Builder metadataIndexes(Map<String, String> value) {
+      this.metadataIndexes =
+          value == null ? null : Collections.unmodifiableMap(new TreeMap<>(value));
       return this;
     }
 

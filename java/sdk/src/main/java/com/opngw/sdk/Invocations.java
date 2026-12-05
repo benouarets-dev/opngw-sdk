@@ -165,6 +165,18 @@ public final class Invocations {
     return (p.equals(OBJECTS_PATH) || p.startsWith(OBJECTS_PATH + "/")) && validToken(headers);
   }
 
+  /**
+   * The workflow that answers calls of the workflow {@code name}: the component's {@link
+   * Builder#workflow(Workflow)}, else the one registered under {@code name}; {@code null} for none
+   * (the dev runtime runs it in process on its clock).
+   */
+  public Workflow workflowFor(String name) {
+    if (workflow != null) {
+      return workflow;
+    }
+    return name == null ? null : workflows.get(name);
+  }
+
   /** The class host, {@code null} without one. */
   public ObjectHost objectHost() {
     return objectHost;

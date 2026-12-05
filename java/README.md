@@ -488,7 +488,8 @@ Object class host (`/.opngw/v1/objects/…`, ADR-0121).
 A local opngw for development and tests: SQLite bindings on files or in memory (D1's semantics;
 sessions on the one file: always the primary, bookmarks `0000000000000000-<commits>`), buckets
 with R2's conditions, ranges, metadata and versions, KV with expiration, queues with consumers,
-retries and dead-letter queues, cron, service and PostgreSQL bindings, all behind a bindings RPC
+retries and dead-letter queues, cron, workflows on a local engine, email kept as `.eml` files,
+vector indexes, low-fidelity images, service and PostgreSQL bindings, all behind a bindings RPC
 server, so this process (`dev.env()`), any other SDK or a container (`dev.environ()`) uses it
 unchanged. State lives in memory, or in `<dir>/state.sqlite` (the same schema as the other SDKs'
 dev runtimes) and `<dir>/<name>.sqlite`.
@@ -543,9 +544,37 @@ try (DevRuntime dev = DevRuntime.builder()
   `.memory(true)` for buckets, KV and queues work in `Env` as they do in the other SDKs
   (`{"kind": "kv", "memory": true}` in `OPNGW_BINDINGS`): each is served by a runtime of its
   own for the life of the process.
-- **Not yet in the Java dev runtime:** workflow, email, vector index and images bindings are
-  listed for discovery and answer 501 `unsupported_in_dev`, as browsers do (they run on opngw
-  runners only, ADR-0130).
+- **Workflows:** each workflow binding has a `WorkflowEngine` (`dev.workflow("checkout")`) that
+  mirrors opngw's engine on the runtime's clock: replay, retries with backoff, sleeps, waits for
+  events, pause, resume, terminate and restart. A workflow of the `Invocations` given to
+  `invocations(Invocations)` (`workflow(...)` or `workflow(name, ...)`) runs in this process;
+  otherwise each call goes to the invocations target (`POST /.opngw/v1/workflow`).
+  `DevBinding.builder(Kind.WORKFLOW).workflow("name").retries(3)` sets the name in each call and
+  the component's `workflow.retries`. `tick()` calls every due instance, `drain()` jumps the
+  virtual clock to the next sleep or retry.
+- **Email:** `send` and `sendRaw` run the email service's checks with its `E_*` codes (50
+  recipients, 32 attachments, 25 MiB, Cloudflare's header rules, idempotency keys) and the
+  manifest's policy: `allowedSenderAddresses` (addresses or bare domains, else
+  `E_SENDER_NOT_VERIFIED`), `destinationAddress` or `allowedDestinationAddresses` (else
+  `E_RECIPIENT_NOT_ALLOWED`). Every message is kept instead of sent: `status(messageId)`
+  answers it, `<dir>/email/<binding>/<id>.eml` holds it, and one line on standard error logs it.
+- **Vector indexes:** `DevBinding.builder(Kind.VECTORIZE).dimensions(768).metric("euclidean")
+  .metadataIndexes(Map.of("genre", "string"))` (no dimensions: the first write fixes them);
+  exhaustive search with the proxy's scores (cosine similarity, Euclidean distance, negative dot
+  product), metadata filters (`$eq`, `$ne`, `$in`, `$nin`, `$lt`, `$lte`, `$gt`, `$gte`, dot
+  paths) and Vectorize's limits; vectors live in the state database.
+- **Images (low fidelity, like wrangler dev):** `info` reads format and size from PNG, JPEG,
+  GIF and WebP headers (SVG: the format only); a transform passes the input through in its own
+  format and refuses a format conversion with 9432.
+- **Browsers, stream and media bindings** are listed for discovery and answer 501
+  `unsupported_in_dev`: browsers run on opngw runners only (ADR-0130), videos and media jobs on
+  opngw's control plane (ADR-0131 §7).
+
+```java
+WorkflowEngine engine = WorkflowEngine.of((event, step) -> step.run("charge", () -> 42));
+DevWorkflowInstance i = engine.create("order-1", Map.of("id", 1)).run(); // virtual clock
+assert i.status().equals("complete") && i.outputAs(Integer.class) == 42;
+```
 
 ## Errors
 

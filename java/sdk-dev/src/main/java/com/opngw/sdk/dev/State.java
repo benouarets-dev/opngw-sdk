@@ -107,7 +107,7 @@ final class State implements AutoCloseable {
     }
   }
 
-  private long ms() {
+  long ms() {
     return clock.millis();
   }
 
@@ -120,7 +120,7 @@ final class State implements AutoCloseable {
     T run(Connection c) throws SQLException;
   }
 
-  private <T> T tx(Work<T> work) throws SQLException {
+  <T> T tx(Work<T> work) throws SQLException {
     lock.lock();
     try {
       db.setAutoCommit(false);
@@ -141,8 +141,7 @@ final class State implements AutoCloseable {
     }
   }
 
-  private static PreparedStatement prepare(Connection c, String sql, Object... args)
-      throws SQLException {
+  static PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
     PreparedStatement ps = c.prepareStatement(sql);
     for (int i = 0; i < args.length; i++) {
       ps.setObject(i + 1, args[i]);
@@ -150,7 +149,7 @@ final class State implements AutoCloseable {
     return ps;
   }
 
-  private static int update(Connection c, String sql, Object... args) throws SQLException {
+  static int update(Connection c, String sql, Object... args) throws SQLException {
     try (PreparedStatement ps = prepare(c, sql, args)) {
       return ps.executeUpdate();
     }
