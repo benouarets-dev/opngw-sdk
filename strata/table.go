@@ -234,7 +234,14 @@ func (b *builder) orderTerms(order []Order) error {
 		if ord.def == nil {
 			return invalidf("an empty order")
 		}
-		if err := b.column(ord.def, ord.index); err != nil {
+		if ord.expr != nil {
+			if !b.has(ord.def) {
+				return invalidf("an expression over %s in a query on %s", ord.def.Name, b.table.Name)
+			}
+			if err := ord.expr(b); err != nil {
+				return err
+			}
+		} else if err := b.column(ord.def, ord.index); err != nil {
 			return err
 		}
 		if ord.desc {
@@ -631,6 +638,11 @@ func (t Table[R, I, U, K]) Page(ctx context.Context, cursor string, limit int, o
 		return Page[R]{}, fmt.Errorf("%w: %s (Page orders by it last)", ErrNoPrimaryKey, def.Name)
 	}
 	order := append([]Order(nil), o.order...)
+	for _, ord := range order {
+		if ord.expr != nil {
+			return Page[R]{}, invalidf("Page orders by columns only, not by an expression such as Rank")
+		}
+	}
 	for _, index := range def.pk {
 		seen := false
 		for _, ord := range order {

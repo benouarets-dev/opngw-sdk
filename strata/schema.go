@@ -238,11 +238,14 @@ type Column interface {
 	column() (*TableDef, int)
 }
 
-// Field is a column selected into a destination: [Col.Into], [Col.IntoPtr].
+// Field is a column or an expression selected into a destination: [Col.Into], [Col.IntoPtr],
+// [Expr.Into].
 type Field struct {
 	def   *TableDef
 	index int
 	dest  any
+	// expr writes an expression over def instead of the column (Search.Rank, Search.Headline).
+	expr func(b *builder) error
 }
 
 // Asc orders by the column, ascending.
@@ -251,9 +254,10 @@ func (c Col[T]) Asc() Order { return Order{def: c.def, index: c.index} }
 // Desc orders by the column, descending.
 func (c Col[T]) Desc() Order { return Order{def: c.def, index: c.index, desc: true} }
 
-// Order is one term of ORDER BY.
+// Order is one term of ORDER BY: a column or an expression ([Expr.Desc]).
 type Order struct {
 	def   *TableDef
 	index int
 	desc  bool
+	expr  func(b *builder) error
 }

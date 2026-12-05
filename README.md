@@ -278,17 +278,20 @@ b := q.Batch()                                       // atomic: one request on t
 ada := b.Customers.Insert(db.CustomerInsert{Name: "Ada"})
 err = b.Run(ctx)
 err = q.WithTenant(ctx, orgID, func(q *db.Queries) error { … }) // RLS on PostgreSQL
+hits, err := q.Articles.List(ctx, strata.Where(db.Articles.Search.Match(`cat -dog`)), // full-text search
+	strata.OrderBy(db.Articles.Search.Rank(`cat -dog`).Desc()))                    // tsvector or FTS5
 ```
 
 Joins map columns into your own structs (`strata.Select(ctx, strata.From(q.Customers).LeftJoinRel(…), …)`),
-JSON columns can have Go types of their own, and portable default generators (uuidv7, ulid,
-nanoid, …) run here as in TypeScript.
+JSON columns can have Go types of their own, portable default generators (uuidv7, ulid,
+nanoid, …) run here as in TypeScript, and search columns (`Match`, `Rank`, `Headline`) search
+text on PostgreSQL (a generated tsvector column) and SQLite (FTS5) alike.
 
 Values are stored as Strata's TypeScript runtime stores them (booleans 0/1 and ISO 8601
 timestamps on SQLite), so both read the same tables; tenancy works like `db.withTenant`
 (filters, filled-in tenant column, `set_config('app.tenant_id', …, true)` for the row-level
 security of Strata's migrations). Documentation: [strata.opngw.com](https://strata.opngw.com)
-(Go pages: [docs/go in opngw-strata](https://github.com/benouarets-dev/opngw-strata/tree/main/docs/go)).
+(every example in TypeScript and Go; Go-specific pages: [docs/go in opngw-strata](https://github.com/benouarets-dev/opngw-strata/tree/main/docs/go)).
 `integration/testschema` holds code Strata generated, run against SQLite (modernc.org/sqlite),
 the SQLite binding (contract tests) and PostgreSQL.
 

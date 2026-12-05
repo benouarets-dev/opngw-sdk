@@ -140,7 +140,14 @@ func Select[R any](ctx context.Context, q *Query, fields func(r *R) []Field, opt
 		if i > 0 {
 			b.sql.WriteString(", ")
 		}
-		if err := b.selected(f.def, f.index); err != nil {
+		if f.expr != nil {
+			if f.def == nil || !b.has(f.def) {
+				return nil, invalidf("an expression over a table that is not in the query")
+			}
+			if err := f.expr(b); err != nil {
+				return nil, err
+			}
+		} else if err := b.selected(f.def, f.index); err != nil {
 			return nil, err
 		}
 	}
@@ -176,7 +183,11 @@ func Select[R any](ctx context.Context, q *Query, fields func(r *R) []Field, opt
 		}
 		dest := make([]any, len(fs))
 		for i, f := range fs {
-			dest[i] = &scanner{dialect: q.db.dialect, column: &f.def.Columns[f.index], dest: f.dest}
+			if f.expr != nil {
+				dest[i] = &exprScanner{dest: f.dest}
+			} else {
+				dest[i] = &scanner{dialect: q.db.dialect, column: &f.def.Columns[f.index], dest: f.dest}
+			}
 		}
 		if err := scan(dest...); err != nil {
 			return fmt.Errorf("strata: %w", err)

@@ -58,7 +58,16 @@ func statements(t *testing.T, name string) []string {
 
 func apply(t *testing.T, ctx context.Context, db *strata.DB, file string) {
 	t.Helper()
+	applyExcept(t, ctx, db, file, "")
+}
+
+// applyExcept applies a migration without the statements that mention skip (when not "").
+func applyExcept(t *testing.T, ctx context.Context, db *strata.DB, file, skip string) {
+	t.Helper()
 	for _, s := range statements(t, file) {
+		if skip != "" && strings.Contains(s, skip) {
+			continue
+		}
 		if _, err := db.Exec(ctx, s); err != nil {
 			t.Fatalf("%s: %v", s, err)
 		}
@@ -94,6 +103,9 @@ type flavor struct {
 	interactive bool
 	// rls: tenant tables are invisible outside WithTenant (PostgreSQL as an application role).
 	rls bool
+	// noFTS: the database refuses FTS5 tables (the opngw SQLite binding: its database node's
+	// authorizer denies virtual tables), so the search tables were left out.
+	noFTS bool
 }
 
 // exercise runs the generated queries on db, whose tables were just created.
@@ -707,6 +719,90 @@ func exercise(t *testing.T, ctx context.Context, db *strata.DB, f flavor) {
 		}
 	})
 
+	t.Run("full-text search", func(t *testing.T) {
+		if f.noFTS {
+			t.Skip("the database refuses FTS5 tables (opngw SQLite binding: virtual tables are denied)")
+		}
+		a := testschema.Articles
+		var ids []int32
+		for _, v := range []testschema.ArticleInsert{
+			{Title: "Cats and dogs", Body: strata.Some(ptr("A story about a cat chasing a dog."))},
+			{Title: "Quick brown fox", Body: strata.Some(ptr("The quick brown fox jumps over the lazy dog."))},
+			{Title: "Gardening", Body: strata.Some(ptr("Cats like to sleep in the garden."))},
+		} {
+			ids = append(ids, must(q.Articles.Insert(ctx, v))(t).ID)
+		}
+		matches := func(query string) []int32 {
+			t.Helper()
+			var out []int32
+			for _, r := range must(q.Articles.List(ctx, strata.Where(a.Search.Match(query)), strata.OrderBy(a.ID.Asc())))(t) {
+				out = append(out, r.ID)
+			}
+			return out
+		}
+		for query, want := range map[string][]int32{
+			"cat":           {ids[0], ids[2]},
+			"cats":          {ids[0], ids[2]},
+			"cat -garden":   {ids[0]},
+			"fox or garden": {ids[1], ids[2]},
+			`"brown fox"`:   {ids[1]},
+			`"fox brown"`:   nil,
+			"dog -cat":      {ids[1]},
+			"+ ! -":         nil,
+		} {
+			if got := matches(query); !slices.Equal(got, want) {
+				t.Errorf("match %q: %v, want %v", query, got, want)
+			}
+		}
+
+		type hit struct {
+			ID      int32
+			Rank    float64
+			Snippet string
+		}
+		hits := must(strata.Select(ctx, strata.From(q.Articles), func(r *hit) []strata.Field {
+			return []strata.Field{
+				a.ID.Into(&r.ID),
+				a.Search.Rank("cat").Into(&r.Rank),
+				a.Search.Headline(a.Body, "cat", strata.HeadlineOptions{Start: "[", Stop: "]"}).Into(&r.Snippet),
+			}
+		}, strata.Where(a.Search.Match("cat")), strata.OrderBy(a.Search.Rank("cat").Desc())))(t)
+		if len(hits) != 2 || hits[0].ID != ids[0] || hits[1].ID != ids[2] || hits[0].Rank <= hits[1].Rank ||
+			!strings.Contains(hits[0].Snippet, "[cat]") || !strings.Contains(hits[1].Snippet, "[Cats]") {
+			t.Fatalf("ranked hits = %+v", hits)
+		}
+
+		// Writes keep the search in sync: generated column or FTS5 triggers.
+		must(q.Articles.Update(ctx, ids[1], testschema.ArticleUpdate{Title: strata.Some("Owls"), Body: strata.Some(ptr("An owl hoots."))}))(t)
+		if got := matches("fox"); got != nil {
+			t.Fatalf("after the update, fox: %v", got)
+		}
+		if got := matches("owl"); !slices.Equal(got, []int32{ids[1]}) {
+			t.Fatalf("after the update, owl: %v", got)
+		}
+		must(struct{}{}, q.Articles.Delete(ctx, ids[1]))(t)
+		if got := matches("owl"); got != nil {
+			t.Fatalf("after the delete, owl: %v", got)
+		}
+
+		// In a batch (on the SQLite binding one request).
+		b := q.Batch()
+		n := b.Articles.Count(strata.Where(a.Search.Match("cat")))
+		if err := b.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := must(n.Get())(t); got != 2 {
+			t.Fatalf("batch count: %d", got)
+		}
+
+		_, err := q.Articles.Page(ctx, "", 10, strata.OrderBy(a.Search.Rank("cat").Desc()))
+		wantErr(t, err, strata.ErrInvalid)
+		if f.dialect != strata.Postgres {
+			_, err := q.Documents.Count(ctx, strata.Where(testschema.Documents.Fts.Match("x")))
+			wantErr(t, err, strata.ErrUnsupported)
+		}
+	})
+
 	if f.dialect != strata.Postgres {
 		t.Run("PostgreSQL-only tables are refused", func(t *testing.T) {
 			_, err := q.Documents.List(ctx)
@@ -745,6 +841,17 @@ func exercise(t *testing.T, ctx context.Context, db *strata.DB, f flavor) {
 		}))(t)
 		if doc.Tags == nil || len(doc.Tags) != 0 || doc.Scores != nil || doc.Embedding != nil || string(doc.Meta) != `{"k": [true, null]}` {
 			t.Fatalf("updated doc = %+v", doc)
+		}
+
+		// A plain tsvector column: no field of the row, written with SQL, searched with Match.
+		if n := must(q.Documents.Count(ctx, strata.Where(d.Fts.Match("brace"))))(t); n != 0 {
+			t.Fatalf("fts before it is written: %d", n)
+		}
+		if _, err := db.Exec(ctx, "UPDATE documents SET fts = to_tsvector('simple', 'comma, brace') WHERE id = $1", doc.ID); err != nil {
+			t.Fatal(err)
+		}
+		if n := must(q.Documents.Count(ctx, strata.Where(d.Fts.Match("brace"))))(t); n != 1 {
+			t.Fatalf("fts after it is written: %d", n)
 		}
 	})
 }
@@ -785,7 +892,7 @@ func TestContractStrata(t *testing.T) {
 	}
 	db := strata.NewSQLite(binding)
 	drop := func() {
-		for _, table := range []string{"project_tags", "tags", "order_items", "projects", "events", "customers"} {
+		for _, table := range []string{"articles", "project_tags", "tags", "order_items", "projects", "events", "customers"} {
 			if _, err := db.Exec(ctx, "DROP TABLE IF EXISTS "+table); err != nil {
 				t.Fatal(err)
 			}
@@ -793,8 +900,9 @@ func TestContractStrata(t *testing.T) {
 	}
 	drop()
 	defer drop()
-	apply(t, ctx, db, "sqlite.sql")
-	exercise(t, ctx, db, flavor{dialect: strata.SQLite})
+	// The database node refuses virtual tables: no FTS5 table and no triggers that write to it.
+	applyExcept(t, ctx, db, "sqlite.sql", "_search_fts")
+	exercise(t, ctx, db, flavor{dialect: strata.SQLite, noFTS: true})
 }
 
 func TestStrataPostgres(t *testing.T) {

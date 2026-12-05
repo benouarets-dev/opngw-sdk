@@ -32,6 +32,80 @@ const (
 	CustomerTierEnterprisePlus CustomerTier = "enterprise-plus"
 )
 
+// Article is a row of the table "articles".
+type Article struct {
+	ID    int32   `json:"id"`
+	Title string  `json:"title"`
+	Body  *string `json:"body"`
+}
+
+// ArticleInsert is a new row of "articles": columns that are NOT NULL without a default are
+// plain fields, the others strata.Opt (unset: the database default or NULL).
+type ArticleInsert struct {
+	ID    strata.Opt[int32]
+	Title string
+	Body  strata.Opt[*string]
+}
+
+// ArticleUpdate changes a row of "articles": set fields are written, unset ones kept.
+type ArticleUpdate struct {
+	ID    strata.Opt[int32]
+	Title strata.Opt[string]
+	Body  strata.Opt[*string]
+}
+
+// SQL names of the table "articles" and its columns.
+const (
+	ArticlesTable        = "articles"
+	ArticlesColumnID     = "id"
+	ArticlesColumnTitle  = "title"
+	ArticlesColumnBody   = "body"
+	ArticlesColumnSearch = "search"
+)
+
+// ArticlesColumns are the typed columns of "articles", for conditions and ordering.
+// Search columns (tsvector) are for Match, Rank and Headline; rows do not hold them.
+type ArticlesColumns struct {
+	ID     strata.Col[int32]
+	Title  strata.Col[string]
+	Body   strata.Col[string]
+	Search strata.Search
+}
+
+// Articles holds the typed columns of "articles".
+var Articles = ArticlesColumns{
+	strata.NewCol[int32](specArticles.Def(), 0),
+	strata.NewCol[string](specArticles.Def(), 1),
+	strata.NewCol[string](specArticles.Def(), 2),
+	strata.NewSearch(specArticles.Def(), strata.SearchDef{Column: "search", Config: "english", Source: []int{1, 2}, Weights: "AB"}),
+}
+
+var specArticles = strata.Define[Article, ArticleInsert, ArticleUpdate, int32](
+	ArticlesTable, "",
+	[]strata.ColumnDef{
+		{Name: "id", Kind: strata.KindInteger, NotNull: true, PrimaryKey: 1, Identity: true},
+		{Name: "title", Kind: strata.KindText, NotNull: true},
+		{Name: "body", Kind: strata.KindText},
+	},
+	func(r *Article) []any {
+		return []any{&r.ID, &r.Title, &r.Body}
+	},
+	func(v *ArticleInsert) []any {
+		return []any{v.ID, v.Title, v.Body}
+	},
+	func(v *ArticleUpdate) []any {
+		return []any{v.ID, v.Title, v.Body}
+	},
+	func(k int32) []any {
+		return []any{k}
+	},
+)
+
+// Conflict targets of "articles" for Upsert: its primary key and unique columns.
+var (
+	ArticlesOnID = strata.NewTarget[Article, ArticleUpdate](specArticles.Def(), 0)
+)
+
 // Customer is a row of the table "customers".
 type Customer struct {
 	ID        int32           `json:"id"`
@@ -266,9 +340,11 @@ const (
 	DocumentsColumnMoods     = "moods"
 	DocumentsColumnMeta      = "meta"
 	DocumentsColumnAt        = "at"
+	DocumentsColumnFts       = "fts"
 )
 
 // DocumentsColumns are the typed columns of "documents", for conditions and ordering.
+// Search columns (tsvector) are for Match, Rank and Headline; rows do not hold them.
 type DocumentsColumns struct {
 	ID        strata.Col[int32]
 	UID       strata.Col[string]
@@ -279,6 +355,7 @@ type DocumentsColumns struct {
 	Moods     strata.Col[[]Mood]
 	Meta      strata.Col[json.RawMessage]
 	At        strata.Col[time.Time]
+	Fts       strata.Search
 }
 
 // Documents holds the typed columns of "documents".
@@ -292,6 +369,7 @@ var Documents = DocumentsColumns{
 	strata.NewCol[[]Mood](specDocuments.Def(), 6),
 	strata.NewCol[json.RawMessage](specDocuments.Def(), 7),
 	strata.NewCol[time.Time](specDocuments.Def(), 8),
+	strata.NewSearch(specDocuments.Def(), strata.SearchDef{Column: "fts", Config: "simple"}),
 }
 
 var specDocuments = strata.Define[Document, DocumentInsert, DocumentUpdate, int32](
@@ -794,6 +872,7 @@ var relTagsProjects = strata.NewMany(
 // Queries runs the typed queries of the schema on a strata.DB.
 type Queries struct {
 	db          *strata.DB
+	Articles    strata.Table[Article, ArticleInsert, ArticleUpdate, int32]
 	Customers   strata.Table[Customer, CustomerInsert, CustomerUpdate, int32]
 	Documents   strata.Table[Document, DocumentInsert, DocumentUpdate, int32]
 	Events      strata.Table[Event, EventInsert, EventUpdate, strata.NoKey]
@@ -806,6 +885,7 @@ type Queries struct {
 // New returns the queries of the schema on db.
 func New(db *strata.DB) *Queries {
 	q := &Queries{db: db}
+	q.Articles = specArticles.On(db)
 	q.Customers = specCustomers.On(db)
 	q.Documents = specDocuments.On(db)
 	q.Events = specEvents.On(db)
@@ -837,6 +917,7 @@ func (q *Queries) WithTenant(ctx context.Context, id any, fn func(q *Queries) er
 // binding as one request (one transaction), on database/sql in a transaction.
 type Batch struct {
 	b           *strata.Batch
+	Articles    strata.BatchTable[Article, ArticleInsert, ArticleUpdate, int32]
 	Customers   strata.BatchTable[Customer, CustomerInsert, CustomerUpdate, int32]
 	Documents   strata.BatchTable[Document, DocumentInsert, DocumentUpdate, int32]
 	Events      strata.BatchTable[Event, EventInsert, EventUpdate, strata.NoKey]
@@ -850,6 +931,7 @@ type Batch struct {
 // read every result with its Pending.Get.
 func (q *Queries) Batch() *Batch {
 	b := &Batch{b: q.db.Batch()}
+	b.Articles = q.Articles.In(b.b)
 	b.Customers = q.Customers.In(b.b)
 	b.Documents = q.Documents.In(b.b)
 	b.Events = q.Events.In(b.b)

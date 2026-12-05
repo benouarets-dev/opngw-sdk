@@ -53,9 +53,32 @@ CREATE TABLE "project_tags" (
   CONSTRAINT "project_tags_tag_id_fkey" FOREIGN KEY ("tag_id") REFERENCES "tags" ("id") ON DELETE CASCADE
 );
 -- strata:break
+CREATE TABLE "articles" (
+  "id" integer PRIMARY KEY,
+  "title" text NOT NULL,
+  "body" text
+);
+-- strata:break
 CREATE TABLE "events" (
   "name" text NOT NULL,
   "at" text NOT NULL
 );
 -- strata:break
 CREATE INDEX "customers_created_idx" ON "customers" ("created_at");
+-- strata:break
+CREATE VIRTUAL TABLE "articles_search_fts" USING fts5("title", "body", content='articles', content_rowid='id', tokenize='porter unicode61 remove_diacritics 0');
+-- strata:break
+CREATE TRIGGER "articles_search_fts_ai" AFTER INSERT ON "articles" BEGIN
+  INSERT INTO "articles_search_fts" (rowid, "title", "body") VALUES (new."id", new."title", new."body");
+END;
+-- strata:break
+CREATE TRIGGER "articles_search_fts_ad" AFTER DELETE ON "articles" BEGIN
+  INSERT INTO "articles_search_fts" ("articles_search_fts", rowid, "title", "body") VALUES ('delete', old."id", old."title", old."body");
+END;
+-- strata:break
+CREATE TRIGGER "articles_search_fts_au" AFTER UPDATE ON "articles" BEGIN
+  INSERT INTO "articles_search_fts" ("articles_search_fts", rowid, "title", "body") VALUES ('delete', old."id", old."title", old."body");
+  INSERT INTO "articles_search_fts" (rowid, "title", "body") VALUES (new."id", new."title", new."body");
+END;
+-- strata:break
+INSERT INTO "articles_search_fts" ("articles_search_fts") VALUES ('rebuild');

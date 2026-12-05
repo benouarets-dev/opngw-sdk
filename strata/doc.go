@@ -9,7 +9,10 @@
 // Upsert, Update, UpdateWhere, Delete and DeleteWhere. Relations of the schema load with
 // <Table>Rel.<Name>.With (one query per relation and level) and join with [Query.JoinRel];
 // [Select] maps the columns of a join into a struct of your own; a [Batch] runs statements
-// atomically. This package runs them on
+// atomically. Search columns (tsvector in the schema) are a [Search] of the typed columns:
+// [Search.Match], [Search.Rank] and [Search.Headline] search text with web search syntax on
+// PostgreSQL (a generated tsvector column) and SQLite (an FTS5 table kept in sync by triggers)
+// alike. This package runs them on
 //
 //   - the SQLite binding of the opngw SDK ([NewSQLite], D1-like, every call one transaction), or
 //   - a database/sql handle for PostgreSQL ([NewSQL] with [Postgres]; pgx's stdlib driver, also
