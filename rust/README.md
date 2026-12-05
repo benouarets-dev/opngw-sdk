@@ -96,6 +96,7 @@ async fn demo() -> opngw::Result<()> {
     // Headless Chromium, like Cloudflare Browser Rendering (ADR-0130).
     let web = env.browser("browser")?;
     let session = web.acquire(None).await?; // a CDP client connects to web.websocket_url(&session)?
+    let live = web.live_view_url(&session, &Default::default()).await?; // a signed Live View URL
     let png = web.screenshot(&serde_json::json!({ "url": "https://example.com" })).await?;
 
     // Service bindings, like a Workers service binding.

@@ -35,6 +35,31 @@ pub const BROWSER_MIN_KEEP_ALIVE: Duration = Duration::from_secs(10);
 /// The longest keep-alive of [`Browser::acquire`].
 pub const BROWSER_MAX_KEEP_ALIVE: Duration = Duration::from_secs(20 * 60);
 
+/// A signed Live View URL of a session (opngw ADR-0130 L2, Cloudflare's `getLiveView` shape):
+/// the console's page that shows it; treat it as a credential.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct LiveView {
+    /// The console's Live View page.
+    pub live_view_url: String,
+    /// The same URL (Cloudflare's name).
+    pub devtools_frontend_url: String,
+    /// Milliseconds since the epoch until which it may be used to connect.
+    pub expires_at: u64,
+}
+
+/// Which target and how a Live View URL lets its holder watch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveViewOptions {
+    /// The page to show first; `None`: the session's first page.
+    pub target_id: Option<String>,
+    /// Input allowed (audited); otherwise view only.
+    pub interactive: bool,
+    /// How long the URL may be used to connect (`None`: 5 minutes; at most an hour).
+    pub expires_in: Option<Duration>,
+}
+
 /// An open session; times in milliseconds since the epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -330,6 +355,33 @@ impl Browser {
         } else {
             url
         })
+    }
+
+    /// A signed Live View URL of the session; an interactive one lets its holder drive the page
+    /// (audited).
+    pub async fn live_view_url(&self, id: &str, options: &LiveViewOptions) -> Result<LiveView> {
+        let mut query = format!(
+            "mode={}",
+            if options.interactive {
+                "interactive"
+            } else {
+                "view"
+            }
+        );
+        if let Some(target) = &options.target_id {
+            query.push_str(&format!("&target_id={}", util::percent_encode(target, &[])));
+        }
+        if let Some(expires) = options.expires_in {
+            if expires.is_zero() || expires > Duration::from_secs(3600) {
+                return Err(Error::invalid(self.b(), "the URL lives at most an hour"));
+            }
+            query.push_str(&format!("&expires_in_ms={}", expires.as_millis()));
+        }
+        self.call(
+            Method::GET,
+            &format!("{}/live_view?{query}", session_path(id)),
+        )
+        .await
     }
 
     /// Runs a quick action with Cloudflare's body and returns the raw answer; a failure envelope

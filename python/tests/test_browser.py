@@ -87,6 +87,26 @@ def test_sessions(proxy: FakeProxy) -> None:
     assert b.sessions() == [opngw.BrowserSession("s1", 1000)]
     assert b.history() == [opngw.BrowserHistoryEntry("s0", 1, 2, 2, "BrowserIdle")]
     assert b.limits() == opngw.BrowserLimits(["s1"], 2, 1, 1500)
+    proxy.on(
+        "GET",
+        "/v1/browser/web/v1/devtools/browser/s1/live_view",
+        Answer(
+            body={
+                "liveViewUrl": "https://c/l/t",
+                "devtoolsFrontendUrl": "https://c/l/t",
+                "expiresAt": 5,
+            }
+        ),
+    )
+    assert b.live_view_url("s1", target_id="T1", mode="interactive", expires_in_ms=60_000) == (
+        opngw.LiveView("https://c/l/t", "https://c/l/t", 5)
+    )
+    assert proxy.last.path == (
+        "/v1/browser/web/v1/devtools/browser/s1/live_view"
+        "?mode=interactive&target_id=T1&expires_in_ms=60000"
+    )
+    with pytest.raises(opngw.InvalidRequestError):
+        b.live_view_url("s1", mode="drive")
     assert b.websocket_url("s 1") == (
         proxy.url.replace("http://", "ws://") + "/v1/browser/web/v1/devtools/browser/s%201"
     )

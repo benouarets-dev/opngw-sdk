@@ -101,7 +101,10 @@ export interface WorkerdBrowser {
   history(): Promise<unknown[]>
   limits(): Promise<unknown>
   quickAction(action: string, body: unknown): Promise<Response>
-  getLiveView(...args: unknown[]): never
+  getLiveView(
+    sessionId: string,
+    options?: { targetId?: string; mode?: "view" | "interactive"; liveViewUrlExpiresInMs?: number },
+  ): Promise<{ liveViewUrl: string; devtoolsFrontendUrl: string; expiresAt: number }>
   script(...args: unknown[]): never
   readonly devtools: never
 }
@@ -118,8 +121,8 @@ function unsupportedInOpngw(what: string): UnsupportedError {
  * `@cloudflare/playwright`. `fetch` maps `https://<any host>/<path>?<query>` to the bindings RPC's
  * `/v1/browser/<name>/<path>?<query>` (method, headers with `Upgrade`, body kept; the answer is
  * returned unchanged, so `response.webSocket` works); the RPC-form methods do the same calls.
- * Live View, `script`, `devtools` and the options `recording`, `guardrails` and `outboundByHost`
- * throw `unsupported_in_opngw`.
+ * `getLiveView` answers a signed Live View URL (ADR-0130 L2); `script`, `devtools` and the options
+ * `recording`, `guardrails` and `outboundByHost` throw `unsupported_in_opngw`.
  */
 export function browser(env: WrappedEnv): WorkerdBrowser {
   const base = `${BASE}/v1/browser/${encodeURIComponent(env.name)}`
@@ -183,8 +186,17 @@ export function browser(env: WrappedEnv): WorkerdBrowser {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
-    getLiveView: () => {
-      throw unsupportedInOpngw("Live View")
+    getLiveView: async (sessionId, options) => {
+      const query = new URLSearchParams({ mode: options?.mode ?? "view" })
+      if (options?.targetId) query.set("target_id", options.targetId)
+      if (options?.liveViewUrlExpiresInMs !== undefined) {
+        query.set("expires_in_ms", String(options.liveViewUrlExpiresInMs))
+      }
+      return (await json(`${session(sessionId)}/live_view?${query}`)) as {
+        liveViewUrl: string
+        devtoolsFrontendUrl: string
+        expiresAt: number
+      }
     },
     script: () => {
       throw unsupportedInOpngw("script")

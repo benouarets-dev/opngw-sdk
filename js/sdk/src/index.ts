@@ -166,6 +166,8 @@ export {
   type BrowserHistoryEntry,
   type BrowserLimits,
   type BrowserSession,
+  type LiveView,
+  type LiveViewOptions,
   type QuickActionBody,
   type QuickActionResponse,
   type ScrapedElement,

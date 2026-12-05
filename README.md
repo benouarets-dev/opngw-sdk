@@ -118,6 +118,7 @@ thumb, err := images.Input(upload).Transform(opngw.ImageTransform{"width": 200})
 web, err := env.Browser("browser") // headless Chromium like Cloudflare Browser Rendering (ADR-0130)
 id, err := web.Acquire(ctx, 0)    // then chromedp.NewRemoteAllocator(ctx, must(web.WebSocketURL(id)))
 html, err := web.Content(ctx, map[string]any{"url": "https://example.com"}) // Screenshot, PDF, Markdown, Links, Scrape, …
+live, err := web.LiveViewURL(ctx, id, opngw.LiveViewOptions{}) // a signed Live View URL of the session
 
 counters, err := env.DurableObject("counters") // Durable Objects in isolates or class hosts (ADR-0121)
 res, err := counters.GetByName("lobby").Call(ctx, "increment", 1) // *opngw.ObjectError when it threw

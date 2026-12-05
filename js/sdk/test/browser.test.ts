@@ -32,6 +32,10 @@ function rpc() {
     const u = new URL(url)
     const path = u.pathname
     const answer = (): Response => {
+      if (path === "/v1/browser/web/v1/devtools/browser/s1/live_view") {
+        const live = `https://console.example/browser/live/tok?${u.searchParams}`
+        return Response.json({ liveViewUrl: live, devtoolsFrontendUrl: live, expiresAt: 5 })
+      }
       if (method === "POST" && path === "/v1/browser/web/v1/devtools/browser")
         return Response.json({ sessionId: `s-${u.searchParams.get("keep_alive") ?? ""}` })
       if (method === "GET" && path === "/v1/browser/web/v1/devtools/browser/s1")
@@ -136,6 +140,21 @@ describe("browser binding", () => {
     expect(b.webSocketUrl("s 1")).toBe(
       "wss://bindings.example/v1/browser/web/v1/devtools/browser/s%201",
     )
+    const live = await b.liveViewUrl("s1", {
+      targetId: "T1",
+      mode: "interactive",
+      expiresInMs: 60_000,
+    })
+    expect(live).toEqual({
+      liveViewUrl:
+        "https://console.example/browser/live/tok?mode=interactive&target_id=T1&expires_in_ms=60000",
+      devtoolsFrontendUrl:
+        "https://console.example/browser/live/tok?mode=interactive&target_id=T1&expires_in_ms=60000",
+      expiresAt: 5,
+    })
+    await expect(b.liveViewUrl("s1", { expiresInMs: 0 })).rejects.toBeInstanceOf(
+      InvalidRequestError,
+    )
     const failed = await browser("busy", e)
       .acquire()
       .catch((err: unknown) => err)
@@ -187,7 +206,14 @@ describe("browser binding", () => {
     expect(await b.history()).toHaveLength(1)
     expect(await b.limits()).toMatchObject({ maxConcurrentSessions: 2 })
     expect((await b.quickAction("content", { url: "x" })).status).toBe(200)
-    expect(() => b.getLiveView()).toThrow(UnsupportedError)
+    expect(
+      await b.getLiveView("s1", { mode: "interactive", liveViewUrlExpiresInMs: 1000 }),
+    ).toEqual({
+      liveViewUrl: "https://console.example/browser/live/tok?mode=interactive&expires_in_ms=1000",
+      devtoolsFrontendUrl:
+        "https://console.example/browser/live/tok?mode=interactive&expires_in_ms=1000",
+      expiresAt: 5,
+    })
     expect(() => b.script()).toThrow(UnsupportedError)
     expect(() => b.devtools).toThrow(UnsupportedError)
     await expect(b.acquire({ recording: true } as never)).rejects.toMatchObject({

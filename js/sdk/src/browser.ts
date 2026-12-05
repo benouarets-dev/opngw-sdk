@@ -20,6 +20,35 @@ export const BROWSER_MIN_KEEP_ALIVE = 10_000
 export const BROWSER_MAX_KEEP_ALIVE = 1_200_000
 
 /** An open session (Cloudflare's `ActiveSession`); times in milliseconds since the epoch. */
+/** A signed Live View URL of a session (opngw ADR-0130 L2, Cloudflare's `getLiveView` shape). */
+export interface LiveView {
+  /** The console's Live View page; treat it as a credential. */
+  liveViewUrl: string
+  /** The same URL (Cloudflare's name). */
+  devtoolsFrontendUrl: string
+  /** Unix milliseconds until which it may be used to connect. */
+  expiresAt: number
+}
+
+/** Which target and how a Live View URL lets its holder watch. */
+export interface LiveViewOptions {
+  /** The page to show first; default the session's first page. */
+  targetId?: string
+  /** `view` (default) or `interactive` (input, audited). */
+  mode?: "view" | "interactive"
+  /** How long the URL may be used to connect, ms (default 300 000, at most 3 600 000). */
+  expiresInMs?: number
+}
+
+/** The query of `…/live_view` for {@link LiveViewOptions}. */
+export function liveViewQuery(options: LiveViewOptions = {}): string {
+  const query = new URLSearchParams()
+  query.set("mode", options.mode ?? "view")
+  if (options.targetId) query.set("target_id", options.targetId)
+  if (options.expiresInMs !== undefined) query.set("expires_in_ms", String(options.expiresInMs))
+  return query.toString()
+}
+
 export interface BrowserSession {
   sessionId: string
   startTime: number
@@ -216,6 +245,26 @@ export class Browser {
    */
   webSocketUrl(id: string): string {
     return this.backend.url(sessionPath(id)).replace(/^http(s?):\/\//, "ws$1://")
+  }
+
+  /**
+   * A signed Live View URL of the session (opngw ADR-0130 L2): the console's page that shows it,
+   * valid to connect for 5 minutes by default; `interactive` lets its holder drive the page.
+   */
+  async liveViewUrl(id: string, options: LiveViewOptions = {}): Promise<LiveView> {
+    if (options.mode !== undefined && options.mode !== "view" && options.mode !== "interactive") {
+      throw new InvalidRequestError("invalid", `browser ${this.name}: mode is view or interactive`)
+    }
+    const ms = options.expiresInMs
+    if (ms !== undefined && (!Number.isInteger(ms) || ms < 1 || ms > 3_600_000)) {
+      throw new InvalidRequestError(
+        "invalid",
+        `browser ${this.name}: expiresInMs must be 1-3600000`,
+      )
+    }
+    return (await this.backend.call(
+      `${sessionPath(id)}/live_view?${liveViewQuery(options)}`,
+    )) as LiveView
   }
 
   /**

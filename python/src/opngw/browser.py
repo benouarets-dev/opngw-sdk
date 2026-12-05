@@ -19,7 +19,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from ._errors import (
     InvalidRequestError,
@@ -60,6 +60,17 @@ _QUICK_ERRORS: dict[int, type[OpngwError]] = {
     408: TimeoutError,
     504: TimeoutError,
 }
+
+
+@dataclass(frozen=True)
+class LiveView:
+    """A signed Live View URL of a session (opngw ADR-0130 L2, Cloudflare's ``getLiveView``
+    shape): the console's page that shows it; treat it as a credential."""
+
+    live_view_url: str
+    devtools_frontend_url: str
+    #: Milliseconds since the epoch until which it may be used to connect.
+    expires_at: int
 
 
 @dataclass(frozen=True)
@@ -252,6 +263,33 @@ class Browser:
         if url.startswith("http://"):
             return "ws://" + url[len("http://") :]
         return url
+
+    def live_view_url(
+        self,
+        session_id: str,
+        *,
+        target_id: str | None = None,
+        mode: str = "view",
+        expires_in_ms: int | None = None,
+    ) -> LiveView:
+        """A signed Live View URL of the session; ``mode="interactive"`` lets its holder drive
+        the page (audited). It may be used to connect for 5 minutes, or ``expires_in_ms`` (at most
+        an hour)."""
+        if mode not in ("view", "interactive"):
+            raise invalid(self.name, "mode is view or interactive")
+        if expires_in_ms is not None and not 1 <= expires_in_ms <= 3_600_000:
+            raise invalid(self.name, "expires_in_ms must be 1-3600000")
+        query: dict[str, str] = {"mode": mode}
+        if target_id:
+            query["target_id"] = target_id
+        if expires_in_ms is not None:
+            query["expires_in_ms"] = str(expires_in_ms)
+        out = self._call("GET", f"{self._session_path(session_id)}/live_view?{urlencode(query)}")
+        return LiveView(
+            live_view_url=str(out.get("liveViewUrl", "")),
+            devtools_frontend_url=str(out.get("devtoolsFrontendUrl", "")),
+            expires_at=int(out.get("expiresAt") or 0),
+        )
 
     def quick_action(self, action: str, body: Mapping[str, Any]) -> QuickActionResponse:
         """Runs a quick action with Cloudflare's body and returns the raw answer; a failure

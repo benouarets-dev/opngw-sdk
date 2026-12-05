@@ -25,6 +25,10 @@ async fn proxy() -> String {
         let path = uri.path().to_string();
         let query = uri.query().unwrap_or_default().to_string();
         match (method.as_str(), path.as_str()) {
+            ("GET", "/v1/browser/web/v1/devtools/browser/s1/live_view") => {
+                let live = format!("https://console.example/browser/live/tok?{query}");
+                ok(&json!({ "liveViewUrl": live, "devtoolsFrontendUrl": live, "expiresAt": 5 }))
+            }
             ("POST", "/v1/browser/web/v1/devtools/browser") => {
                 ok(&json!({ "sessionId": format!("s-{query}") }))
             }
@@ -145,6 +149,33 @@ async fn sessions() {
             "{}/v1/browser/web/v1/devtools/browser/s%201",
             url.replace("http://", "ws://")
         )
+    );
+    let live = b
+        .live_view_url(
+            "s1",
+            &opngw::LiveViewOptions {
+                target_id: Some("T1".into()),
+                interactive: true,
+                expires_in: Some(Duration::from_secs(60)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        live.live_view_url,
+        "https://console.example/browser/live/tok?mode=interactive&target_id=T1&expires_in_ms=60000"
+    );
+    assert_eq!(live.expires_at, 5);
+    assert!(
+        b.live_view_url(
+            "s1",
+            &opngw::LiveViewOptions {
+                expires_in: Some(Duration::from_secs(7200)),
+                ..Default::default()
+            }
+        )
+        .await
+        .is_err()
     );
     let e = env
         .browser("busy")

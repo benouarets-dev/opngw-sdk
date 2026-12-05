@@ -404,10 +404,16 @@ Browser Rendering; `{"kind": "browser"}` in `OPNGW_BINDINGS` and discovery. Path
   bytes) and typed content, markdown, links, scrape, snapshot, json, accessibilityTree,
   screenshot and pdf. A failure envelope becomes the SDK's error with the first error's code as
   a string (`"2001"`) and the HTTP status; `too_many_sessions` is a rate-limit error.
+- Live View (ADR-0130 L2): `GET …/v1/devtools/browser/<id>/live_view?mode=view|interactive
+  &target_id=<id>&expires_in_ms=<1–3600000>` → `{"liveViewUrl", "devtoolsFrontendUrl",
+  "expiresAt"}` (both URLs the console's page; 5 minutes to connect by default). SDKs:
+  `liveViewUrl(id, {targetId, mode, expiresInMs})` / `LiveViewURL(ctx, id, LiveViewOptions)` /
+  `live_view_url(id, target_id=, mode=, expires_in_ms=)` / `live_view_url(id, &LiveViewOptions)`;
+  the mode and lifetime are checked before the call.
 - The isolate entry `browser` of `opngw-bindings.js` returns Cloudflare's binding shape for
   `@cloudflare/puppeteer` and `@cloudflare/playwright` (`fetch` on any host mapped to these
   paths, `acquire`, `launch`, `connectSession`, `listSessions`, `getSession`, `closeSession`,
-  `history`, `limits`, `quickAction`); Live View, `script`, `devtools`, `recording`,
+  `history`, `limits`, `quickAction`, `getLiveView`); `script`, `devtools`, `recording`,
   `guardrails` and `outboundByHost` throw `unsupported_in_opngw`.
 - The dev runtimes accept the kind and answer every `/v1/browser/…` call with
   `501 {"error": {"code": "unsupported_in_dev", …}}`; browsers run on opngw runners.

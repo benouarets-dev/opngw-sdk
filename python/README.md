@@ -70,6 +70,7 @@ docs.describe().vector_count
 web = env.browser("browser")  # headless Chromium like Cloudflare Browser Rendering (ADR-0130)
 session = web.acquire(60_000)  # pyppeteer.connect(browserWSEndpoint=web.websocket_url(session))
 html = web.content({"url": "https://example.com"})  # Cloudflare's quick action bodies
+live = web.live_view_url(session)  # a signed Live View URL (live.live_view_url)
 png = web.screenshot({"url": "https://example.com"})  # pdf, markdown, links, scrape, snapshot, …
 
 res = env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})

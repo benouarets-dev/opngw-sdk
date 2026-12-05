@@ -59,8 +59,8 @@ pub mod workflows;
 
 pub use crate::body::{Body, RequestBody};
 pub use crate::browser::{
-    Browser, BrowserHistoryEntry, BrowserLimits, BrowserSession, QuickActionResponse, ScrapeResult,
-    ScrapedAttribute, ScrapedElement,
+    Browser, BrowserHistoryEntry, BrowserLimits, BrowserSession, LiveView, LiveViewOptions,
+    QuickActionResponse, ScrapeResult, ScrapedAttribute, ScrapedElement,
 };
 pub use crate::durable_object::{DurableObjectId, DurableObjectNamespace, DurableObjectStub};
 pub use crate::email::{EmailAttachment, EmailAuth, EmailMessage, EmailReply};

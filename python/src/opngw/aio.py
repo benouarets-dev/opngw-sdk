@@ -39,6 +39,7 @@ from .browser import (
     BrowserHistoryEntry,
     BrowserLimits,
     BrowserSession,
+    LiveView,
     QuickActionResponse,
     ScrapeResult,
 )
@@ -654,6 +655,20 @@ class AsyncBrowser:
 
     def websocket_url(self, session_id: str) -> str:
         return self.sync.websocket_url(session_id)
+
+    async def live_view_url(
+        self,
+        session_id: str,
+        *,
+        target_id: str | None = None,
+        mode: str = "view",
+        expires_in_ms: int | None = None,
+    ) -> LiveView:
+        return await _thread(
+            lambda: self.sync.live_view_url(
+                session_id, target_id=target_id, mode=mode, expires_in_ms=expires_in_ms
+            )
+        )
 
     async def quick_action(self, action: str, body: Mapping[str, Any]) -> QuickActionResponse:
         return await _thread(self.sync.quick_action, action, body)

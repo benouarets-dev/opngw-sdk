@@ -253,6 +253,50 @@ func (b *Browser) WebSocketURL(id string) (string, error) {
 	return base + sessionPath(id), nil
 }
 
+// LiveView is a signed Live View URL of a session (opngw ADR-0130 L2, Cloudflare's getLiveView
+// shape): the console's page that shows it; treat it as a credential.
+type LiveView struct {
+	LiveViewURL         string `json:"liveViewUrl"`
+	DevtoolsFrontendURL string `json:"devtoolsFrontendUrl"`
+	// ExpiresAt is in Unix milliseconds: until then the URL may be used to connect.
+	ExpiresAt int64 `json:"expiresAt"`
+}
+
+// LiveViewOptions choose the target, the mode ("view", the default, or "interactive") and how
+// long the URL may be used to connect (0: 5 minutes; at most an hour).
+type LiveViewOptions struct {
+	TargetID  string
+	Mode      string
+	ExpiresIn time.Duration
+}
+
+// LiveViewURL returns a signed Live View URL of the session; "interactive" lets its holder drive
+// the page (audited).
+func (b *Browser) LiveViewURL(ctx context.Context, id string, opts LiveViewOptions) (*LiveView, error) {
+	mode := opts.Mode
+	if mode == "" {
+		mode = "view"
+	}
+	if mode != "view" && mode != "interactive" {
+		return nil, invalid(b.name, "mode is view or interactive")
+	}
+	if opts.ExpiresIn < 0 || opts.ExpiresIn > time.Hour {
+		return nil, invalid(b.name, "the URL lives at most an hour")
+	}
+	query := url.Values{"mode": {mode}}
+	if opts.TargetID != "" {
+		query.Set("target_id", opts.TargetID)
+	}
+	if opts.ExpiresIn > 0 {
+		query.Set("expires_in_ms", strconv.FormatInt(opts.ExpiresIn.Milliseconds(), 10))
+	}
+	var out LiveView
+	if _, err := b.do(ctx, http.MethodGet, sessionPath(id)+"/live_view?"+query.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // QuickAction runs a quick action (content, screenshot, pdf, markdown, snapshot, scrape, json,
 // links, accessibilityTree) with Cloudflare's body (a map or a struct) and returns the raw answer;
 // an answer that is not a success becomes an *Error with the first error's code (2000, 2001, …)

@@ -315,6 +315,15 @@ rs = { file = "rust/src/browser.rs", symbols = ["Browser.acquire", "Browser.sess
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
 java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
 
+[features.browser-live-view]
+description = "A signed Live View URL of a browser session (opngw ADR-0130 L2, Cloudflare's getLiveView): target, view or interactive mode, lifetime to connect; liveViewUrl, devtoolsFrontendUrl and expiresAt; the workerd binding's getLiveView"
+ts = { files = ["js/sdk/src/browser.ts", "js/sdk/src/workerd.ts"], symbols = ["Browser.liveViewUrl", "LiveView", "LiveViewOptions", "WorkerdBrowser"] }
+go = { file = "browser.go", symbols = ["Browser.LiveViewURL", "LiveView", "LiveViewOptions"] }
+py = { files = ["python/src/opngw/browser.py", "python/src/opngw/aio.py"], symbols = ["Browser.live_view_url", "AsyncBrowser.live_view_url", "LiveView"] }
+rs = { file = "rust/src/browser.rs", symbols = ["Browser.live_view_url", "LiveView", "LiveViewOptions"] }
+cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+
 [features.browser-quick-actions]
 description = "The quick actions of a browser binding (opngw ADR-0130 §5) with Cloudflare's bodies: the raw answer (status, headers, bytes) and typed content, markdown, links, scrape, snapshot, json, accessibilityTree, screenshot and pdf; a failure envelope becomes the SDK's error with the first error's code and the HTTP status"
 ts = { file = "js/sdk/src/browser.ts", symbols = ["Browser.quickAction", "Browser.content", "Browser.markdown", "Browser.links", "Browser.scrape", "Browser.snapshot", "Browser.json", "Browser.accessibilityTree", "Browser.screenshot", "Browser.pdf", "QuickActionResponse", "QuickActionBody", "ScrapeResult", "ScrapedElement"] }

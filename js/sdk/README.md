@@ -291,6 +291,7 @@ const b = browser("browser")
 const sessionId = await b.acquire(60_000) // keep-alive without a client, 10 s to 20 min
 const page = await puppeteer.connect({ browserWSEndpoint: b.webSocketUrl(sessionId) })
 await b.sessions() // also history(), limits(), getSession(id), closeSession(id)
+const { liveViewUrl } = await b.liveViewUrl(sessionId, { mode: "view" }) // watch it in the console
 
 const html = await b.content({ url: "https://example.com" }) // Cloudflare's quick action bodies
 const png = await b.screenshot({
@@ -301,8 +302,10 @@ const links = await b.links({ url: "https://example.com" }) // markdown, scrape,
 ```
 
 In isolates `env.<binding>` is Cloudflare's binding shape, so `@cloudflare/puppeteer` and
-`@cloudflare/playwright` work unchanged (`puppeteer.launch(env.BROWSER)`); Live View, `script`,
-`devtools`, `recording`, `guardrails` and `outboundByHost` throw `unsupported_in_opngw`. A failed
+`@cloudflare/playwright` work unchanged (`puppeteer.launch(env.BROWSER)`); `getLiveView(sessionId,
+{ targetId, mode, liveViewUrlExpiresInMs })` answers a signed Live View URL (treat it as a
+credential); `script`, `devtools`, `recording`, `guardrails` and `outboundByHost` throw
+`unsupported_in_opngw`. A failed
 quick action throws with Cloudflare's code (`"2001"`, …) and the HTTP status. The dev runtime
 accepts `{ kind: "browser" }` and answers its calls with `501 unsupported_in_dev`.
 

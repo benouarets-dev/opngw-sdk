@@ -26,6 +26,10 @@ func fakeBrowser(t *testing.T) (*Env, string) {
 			writeJSON(w, 200, map[string]any{"sessionId": "s1", "startTime": 1000, "connectionId": "c1", "connectionStartTime": 1100})
 		case r.Method == "GET" && p == "/v1/browser/web/v1/devtools/browser/gone":
 			fail(w, r, 404, "session_not_found", "no such session")
+		case p == "/v1/browser/web/v1/devtools/browser/s1/live_view":
+			q := r.URL.Query()
+			u := "https://console.example/browser/live/tok?mode=" + q.Get("mode") + "&target_id=" + q.Get("target_id") + "&expires_in_ms=" + q.Get("expires_in_ms")
+			writeJSON(w, 200, map[string]any{"liveViewUrl": u, "devtoolsFrontendUrl": u, "expiresAt": 5})
 		case r.Method == "DELETE" && p == "/v1/browser/web/v1/devtools/browser/s1":
 			writeJSON(w, 200, map[string]any{"status": "closing"})
 		case p == "/v1/browser/web/v1/sessions":
@@ -113,6 +117,13 @@ func TestBrowserSessions(t *testing.T) {
 	ws, err := b.WebSocketURL("s 1")
 	if want := "ws://" + strings.TrimPrefix(base, "http://") + "/v1/browser/web/v1/devtools/browser/s%201"; err != nil || ws != want {
 		t.Fatalf("ws: %q %v", ws, err)
+	}
+	lv, err := b.LiveViewURL(ctx, "s1", LiveViewOptions{TargetID: "T1", Mode: "interactive", ExpiresIn: time.Minute})
+	if err != nil || lv.LiveViewURL != "https://console.example/browser/live/tok?mode=interactive&target_id=T1&expires_in_ms=60000" || lv.ExpiresAt != 5 {
+		t.Fatalf("live view: %+v %v", lv, err)
+	}
+	if _, err := b.LiveViewURL(ctx, "s1", LiveViewOptions{Mode: "drive"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("live view mode: %v", err)
 	}
 	busy, _ := env.Browser("busy")
 	_, err = busy.Acquire(ctx, 0)
