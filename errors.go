@@ -44,7 +44,12 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Err }
 
 // Is reports whether the error belongs to the category of target, one of the Err… sentinels.
-func (e *Error) Is(target error) bool { return e.kind != nil && e.kind == target }
+func (e *Error) Is(target error) bool {
+	if target == ErrRateLimited && e.Code == "E_RATE_LIMIT_EXCEEDED" {
+		return true
+	}
+	return e.kind != nil && e.kind == target
+}
 
 type sentinel string
 
@@ -86,9 +91,14 @@ var (
 	// from_not_allowed, destination_not_allowed (403), domain_not_verified,
 	// recipient_suppressed (422); [Error.Code] says which.
 	ErrRejected error = sentinel("opngw: rejected")
-	// ErrRateLimited: too many messages for now (429 rate_limited or queue_full, ADR-0108);
-	// [Error.RetryAfter] is the answer's Retry-After.
+	// ErrRateLimited: too many messages for now (429 rate_limited or queue_full, ADR-0108;
+	// E_RATE_LIMIT_EXCEEDED, ADR-0117); [Error.RetryAfter] is the answer's Retry-After.
 	ErrRateLimited error = sentinel("opngw: rate limited")
+	// ErrEmail: the email service refused a message sent through an email binding (ADR-0117
+	// §3), like the errors of Cloudflare's send_email binding: [Error.Code] is one of
+	// Cloudflare's E_* codes (E_VALIDATION_ERROR, E_TOO_MANY_RECIPIENTS, E_SENDER_NOT_VERIFIED,
+	// E_RATE_LIMIT_EXCEEDED with [Error.RetryAfter], E_HEADER_NOT_ALLOWED, …).
+	ErrEmail error = sentinel("opngw: email refused")
 	// ErrPreconditionFailed: an if-match condition did not hold (412 precondition_failed).
 	ErrPreconditionFailed error = sentinel("opngw: precondition failed")
 	// ErrNotModified: an if-none-match condition did not hold (304).
@@ -120,6 +130,9 @@ var (
 
 // kindOf maps an RPC error code to its category.
 func kindOf(code string, sqlite bool) error {
+	if isEmailCode(code) {
+		return ErrEmail
+	}
 	switch code {
 	case "binding_not_found":
 		return ErrBindingNotFound
@@ -180,4 +193,17 @@ func newError(binding, code, message string, kind error) *Error {
 
 func invalid(binding, format string, args ...any) *Error {
 	return newError(binding, "invalid", fmt.Sprintf(format, args...), ErrInvalid)
+}
+
+// isEmailCode reports whether code is one of the email service's E_* codes (ADR-0117 §3).
+func isEmailCode(code string) bool {
+	if len(code) < 3 || code[:2] != "E_" {
+		return false
+	}
+	for _, c := range code[2:] {
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
 }

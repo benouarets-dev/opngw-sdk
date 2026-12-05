@@ -1,8 +1,10 @@
 package dev
 
-// The dev runtime's email binding (opngw ADR-0108 §8): the binding's policy as opngw applies it
-// (AllowedSenderAddresses, DestinationAddress, AllowedDestinationAddresses), and every message
-// kept instead of sent: an .eml file under the state directory and one log line.
+// The dev runtime's email binding (opngw ADR-0117 §4, ADR-0108 §8): the calls send and send_raw
+// (email_send.go) and the deprecated call messages (ADR-0108, removed in 0.3.0), the binding's
+// policy as opngw applies it (AllowedSenderAddresses, DestinationAddress,
+// AllowedDestinationAddresses), and every message kept instead of sent: an .eml file under the
+// state directory and one log line.
 
 import (
 	"bytes"
@@ -21,13 +23,23 @@ import (
 )
 
 // maxEmailBody is the largest request body the dev runtime takes for a message.
-const maxEmailBody = 40 << 20
+const maxEmailBody = 52 << 20
 
 // mailbox holds one email binding's messages.
 type mailbox struct {
 	mu       sync.Mutex
 	messages map[string]*storedEmail
 	keys     map[string]storedKey
+	// sent holds the answers of send and send_raw by idempotency key.
+	sent map[string]sentKey
+	// aliases are other names of a message: its id without dashes and its Message-ID (lower
+	// case).
+	aliases map[string]string
+}
+
+type sentKey struct {
+	body   []byte
+	answer map[string]any
 }
 
 type storedEmail struct {
@@ -41,7 +53,8 @@ type storedKey struct {
 }
 
 func newMailbox() *mailbox {
-	return &mailbox{messages: map[string]*storedEmail{}, keys: map[string]storedKey{}}
+	return &mailbox{messages: map[string]*storedEmail{}, keys: map[string]storedKey{},
+		sent: map[string]sentKey{}, aliases: map[string]string{}}
 }
 
 // checkEmailPolicy checks an email binding's fields when the runtime starts.
@@ -103,6 +116,12 @@ type emailRequest struct {
 }
 
 func (r *Runtime) serveEmail(w http.ResponseWriter, req *http.Request, b *binding, tail string) error {
+	if tail == "send" || tail == "send_raw" {
+		if req.Method != http.MethodPost {
+			return methodNotAllowed("POST")
+		}
+		return r.sendCloudflare(w, req, b, tail == "send_raw")
+	}
 	if tail == "messages" {
 		if req.Method != http.MethodPost {
 			return methodNotAllowed("POST")
@@ -121,6 +140,9 @@ func (r *Runtime) serveEmail(w http.ResponseWriter, req *http.Request, b *bindin
 		return invalid("the message id is not valid")
 	}
 	b.mailbox.mu.Lock()
+	if alias, ok := b.mailbox.aliases[strings.ToLower(id)]; ok {
+		id = alias
+	}
 	stored, ok := b.mailbox.messages[id]
 	b.mailbox.mu.Unlock()
 	if !ok {
@@ -201,18 +223,35 @@ func (r *Runtime) sendEmail(w http.ResponseWriter, req *http.Request, b *binding
 			return err
 		}
 	}
-	if err := checkEmail(b, *m.From, recipients); err != nil {
+	if err := checkEmail(b, *m.From, recipients, false); err != nil {
 		return err
 	}
+	if err := r.keepEmail(b, id, *m.From, recipients, message, key, hasKey, now, nil); err != nil {
+		return err
+	}
+	if hasKey {
+		box.keys[key] = storedKey{body: body, id: id}
+	}
+	view := box.messages[id].view
+	writeJSON(w, 202, view)
+	return nil
+}
+
+// keepEmail records a message: its view and events, the .eml file and the log line. The
+// mailbox's lock is held.
+func (r *Runtime) keepEmail(b *binding, id, from string, recipients []string, message []byte, key string, hasKey bool, now time.Time, extra map[string]any) error {
 	at := now.Format(time.RFC3339Nano)
 	var idempotencyKey any
 	if hasKey {
 		idempotencyKey = key
 	}
 	view := map[string]any{
-		"id": id, "status": "sent", "from": *m.From, "recipients": recipients, "size": len(message),
+		"id": id, "status": "sent", "from": from, "recipients": recipients, "size": len(message),
 		"attempts": 1, "last_error": nil, "idempotency_key": idempotencyKey, "created_at": at,
 		"updated_at": at, "next_attempt_at": nil, "sent_at": at,
+	}
+	for k, v := range extra {
+		view[k] = v
 	}
 	events := []map[string]any{
 		{"id": id + "-1", "type": "queued", "recipient": nil, "detail": nil, "created_at": at},
@@ -230,18 +269,15 @@ func (r *Runtime) sendEmail(w http.ResponseWriter, req *http.Request, b *binding
 		}
 		where = " -> " + path
 	}
-	box.messages[id] = &storedEmail{view: view, events: events}
-	if hasKey {
-		box.keys[key] = storedKey{body: body, id: id}
-	}
+	b.mailbox.messages[id] = &storedEmail{view: view, events: events}
 	fmt.Fprintf(os.Stderr, "opngw dev: email %s: %s from %s to %s (%d bytes)%s\n",
-		b.name, id, *m.From, strings.Join(recipients, ", "), len(message), where)
-	writeJSON(w, 202, view)
+		b.name, id, from, strings.Join(recipients, ", "), len(message), where)
 	return nil
 }
 
-// checkEmail applies the binding's policy (case-insensitive).
-func checkEmail(b *binding, from string, recipients []string) error {
+// checkEmail applies the binding's policy (case-insensitive); cloudflare picks ADR-0117's codes
+// (E_SENDER_NOT_VERIFIED, E_RECIPIENT_NOT_ALLOWED) over ADR-0108's.
+func checkEmail(b *binding, from string, recipients []string, cloudflare bool) error {
 	c := b.config
 	if len(c.AllowedSenderAddresses) > 0 {
 		sender := addressOf(from)
@@ -255,7 +291,11 @@ func checkEmail(b *binding, from string, recipients []string) error {
 			}
 		}
 		if !allowed {
-			return fail(403, "from_not_allowed", from+" is not an allowed sender of "+b.name)
+			code := "from_not_allowed"
+			if cloudflare {
+				code = "E_SENDER_NOT_VERIFIED"
+			}
+			return fail(403, code, from+" is not an allowed sender of "+b.name)
 		}
 	}
 	list := c.AllowedDestinationAddresses
@@ -274,7 +314,11 @@ func checkEmail(b *binding, from string, recipients []string) error {
 			}
 		}
 		if len(refused) > 0 {
-			return fail(403, "destination_not_allowed", strings.Join(refused, ", ")+" not allowed by "+b.name)
+			code := "destination_not_allowed"
+			if cloudflare {
+				code = "E_RECIPIENT_NOT_ALLOWED"
+			}
+			return fail(403, code, strings.Join(refused, ", ")+" not allowed by "+b.name)
 		}
 	}
 	return nil

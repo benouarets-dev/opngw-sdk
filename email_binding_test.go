@@ -21,8 +21,10 @@ type fakeEmail struct {
 	answer   func(w http.ResponseWriter, r *http.Request) bool
 }
 
+const sentMessageID = "<0193aa00bb11cc22dd33ee44ff550066@example.com>"
+
 var emailView = map[string]any{
-	"id": "m-1", "status": "queued", "from": "noreply@example.com", "recipients": []string{"a@example.org"},
+	"id": "0193aa00-bb11-cc22-dd33-ee44ff550066", "status": "queued", "from": "noreply@example.com", "recipients": []string{"a@example.org"},
 	"size": 321, "attempts": 0, "last_error": nil, "idempotency_key": nil, "created_at": "2026-12-05T10:00:00Z",
 	"sent_at": nil,
 }
@@ -37,9 +39,9 @@ func (f *fakeEmail) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path := r.URL.Path; {
-	case path == "/v1/email/mail/messages" && r.Method == http.MethodPost:
-		writeJSON(w, 202, emailView)
-	case path == "/v1/email/mail/messages/m-1" && r.Method == http.MethodGet:
+	case (path == "/v1/email/mail/send" || path == "/v1/email/mail/send_raw") && r.Method == http.MethodPost:
+		writeJSON(w, 200, map[string]any{"message_id": sentMessageID, "queued": []string{"a@example.org"}, "suppressed_recipients": []string{}})
+	case path == "/v1/email/mail/messages/0193aa00bb11cc22dd33ee44ff550066" && r.Method == http.MethodGet:
 		view := map[string]any{}
 		for k, v := range emailView {
 			view[k] = v
@@ -89,44 +91,66 @@ func emailEnv(t *testing.T) (*EmailBinding, *Env, *fakeEmail) {
 	return mail, env, f
 }
 
-func TestEmailSendStructured(t *testing.T) {
+func TestEmailSendBuilder(t *testing.T) {
 	mail, _, f := emailEnv(t)
-	sent, err := mail.Send(context.Background(), &OutgoingEmail{
-		From: "Example <noreply@example.com>", To: []string{"a@example.org"}, Cc: []string{"c@example.org"},
-		ReplyTo: "help@example.com", Subject: "Hi", Text: "Hello", HTML: "<p>Hello</p>",
+	sent, err := mail.Send(context.Background(), &EmailMessageBuilder{
+		From:    EmailAddress{Email: "noreply@example.com", Name: "Example"},
+		To:      []EmailAddress{{Email: "a@example.org"}, {Email: "b@example.org", Name: "B"}},
+		Cc:      Addresses("c@example.org"),
+		ReplyTo: &EmailAddress{Email: "help@example.com", Name: "Help"},
+		Subject: "Hi", Text: "Hello", HTML: "<p>Hello</p>",
 		Headers: map[string]string{"X-Campaign": "7"},
-		Attachments: []OutgoingAttachment{
-			{Filename: "a.txt", Content: []byte("hällo")},
-			{Filename: "logo.png", Content: []byte{1, 2, 3}, ContentType: "image/png", Disposition: "inline", ContentID: "logo"},
+		Attachments: []Attachment{
+			{Content: []byte("hi"), Filename: "a.txt", Type: "text/plain"},
+			{Content: []byte{1, 2, 3}, Filename: "logo.png", Type: "image/png", Disposition: DispositionInline, ContentID: "logo"},
 		},
 		IdempotencyKey: "order-7",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sent.ID != "m-1" || sent.Status != EmailQueued || sent.Size != 321 || sent.Replayed || sent.LastError != "" ||
-		!reflect.DeepEqual(sent.Recipients, []string{"a@example.org"}) || sent.CreatedAt != "2026-12-05T10:00:00Z" {
+	if *sent != (EmailSendResult{MessageID: sentMessageID}) {
 		t.Fatalf("sent = %+v", sent)
 	}
-	var view map[string]any
-	if err := json.Unmarshal(sent.View, &view); err != nil || view["idempotency_key"] != nil {
-		t.Fatalf("view = %s", sent.View)
-	}
 	req := f.seen()[0]
-	if req.Method != http.MethodPost || req.RawPath != "/v1/email/mail/messages" || req.Header.Get("Idempotency-Key") != "order-7" ||
-		req.Header.Get("Content-Type") != "application/json" {
-		t.Fatalf("request = %+v", req)
+	if req.Method != http.MethodPost || req.RawPath != "/v1/email/mail/send" || req.Header.Get("Idempotency-Key") != "order-7" {
+		t.Fatalf("request = %s %s %v", req.Method, req.RawPath, req.Header)
 	}
 	var body map[string]any
-	_ = json.Unmarshal(req.Body, &body)
+	if err := json.Unmarshal(req.Body, &body); err != nil {
+		t.Fatal(err)
+	}
 	want := map[string]any{
-		"from": "Example <noreply@example.com>", "to": []any{"a@example.org"}, "cc": []any{"c@example.org"},
-		"reply_to": "help@example.com", "subject": "Hi", "text": "Hello", "html": "<p>Hello</p>",
+		"from":     map[string]any{"address": "noreply@example.com", "name": "Example"},
+		"to":       []any{"a@example.org", map[string]any{"address": "b@example.org", "name": "B"}},
+		"cc":       []any{"c@example.org"},
+		"reply_to": map[string]any{"address": "help@example.com", "name": "Help"},
+		"subject":  "Hi", "text": "Hello", "html": "<p>Hello</p>",
 		"headers": map[string]any{"X-Campaign": "7"},
 		"attachments": []any{
-			map[string]any{"filename": "a.txt", "content": "aMOkbGxv"},
-			map[string]any{"filename": "logo.png", "content": "AQID", "content_type": "image/png", "disposition": "inline", "content_id": "logo"},
+			map[string]any{"content": "aGk=", "filename": "a.txt", "type": "text/plain", "disposition": "attachment"},
+			map[string]any{"content": "AQID", "filename": "logo.png", "type": "image/png", "disposition": "inline", "content_id": "logo"},
 		},
+	}
+	if !reflect.DeepEqual(body, want) {
+		t.Fatalf("body = %v", body)
+	}
+}
+
+func TestEmailSendDeprecatedShape(t *testing.T) {
+	mail, _, f := emailEnv(t)
+	if _, err := mail.Send(context.Background(), &OutgoingEmail{
+		From: "a@example.com", To: []string{"b@example.org"}, Subject: "s", Text: "t", Unsubscribe: true,
+		Attachments: []OutgoingAttachment{{Filename: "a.txt", Content: []byte("hällo")}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(f.seen()[0].Body, &body)
+	want := map[string]any{
+		"from": "a@example.com", "to": []any{"b@example.org"}, "subject": "s", "text": "t", "unsubscribe": true,
+		"attachments": []any{map[string]any{"content": base64.StdEncoding.EncodeToString([]byte("hällo")),
+			"filename": "a.txt", "type": "application/octet-stream", "disposition": "attachment"}},
 	}
 	if !reflect.DeepEqual(body, want) {
 		t.Fatalf("body = %v", body)
@@ -140,132 +164,136 @@ func TestEmailSendRaw(t *testing.T) {
 	if _, err := mail.SendRaw(ctx, "a@example.com", []string{"b@example.org"}, []byte(mime)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mail.Send(ctx, &RawEmail{From: "a@example.com", To: []string{"b@example.org", "c@example.org"}, Raw: []byte(mime), IdempotencyKey: "k"}); err != nil {
-		t.Fatal(err)
+	sent, err := mail.Send(ctx, &RawEmail{From: "a@example.com", To: []string{"b@example.org", "c@example.org"}, Raw: []byte(mime), IdempotencyKey: "k"})
+	if err != nil || sent.MessageID != sentMessageID {
+		t.Fatalf("sent = %+v, %v", sent, err)
 	}
-	for i, req := range f.seen() {
+	seen := f.seen()
+	for i, want := range [][]any{{"b@example.org"}, {"b@example.org", "c@example.org"}} {
 		var body map[string]any
-		_ = json.Unmarshal(req.Body, &body)
-		if len(body) != 3 || body["raw"] != base64.StdEncoding.EncodeToString([]byte(mime)) {
-			t.Fatalf("body %d = %v", i, body)
+		_ = json.Unmarshal(seen[i].Body, &body)
+		if seen[i].RawPath != "/v1/email/mail/send_raw" || !reflect.DeepEqual(body, map[string]any{"from": "a@example.com", "recipients": want, "mime_message": mime}) {
+			t.Fatalf("request %d = %s %v", i, seen[i].RawPath, body)
 		}
 	}
-	if got := f.seen(); got[0].Header.Get("Idempotency-Key") != "" || got[1].Header.Get("Idempotency-Key") != "k" {
-		t.Fatalf("keys = %q %q", got[0].Header.Get("Idempotency-Key"), got[1].Header.Get("Idempotency-Key"))
+	if seen[0].Header.Get("Idempotency-Key") != "" || seen[1].Header.Get("Idempotency-Key") != "k" {
+		t.Fatal("idempotency keys")
 	}
 }
 
-func TestEmailReplayAndStatus(t *testing.T) {
+func TestEmailStatus(t *testing.T) {
 	mail, _, f := emailEnv(t)
 	ctx := context.Background()
-	f.answer = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost {
-			return false
-		}
-		w.Header().Set("Idempotent-Replayed", "true")
-		writeJSON(w, 200, emailView)
-		return true
-	}
-	sent, err := mail.Send(ctx, &OutgoingEmail{From: "a@example.com", To: []string{"b@example.org"}, Subject: "s", Text: "t"})
-	if err != nil || !sent.Replayed {
-		t.Fatalf("sent = %+v, %v", sent, err)
-	}
-	status, err := mail.Status(ctx, "m-1")
+	status, err := mail.Status(ctx, sentMessageID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEvents := []EmailEvent{
-		{ID: "e1", Type: "queued", CreatedAt: "t1"},
-		{ID: "e2", Type: "sent", Recipient: "a@example.org", Detail: "250 ok", CreatedAt: "t2"},
+	if f.seen()[0].RawPath != "/v1/email/mail/messages/0193aa00bb11cc22dd33ee44ff550066" {
+		t.Fatalf("path %s", f.seen()[0].RawPath)
 	}
-	if status.Status != EmailSent || status.SentAt != "2026-12-05T10:00:01Z" || !reflect.DeepEqual(status.Events, wantEvents) {
+	want := []EmailEvent{{ID: "e1", Type: "queued", CreatedAt: "t1"}, {ID: "e2", Type: "sent", Recipient: "a@example.org", Detail: "250 ok", CreatedAt: "t2"}}
+	if status.Status != EmailSent || status.SentAt != "2026-12-05T10:00:01Z" || !reflect.DeepEqual(status.Events, want) || strings.Contains(string(status.View), "events") {
 		t.Fatalf("status = %+v", status)
 	}
-	if strings.Contains(string(status.View), "events") {
-		t.Fatalf("view = %s", status.View)
-	}
-	if req := f.seen()[1]; req.Method != http.MethodGet || req.RawPath != "/v1/email/mail/messages/m-1" {
-		t.Fatalf("request = %+v", req)
-	}
-	_, err = mail.Status(ctx, "nope")
-	if !errors.Is(err, ErrMessageNotFound) {
-		t.Fatalf("err = %v", err)
+	if _, err := mail.Status(ctx, "nope"); !errors.Is(err, ErrMessageNotFound) {
+		t.Fatalf("missing: %v", err)
 	}
 }
 
 func TestEmailErrors(t *testing.T) {
-	mail, env, f := emailEnv(t)
 	ctx := context.Background()
-	msg := &OutgoingEmail{From: "a@example.com", To: []string{"b@example.org"}, Subject: "s", Text: "t"}
-	cases := []struct {
-		status     int
-		code       string
-		retryAfter string
-		kind       error
-		want       string
+	msg := &EmailMessageBuilder{From: EmailAddress{Email: "a@example.com"}, To: Addresses("b@example.org"), Subject: "s", Text: "t"}
+	for _, c := range []struct {
+		status int
+		code   string
 	}{
-		{403, "from_not_allowed", "", ErrRejected, "from_not_allowed"},
-		{403, "destination_not_allowed", "", ErrRejected, "destination_not_allowed"},
-		{422, "domain_not_verified", "", ErrRejected, "domain_not_verified"},
-		{422, "recipient_suppressed", "", ErrRejected, "recipient_suppressed"},
-		{429, "rate_limited", "30", ErrRateLimited, "rate_limited"},
-		{429, "queue_full", "", ErrRateLimited, "queue_full"},
-		{429, "", "5", ErrRateLimited, "rate_limited"},
-		{409, "idempotency_conflict", "", nil, "idempotency_conflict"},
-		{413, "too_large", "", ErrTooLarge, "too_large"},
-		{400, "invalid", "", ErrInvalid, "invalid"},
-		{503, "unavailable", "", ErrUnavailable, "unavailable"},
-	}
-	for _, c := range cases {
+		{400, "E_VALIDATION_ERROR"}, {400, "E_TOO_MANY_RECIPIENTS"}, {400, "E_TOO_MANY_ATTACHMENTS"},
+		{400, "E_HEADER_NOT_ALLOWED"}, {400, "E_CONTENT_TOO_LARGE"}, {400, "E_RECIPIENT_SUPPRESSED"},
+		{403, "E_SENDER_NOT_VERIFIED"}, {403, "E_RECIPIENT_NOT_ALLOWED"}, {403, "E_SENDER_DOMAIN_NOT_AVAILABLE"},
+		{409, "E_EMAIL_SENDING_NOT_READY"}, {500, "E_INTERNAL_SERVER_ERROR"},
+	} {
+		mail, _, f := emailEnv(t)
 		f.answer = func(w http.ResponseWriter, r *http.Request) bool {
-			if c.retryAfter != "" {
-				w.Header().Set("Retry-After", c.retryAfter)
-			}
-			if c.code == "" {
-				w.WriteHeader(c.status)
-				return true
-			}
-			fail(w, r, c.status, c.code, c.code)
+			fail(w, r, c.status, c.code, c.code+" happened")
 			return true
 		}
 		_, err := mail.Send(ctx, msg)
 		var e *Error
-		if !errors.As(err, &e) || e.Code != c.want || e.Status != c.status || e.Binding != "mail" {
-			t.Fatalf("%s: err = %#v", c.want, err)
+		if !errors.As(err, &e) || !errors.Is(err, ErrEmail) || e.Code != c.code || e.Status != c.status || e.Message != c.code+" happened" {
+			t.Fatalf("%s: %v", c.code, err)
 		}
-		if c.kind != nil && !errors.Is(err, c.kind) {
-			t.Fatalf("%s: not %v", c.want, c.kind)
-		}
-		if c.kind == nil && (errors.Is(err, ErrWrongKind) || errors.Is(err, ErrInvalid)) {
-			t.Fatalf("%s: categorized", c.want)
-		}
-		if c.retryAfter != "" && e.RetryAfter.String() != c.retryAfter+"s" || c.retryAfter == "" && e.RetryAfter != 0 {
-			t.Fatalf("%s: RetryAfter = %v", c.want, e.RetryAfter)
+		if errors.Is(err, ErrRateLimited) {
+			t.Fatalf("%s is not rate limited", c.code)
 		}
 	}
-	f.answer = nil
-	n := len(f.seen())
-	bad := []OutgoingMessage{
-		&OutgoingEmail{To: []string{"b@example.org"}, Subject: "s", Text: "t"},
-		&OutgoingEmail{From: "a@example.com", Subject: "s", Text: "t"},
-		&OutgoingEmail{From: "a@example.com", To: []string{"b@example.org"}, Subject: "s", Text: "t", IdempotencyKey: strings.Repeat("k", 256)},
-		&RawEmail{From: "a@example.com", To: []string{"b@example.org"}},
+	mail, _, f := emailEnv(t)
+	f.answer = func(w http.ResponseWriter, r *http.Request) bool {
+		w.Header().Set("Retry-After", "30")
+		fail(w, r, 429, "E_RATE_LIMIT_EXCEEDED", "slow down")
+		return true
 	}
+	_, err := mail.SendRaw(ctx, "a@example.com", []string{"b@example.org"}, []byte("x"))
+	var e *Error
+	if !errors.As(err, &e) || !errors.Is(err, ErrEmail) || !errors.Is(err, ErrRateLimited) || e.RetryAfter.Seconds() != 30 {
+		t.Fatalf("rate limited: %v", err)
+	}
+	f.answer = func(w http.ResponseWriter, r *http.Request) bool {
+		fail(w, r, 413, "too_large", "the request is larger than 50 MiB")
+		return true
+	}
+	if _, err := mail.Send(ctx, msg); !errors.As(err, &e) || e.Code != "E_CONTENT_TOO_LARGE" || !errors.Is(err, ErrEmail) {
+		t.Fatalf("too large: %v", err)
+	}
+	f.answer = func(w http.ResponseWriter, r *http.Request) bool {
+		fail(w, r, 404, "binding_not_found", "no binding")
+		return true
+	}
+	if _, err := mail.Send(ctx, msg); !errors.Is(err, ErrBindingNotFound) {
+		t.Fatalf("binding: %v", err)
+	}
+}
+
+func TestEmailRefusesMessagesThatDoNotMatchTheInterface(t *testing.T) {
+	mail, env, f := emailEnv(t)
+	ctx := context.Background()
+	ok := func() *EmailMessageBuilder {
+		return &EmailMessageBuilder{From: EmailAddress{Email: "a@example.com"}, To: Addresses("b@example.org"), Subject: "s", Text: "t"}
+	}
+	var bad []OutgoingMessage
+	for _, change := range []func(*EmailMessageBuilder){
+		func(m *EmailMessageBuilder) { m.From = EmailAddress{} },
+		func(m *EmailMessageBuilder) { m.To = nil },
+		func(m *EmailMessageBuilder) { m.To = []EmailAddress{{Name: "x"}} },
+		func(m *EmailMessageBuilder) { m.ReplyTo = &EmailAddress{} },
+		func(m *EmailMessageBuilder) { m.Attachments = []Attachment{{Content: []byte("x"), Type: "text/plain"}} },
+		func(m *EmailMessageBuilder) { m.Attachments = []Attachment{{Content: []byte("x"), Filename: "a"}} },
+		func(m *EmailMessageBuilder) {
+			m.Attachments = []Attachment{{Content: []byte("x"), Filename: "a", Type: "text/plain", Disposition: "x"}}
+		},
+		func(m *EmailMessageBuilder) {
+			m.Attachments = []Attachment{{Content: []byte("x"), Filename: "a", Type: "text/plain", Disposition: DispositionInline}}
+		},
+		func(m *EmailMessageBuilder) { m.IdempotencyKey = strings.Repeat("k", 256) },
+	} {
+		m := ok()
+		change(m)
+		bad = append(bad, m)
+	}
+	bad = append(bad, &RawEmail{From: "a@example.com", Raw: []byte("x")}, &RawEmail{From: "a@example.com", To: []string{"b@example.org"}}, nil)
 	for i, m := range bad {
-		if _, err := mail.Send(ctx, m); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("bad %d: err = %v", i, err)
+		_, err := mail.Send(ctx, m)
+		var e *Error
+		if !errors.Is(err, ErrInvalid) || !errors.As(err, &e) || e.Code != "invalid" || e.Binding != "mail" {
+			t.Fatalf("message %d: %v", i, err)
 		}
 	}
 	if _, err := mail.Status(ctx, ""); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("status: err = %v", err)
+		t.Fatalf("status: %v", err)
 	}
-	if len(f.seen()) != n {
-		t.Fatal("an invalid message was sent")
+	if len(f.seen()) != 0 {
+		t.Fatalf("requests: %d", len(f.seen()))
 	}
 	if _, err := env.Email("cache"); !errors.Is(err, ErrWrongKind) {
-		t.Fatalf("err = %v", err)
-	}
-	if _, err := env.Email("nope"); !errors.Is(err, ErrBindingNotFound) {
-		t.Fatalf("err = %v", err)
+		t.Fatalf("kind: %v", err)
 	}
 }

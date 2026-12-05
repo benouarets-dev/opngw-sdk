@@ -150,7 +150,7 @@ func responseError(res *http.Response, req call) *Error {
 	}
 	e := newError(req.binding, code, message, kind)
 	e.Status = res.StatusCode
-	if kind == ErrRateLimited {
+	if kind == ErrRateLimited || code == "E_RATE_LIMIT_EXCEEDED" {
 		if seconds, err := strconv.ParseFloat(strings.TrimSpace(res.Header.Get("retry-after")), 64); err == nil && seconds >= 0 {
 			e.RetryAfter = time.Duration(seconds * float64(time.Second))
 		}
