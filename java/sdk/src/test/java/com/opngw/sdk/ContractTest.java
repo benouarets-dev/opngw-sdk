@@ -1,15 +1,23 @@
 package com.opngw.sdk;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -154,6 +162,471 @@ class ContractTest {
     }
     try (Env env = contractEnv(Map.of("files", BindingConfig.of(Kind.SQLITE)))) {
       assertThrows(WrongKindException.class, () -> env.sqlite("files").prepare("SELECT 1").all());
+    }
+  }
+
+  /** A stream of {@code size} bytes of {@code b}. */
+  static InputStream repeat(int b, long size) {
+    return new InputStream() {
+      long left = size;
+
+      @Override
+      public int read() {
+        if (left <= 0) {
+          return -1;
+        }
+        left--;
+        return b;
+      }
+
+      @Override
+      public int read(byte[] buf, int off, int len) {
+        if (left <= 0) {
+          return -1;
+        }
+        int n = (int) Math.min(len, left);
+        Arrays.fill(buf, off, off + n, (byte) b);
+        left -= n;
+        return n;
+      }
+    };
+  }
+
+  @Test
+  void bucketVersions() {
+    try (Env env = contractEnv(Map.of())) {
+      Bucket archive = env.bucket("archive");
+      String key = RUN + "/versions/doc";
+      BucketObject v1 = archive.put(key, "one");
+      BucketObject v2 = archive.put(key, "two");
+      assertNotNull(v1.versionId());
+      assertNotNull(v2.versionId());
+      assertNotEquals(v1.versionId(), v2.versionId());
+      assertEquals(v2.versionId(), archive.head(key).versionId());
+      try (BucketObjectBody old =
+          archive.get(key, BucketGetOptions.defaults().withVersionId(v1.versionId()))) {
+        assertEquals("one", old.text());
+        assertEquals(v1.versionId(), old.versionId());
+      }
+      assertThrows(
+          ObjectNotFoundException.class, () -> archive.headVersion(key, "no-such-version"));
+      archive.put(RUN + "/versions/other", "x");
+      archive.delete(key);
+      assertThrows(ObjectNotFoundException.class, () -> archive.head(key));
+      BucketVersionListing page =
+          archive.listVersions(
+              BucketListVersionsOptions.defaults().withPrefix(RUN + "/versions/").withLimit(1));
+      assertTrue(page.truncated());
+      assertNotNull(page.cursor());
+      assertEquals(
+          List.of(List.of(true, true), List.of(false, false), List.of(false, false)),
+          page.versions().stream().map(v -> List.of(v.deleteMarker(), v.latest())).toList());
+      assertEquals(
+          List.of(v2.versionId(), v1.versionId()),
+          page.versions().subList(1, 3).stream().map(BucketObjectVersion::versionId).toList());
+      String marker = page.versions().get(0).versionId();
+      assertThrows(ObjectNotFoundException.class, () -> archive.headVersion(key, marker));
+      BucketVersionListing rest =
+          archive.listVersions(
+              BucketListVersionsOptions.defaults()
+                  .withPrefix(RUN + "/versions/")
+                  .withCursor(page.cursor()));
+      assertEquals(
+          List.of(RUN + "/versions/other"),
+          rest.versions().stream().map(BucketObjectVersion::key).toList());
+      assertFalse(rest.truncated());
+      archive.deleteVersion(key, marker);
+      assertEquals(v2.versionId(), archive.head(key).versionId());
+      archive.deleteVersion(key, v1.versionId());
+      assertThrows(
+          ObjectNotFoundException.class,
+          () -> archive.get(key, BucketGetOptions.defaults().withVersionId(v1.versionId())));
+      Bucket files = env.bucket("files");
+      assertNull(files.put(RUN + "/plain", "p").versionId());
+      assertEquals(
+          List.of("null"),
+          files
+              .listVersions(BucketListVersionsOptions.defaults().withPrefix(RUN + "/plain"))
+              .versions()
+              .stream()
+              .map(BucketObjectVersion::versionId)
+              .toList());
+    }
+  }
+
+  @Test
+  void bucket() {
+    try (Env env = contractEnv(Map.of("nobucket", BindingConfig.of(Kind.BUCKET)))) {
+      Bucket files = env.bucket("files");
+      HttpMetadata meta =
+          HttpMetadata.none()
+              .withContentType("text/plain; charset=utf-8")
+              .withContentLanguage("de")
+              .withContentDisposition("attachment; filename=\"a.txt\"")
+              .withCacheControl("max-age=60");
+      Map<String, String> custom = new java.util.LinkedHashMap<>();
+      custom.put("Owner", "ada");
+      custom.put("trace-id", "1 2 3");
+      String a = RUN + "/a.txt";
+      BucketObject put =
+          files.put(
+              a,
+              RequestBody.of("hello world"),
+              BucketPutOptions.defaults().withHttpMetadata(meta).withCustomMetadata(custom));
+      assertEquals(List.of(11L, a), List.of(put.size(), put.key()));
+      BucketObject got;
+      try (BucketObjectBody body = files.get(a)) {
+        assertEquals("hello world", body.text());
+        got = body;
+      }
+      assertEquals(put.etag(), got.etag());
+      assertEquals(meta, got.httpMetadata());
+      assertEquals(Map.of("owner", "ada", "trace-id", "1 2 3"), got.customMetadata());
+      assertNotNull(got.uploaded());
+      assertTrue(
+          Duration.between(got.uploaded(), Instant.now()).compareTo(Duration.ofMinutes(10)) < 0);
+      BucketObject head = files.head(a);
+      assertEquals(11, head.size());
+      assertEquals(meta, head.httpMetadata());
+      try (BucketObjectBody part =
+          files.get(a, BucketGetOptions.defaults().withRange(BucketRange.from(6)))) {
+        assertEquals("world", part.text());
+        assertEquals(11, part.size());
+        assertEquals(new ObjectRange(6, 5), part.range());
+      }
+      RangeNotSatisfiableException unsatisfiable =
+          assertThrows(
+              RangeNotSatisfiableException.class,
+              () -> files.get(a, BucketGetOptions.defaults().withRange(BucketRange.of(50, 2))));
+      assertEquals(11, unsatisfiable.size().getAsLong());
+      assertEquals(416, unsatisfiable.status());
+
+      // Conditions.
+      assertThrows(
+          PreconditionFailedException.class,
+          () -> files.get(a, BucketGetOptions.defaults().withIfMatch("nope")));
+      assertThrows(
+          NotModifiedException.class,
+          () -> files.get(a, BucketGetOptions.defaults().withIfNoneMatch(put.etag())));
+      files
+          .get(a, BucketGetOptions.defaults().withIfMatch(put.httpEtag()).withIfNoneMatch("old"))
+          .close();
+      Instant at = head.uploaded();
+      assertNotNull(at);
+      Duration second = Duration.ofSeconds(1);
+      files.get(a, BucketGetOptions.defaults().withUploadedBefore(at)).close();
+      assertThrows(
+          PreconditionFailedException.class,
+          () -> files.get(a, BucketGetOptions.defaults().withUploadedBefore(at.minus(second))));
+      files.get(a, BucketGetOptions.defaults().withUploadedAfter(at.minus(second))).close();
+      assertThrows(
+          NotModifiedException.class,
+          () -> files.get(a, BucketGetOptions.defaults().withUploadedAfter(at)));
+      for (BucketPutOptions conditions :
+          List.of(
+              BucketPutOptions.defaults().withIfNoneMatch("*"),
+              BucketPutOptions.defaults().withIfMatch("other"),
+              BucketPutOptions.defaults().withIfNoneMatch(put.etag()),
+              BucketPutOptions.defaults().withUploadedBefore(at.minus(second)),
+              BucketPutOptions.defaults().withUploadedAfter(at))) {
+        assertThrows(
+            PreconditionFailedException.class,
+            () -> files.put(a, RequestBody.of("v2"), conditions),
+            conditions.toString());
+      }
+      assertThrows(
+          PreconditionFailedException.class,
+          () ->
+              files.put(
+                  RUN + "/none",
+                  RequestBody.of("x"),
+                  BucketPutOptions.defaults().withIfMatch("*")));
+      BucketObject cond =
+          files.put(
+              RUN + "/cond",
+              RequestBody.of("v1"),
+              BucketPutOptions.defaults().withIfNoneMatch("*"));
+      assertThrows(
+          PreconditionFailedException.class,
+          () ->
+              files.put(
+                  RUN + "/cond",
+                  RequestBody.of(repeat(1, 9 << 20)),
+                  BucketPutOptions.defaults().withIfMatch("stale")));
+      BucketObject big =
+          files.put(
+              RUN + "/cond",
+              RequestBody.of(repeat(1, 9 << 20)),
+              BucketPutOptions.defaults().withIfMatch(cond.etag()));
+      assertTrue(big.etag().endsWith("-2"), big.etag());
+
+      // Metadata limits.
+      Map<String, String> limit = new java.util.LinkedHashMap<>();
+      limit.put("a", "x".repeat(1024));
+      limit.put("b", "y".repeat(1022));
+      files.put(
+          RUN + "/m1", RequestBody.of("x"), BucketPutOptions.defaults().withCustomMetadata(limit));
+      limit.put("b", "y".repeat(1023));
+      assertThrows(
+          TooLargeException.class,
+          () ->
+              files.put(
+                  RUN + "/m2",
+                  RequestBody.of("x"),
+                  BucketPutOptions.defaults().withCustomMetadata(limit)));
+      assertThrows(
+          InvalidRequestException.class,
+          () ->
+              files.put(
+                  RUN + "/m3",
+                  RequestBody.of("x"),
+                  BucketPutOptions.defaults().withCustomMetadata(Map.of("a", "ü"))));
+
+      // Keys.
+      List<String> keys =
+          List.of(
+              "ü/ß €.txt",
+              "a b+c%20d?e#f&g=h",
+              "a/./b",
+              "x/../y",
+              "../up",
+              "trail/",
+              "a//b",
+              "(1)!*'~",
+              "k".repeat(1024 - RUN.length() - 1));
+      for (String k : keys) {
+        files.put(RUN + "/" + k, k);
+        try (BucketObjectBody obj = files.get(RUN + "/" + k)) {
+          assertEquals(k, obj.text(), k);
+        }
+      }
+      List<String> listed =
+          files
+              .listAll(BucketListOptions.defaults().withPrefix(RUN + "/").withLimit(3))
+              .map(BucketObject::key)
+              .toList();
+      for (String k : keys) {
+        assertTrue(listed.contains(RUN + "/" + k), k);
+      }
+      assertThrows(
+          InvalidRequestException.class, () -> files.put(RUN + "/" + "k".repeat(1024), "x"));
+
+      // Folders, a streamed body in parts, delete.
+      for (String k : List.of("dir/one", "dir/sub/two")) {
+        files.put(RUN + "/" + k, k);
+      }
+      BucketListing page =
+          files.list(BucketListOptions.defaults().withPrefix(RUN + "/dir/").withDelimiter("/"));
+      assertEquals(
+          List.of(RUN + "/dir/one"), page.objects().stream().map(BucketObject::key).toList());
+      assertEquals(List.of(RUN + "/dir/sub/"), page.delimitedPrefixes());
+      assertFalse(page.truncated());
+      assertNull(page.cursor());
+      BucketObject stream = files.put(RUN + "/big.bin", RequestBody.of(repeat(9, 9 << 20)));
+      assertEquals(9 << 20, stream.size());
+      assertTrue(stream.etag().endsWith("-2"), stream.etag());
+      try (BucketObjectBody tail =
+          files.get(
+              RUN + "/big.bin", BucketGetOptions.defaults().withRange(BucketRange.suffix(4)))) {
+        assertArrayEquals(new byte[] {9, 9, 9, 9}, tail.bytes());
+      }
+      files.delete(RUN + "/dir/one", RUN + "/never");
+      ObjectNotFoundException gone =
+          assertThrows(ObjectNotFoundException.class, () -> files.get(RUN + "/dir/one"));
+      assertEquals("object_not_found", gone.code());
+      assertThrows(ObjectNotFoundException.class, () -> files.head(RUN + "/dir/one"));
+
+      Bucket missing = env.bucket("nobucket");
+      assertThrows(BindingNotFoundException.class, () -> missing.get("x"));
+      assertThrows(BindingNotFoundException.class, () -> missing.head("x"));
+      assertThrows(BindingNotFoundException.class, () -> missing.put("x", "y"));
+      assertThrows(BindingNotFoundException.class, () -> missing.delete("x"));
+      assertThrows(BindingNotFoundException.class, missing::list);
+    }
+  }
+
+  @Test
+  void postgresAccessor() throws IOException, InterruptedException {
+    try (Env env = contractEnv(Map.of())) {
+      Postgres db = env.postgres("db");
+      assertEquals(
+          new ConnInfo(
+              "postgres://shop_app:app%20p%40ss%2Fword@db:5432/shop?sslmode=disable",
+              "db", 5432, "shop", "shop_app", "app p@ss/word"),
+          db.info());
+      ConnInfo owner = db.info(Postgres.Role.OWNER);
+      assertEquals(List.of("shop_owner", "owner-secret"), List.of(owner.user(), owner.password()));
+      ConnInfo parsed = ConnInfo.parse(owner.connectionString());
+      assertEquals(
+          List.of("shop_owner", "owner-secret"), List.of(parsed.user(), parsed.password()));
+      try (HttpClient client =
+          HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()) {
+        String answer =
+            client
+                .send(
+                    HttpRequest.newBuilder(URI.create(URL + "/v1/postgres/db?role=app")).build(),
+                    HttpResponse.BodyHandlers.ofString())
+                .body();
+        String cs =
+            ((com.opngw.sdk.json.JsonObject) com.opngw.sdk.json.Json.parse(answer))
+                .getString("connection_string");
+        ConnInfo proxy = ConnInfo.parse(cs);
+        assertEquals(
+            List.of("shop_app", "app p@ss/word", "shop"),
+            List.of(proxy.user(), proxy.password(), proxy.database()));
+      }
+    }
+  }
+
+  @Test
+  void service() {
+    try (Env env = contractEnv(Map.of())) {
+      Service payments = env.service("payments");
+      HttpRequest request =
+          HttpRequest.newBuilder(URI.create("http://payments/charges/7?currency=EUR"))
+              .POST(HttpRequest.BodyPublishers.ofString("7 EUR"))
+              .header("content-type", "text/plain")
+              .header("x-opngw-caller", "forged/production")
+              .build();
+      com.opngw.sdk.json.JsonObject echo;
+      try (ServiceResponse res = payments.fetch(request)) {
+        assertEquals(200, res.status());
+        assertEquals("1", res.header("x-echo"));
+        echo = (com.opngw.sdk.json.JsonObject) res.json();
+      }
+      Map<String, String> want =
+          Map.of(
+              "method", "POST",
+              "path", "/charges/7",
+              "query", "currency=EUR",
+              "host", "api",
+              "caller", "a/production",
+              "content_type", "text/plain",
+              "body", "7 EUR");
+      want.forEach((k, v) -> assertEquals(v, echo.getString(k), k));
+      assertEquals(418, payments.fetch("http://payments/status/418").status());
+      ServiceResponse upload =
+          payments.fetch(
+              "PUT", "http://payments/upload", RequestBody.of(repeat(97, 3 << 20)), Map.of());
+      assertEquals(
+          3L << 20, ((com.opngw.sdk.json.JsonObject) upload.json()).getNumber("size").longValue());
+      assertThrows(UnavailableException.class, () -> env.service("down").fetch("http://down/"));
+      assertThrows(WrongKindException.class, () -> env.service("files"));
+    }
+  }
+
+  @Test
+  void kv() {
+    try (Env env = contractEnv(Map.of())) {
+      Kv config = env.kv("config");
+      String k = RUN + "/";
+      assertThrows(KeyNotFoundException.class, () -> config.get(k + "nothing"));
+      config.put(
+          k + "user/1 ä",
+          new byte[] {0, 1, (byte) 0xff},
+          KvPutOptions.defaults()
+              .withExpirationTtl(Duration.ofHours(1))
+              .withMetadata(Map.of("plan", "proé")));
+      KvValue value = config.get(k + "user/1 ä");
+      assertArrayEquals(new byte[] {0, 1, (byte) 0xff}, value.bytes());
+      assertEquals(Map.of("plan", "proé"), value.metadata(Map.class));
+      assertNotNull(value.expiration());
+      assertTrue(value.expiration().isAfter(Instant.now()));
+      for (String name : List.of("user/2", "user/3")) {
+        config.put(k + name, name);
+      }
+      KvList first = config.list(KvListOptions.defaults().withPrefix(k + "user/").withLimit(2));
+      assertFalse(first.listComplete());
+      assertEquals(
+          List.of(k + "user/1 ä", k + "user/2"), first.keys().stream().map(KvKey::name).toList());
+      assertEquals(
+          com.opngw.sdk.json.Json.parse("{\"plan\": \"proé\"}"), first.keys().get(0).metadata());
+      KvList rest =
+          config.list(KvListOptions.defaults().withPrefix(k + "user/").withCursor(first.cursor()));
+      assertTrue(rest.listComplete());
+      assertNull(rest.cursor());
+      assertEquals(List.of(k + "user/3"), rest.keys().stream().map(KvKey::name).toList());
+      config.delete(k + "user/3");
+      assertThrows(
+          KeyNotFoundException.class,
+          () ->
+              config.get(
+                  k + "user/3", KvGetOptions.defaults().withCacheTtl(Duration.ofSeconds(30))));
+      assertThrows(
+          InvalidRequestException.class,
+          () ->
+              config.put(
+                  k + "x", "v", KvPutOptions.defaults().withExpirationTtl(Duration.ofSeconds(5))));
+      Instant at = Instant.ofEpochSecond(Instant.now().getEpochSecond() + 7200);
+      config.put(k + "absolute", "a", KvPutOptions.defaults().withExpiration(at));
+      assertEquals(at, config.get(k + "absolute").expiration());
+      assertEquals(
+          at,
+          config
+              .list(KvListOptions.defaults().withPrefix(k + "absolute"))
+              .keys()
+              .get(0)
+              .expiration());
+      assertThrows(
+          InvalidRequestException.class,
+          () ->
+              config.put(
+                  k + "x",
+                  "v",
+                  KvPutOptions.defaults().withExpiration(Instant.now().plusSeconds(10))));
+      Map<String, KvValue> many = config.getMany(List.of(k + "absolute", k + "nothing"));
+      assertEquals("a", many.get(k + "absolute").text());
+      assertNull(many.get(k + "nothing"));
+      config.delete(k + "absolute");
+    }
+  }
+
+  @Test
+  void queue() {
+    try (Env env = contractEnv(Map.of())) {
+      Queue jobs = env.queue("jobs");
+      for (List<Message> left = jobs.pull(QueuePullOptions.defaults().withBatchSize(100));
+          !left.isEmpty();
+          left = jobs.pull(QueuePullOptions.defaults().withBatchSize(100))) {
+        jobs.ack(left.stream().map(Message::leaseId).toList()); // leftovers of earlier runs
+      }
+      jobs.send(Map.of("run", RUN));
+      jobs.sendBatch(
+          List.of(
+              QueueMessage.text("zwei"),
+              QueueMessage.of(new byte[] {0, 1}),
+              QueueMessage.of(4).withDelay(Duration.ofHours(1))));
+      List<Message> pulled =
+          jobs.pull(
+              QueuePullOptions.defaults()
+                  .withBatchSize(10)
+                  .withVisibilityTimeout(Duration.ofMillis(1)));
+      assertEquals(3, pulled.size());
+      assertEquals(Map.of("run", RUN), pulled.get(0).body());
+      assertEquals("zwei", pulled.get(1).body());
+      assertArrayEquals(new byte[] {0, 1}, (byte[]) pulled.get(2).body());
+      assertEquals(1, pulled.get(0).attempts());
+      try {
+        Thread.sleep(10);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      List<Message> again = jobs.pull();
+      assertEquals(3, again.size());
+      assertEquals(2, again.get(0).attempts());
+      assertEquals(
+          new QueueAckResult(2, 1),
+          jobs.ack(
+              List.of(again.get(0).leaseId(), again.get(1).leaseId()),
+              List.of(Retry.of(again.get(2).leaseId()))));
+      assertEquals(0, jobs.ack(List.of(pulled.get(0).leaseId())).acked());
+      List<Message> last = jobs.pull();
+      assertEquals(1, last.size());
+      assertEquals(3, last.get(0).attempts());
+      jobs.ack(List.of(last.get(0).leaseId()));
+      assertThrows(
+          TooLargeException.class, () -> jobs.send(QueueMessage.text("x".repeat(140_000))));
+      assertThrows(WrongKindException.class, () -> env.queue("config"));
     }
   }
 }

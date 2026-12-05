@@ -35,6 +35,15 @@ final class FakeProxy implements AutoCloseable {
     String header(String name) {
       return headers.get(name.toLowerCase(Locale.ROOT));
     }
+
+    String text() {
+      return new String(body, StandardCharsets.UTF_8);
+    }
+
+    boolean chunked() {
+      String te = header("transfer-encoding");
+      return te != null && te.toLowerCase(Locale.ROOT).contains("chunked");
+    }
   }
 
   /** An answer: a status, a body (bytes, text or a JSON tree) and headers. */

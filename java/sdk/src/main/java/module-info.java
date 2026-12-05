@@ -5,6 +5,7 @@
  */
 module com.opngw.sdk {
   requires transitive java.net.http;
+  requires transitive java.sql;
 
   exports com.opngw.sdk;
   exports com.opngw.sdk.json;

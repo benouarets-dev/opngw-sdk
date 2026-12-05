@@ -126,7 +126,7 @@ go = { file = "bucket.go", symbols = ["Bucket.Get", "Bucket.Head", "Object"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.get", "Bucket.head", "Object", "ObjectBody"] }
 rs = { files = ["rust/src/bucket.rs", "rust/src/body.rs"], symbols = ["Bucket.get", "Bucket.head", "Object", "ObjectBody", "Body"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Bucket.java", "java/sdk/src/main/java/com/opngw/sdk/BucketObject.java", "java/sdk/src/main/java/com/opngw/sdk/BucketObjectBody.java"], symbols = ["Bucket.get", "Bucket.head", "BucketObject", "BucketObjectBody", "BucketObjectBody.body"] }
 
 [features.bucket-ranges]
 description = "Ranged reads (offset/length/suffix), 416 with the object's size"
@@ -135,7 +135,7 @@ go = { file = "bucket.go", symbols = ["Range", "ObjectRange"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Range", "ObjectRange"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["Range", "ObjectRange"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/BucketRange.java", "java/sdk/src/main/java/com/opngw/sdk/ObjectRange.java"], symbols = ["BucketRange", "BucketRange.suffix", "ObjectRange"] }
 
 [features.bucket-conditional-get]
 description = "Reads with if-match, if-none-match, uploadedBefore, uploadedAfter"
@@ -144,7 +144,7 @@ go = { file = "bucket.go", symbols = ["GetOptions.IfMatch", "GetOptions.Uploaded
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.get"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["GetOptions.if_match", "GetOptions.uploaded_before"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { file = "java/sdk/src/main/java/com/opngw/sdk/BucketGetOptions.java", symbols = ["BucketGetOptions", "BucketGetOptions.ifMatch", "BucketGetOptions.uploadedBefore"] }
 
 [features.bucket-put]
 description = "Uploads of bytes or streams (known length or chunked), conditional (412 answered early: Expect 100-continue), with HTTP and custom metadata"
@@ -153,7 +153,7 @@ go = { file = "bucket.go", symbols = ["Bucket.Put", "PutOptions.IfMatch", "HTTPM
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.put", "PutBody", "HTTPMetadata"] }
 rs = { files = ["rust/src/bucket.rs", "rust/src/body.rs"], symbols = ["Bucket.put", "PutOptions.if_match", "HttpMetadata", "RequestBody.stream", "RequestBody.reader", "RequestBody.from_body"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Bucket.java", "java/sdk/src/main/java/com/opngw/sdk/BucketPutOptions.java", "java/sdk/src/main/java/com/opngw/sdk/HttpMetadata.java", "java/sdk/src/main/java/com/opngw/sdk/RequestBody.java"], symbols = ["Bucket.put", "BucketPutOptions", "BucketPutOptions.ifMatch", "HttpMetadata", "RequestBody", "RequestBody.of"] }
 
 [features.bucket-delete-list]
 description = "delete (several keys), list with prefix, delimiter, cursor, limit"
@@ -162,7 +162,7 @@ go = { file = "bucket.go", symbols = ["Bucket.Delete", "Bucket.List", "ListOptio
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.delete", "Bucket.list", "Listing"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["Bucket.delete", "Bucket.list", "ListOptions", "Listing"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Bucket.java", "java/sdk/src/main/java/com/opngw/sdk/BucketListOptions.java", "java/sdk/src/main/java/com/opngw/sdk/BucketListing.java"], symbols = ["Bucket.delete", "Bucket.list", "BucketListOptions", "BucketListing"] }
 
 [features.bucket-list-all]
 description = "Every object of a listing, page by page"
@@ -171,7 +171,7 @@ go = { file = "bucket.go", symbols = ["Bucket.All"] }
 py = { file = "python/src/opngw/bucket.py", symbols = ["Bucket.list_all"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["Bucket.list_all", "ListAll"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { file = "java/sdk/src/main/java/com/opngw/sdk/Bucket.java", symbols = ["Bucket.listAll"] }
 
 # --- PostgreSQL ---------------------------------------------------------------------------------
 
@@ -182,7 +182,7 @@ go = { file = "bucket.go", symbols = ["Object.VersionID", "GetOptions.VersionID"
 py = { file = "python/src/opngw/bucket.py", symbols = ["Object.version_id", "Bucket.delete_version", "Bucket.list_versions", "ObjectVersion", "VersionListing"] }
 rs = { file = "rust/src/bucket.rs", symbols = ["Object.version_id", "GetOptions.version_id", "Bucket.head_version", "Bucket.delete_version", "Bucket.list_versions", "ListVersionsOptions", "ObjectVersion", "VersionListing"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Bucket.java", "java/sdk/src/main/java/com/opngw/sdk/BucketObject.java", "java/sdk/src/main/java/com/opngw/sdk/BucketGetOptions.java", "java/sdk/src/main/java/com/opngw/sdk/BucketObjectVersion.java", "java/sdk/src/main/java/com/opngw/sdk/BucketVersionListing.java", "java/sdk/src/main/java/com/opngw/sdk/BucketListVersionsOptions.java"], symbols = ["BucketObject.versionId", "BucketGetOptions.versionId", "Bucket.headVersion", "Bucket.deleteVersion", "Bucket.listVersions", "BucketListVersionsOptions", "BucketObjectVersion", "BucketVersionListing"] }
 
 [features.postgres]
 description = "Connection values per role for the driver (app from the environment without a call, owner from the proxy); no driver bundled"
@@ -191,7 +191,7 @@ go = { file = "postgres.go", symbols = ["Postgres.Info", "Postgres.ConnectionStr
 py = { file = "python/src/opngw/postgres.py", symbols = ["Postgres.info", "Postgres.connection_string", "ConnInfo", "Role"] }
 rs = { file = "rust/src/postgres.rs", symbols = ["Postgres.info", "Postgres.connection_string", "ConnInfo", "ConnInfo.key_value", "Role"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Postgres.java", "java/sdk/src/main/java/com/opngw/sdk/ConnInfo.java"], symbols = ["Postgres.info", "Postgres.connectionString", "Postgres.connect", "Postgres.Role", "ConnInfo", "ConnInfo.jdbcUrl"] }
 
 [features.postgres-connection-strings]
 description = "Parsing postgres:// URLs and the password variable OPNGW_BINDING_<NAME>_PASSWORD"
@@ -200,7 +200,7 @@ go = { files = ["postgres.go", "env.go"], symbols = ["ParseConnectionString", "P
 py = { file = "python/src/opngw/postgres.py", symbols = ["parse_connection_string", "password_variable"] }
 rs = { files = ["rust/src/postgres.rs", "rust/src/env.rs"], symbols = ["parse_connection_string", "password_variable"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/ConnInfo.java", "java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java"], symbols = ["ConnInfo.parse", "BindingConfig.passwordVariable"] }
 
 # --- KV -----------------------------------------------------------------------------------------
 
@@ -211,7 +211,7 @@ go = { file = "kv.go", symbols = ["KV.Get", "KVGetOptions", "KVValue"] }
 py = { file = "python/src/opngw/kv.py", symbols = ["KV.get", "KVValue"] }
 rs = { file = "rust/src/kv.rs", symbols = ["Kv.get", "GetOptions", "KvValue"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Kv.java", "java/sdk/src/main/java/com/opngw/sdk/KvValue.java", "java/sdk/src/main/java/com/opngw/sdk/KvGetOptions.java"], symbols = ["Kv.get", "KvGetOptions", "KvGetOptions.cacheTtl", "KvValue", "KvValue.text", "KvValue.json", "KvValue.stream", "KvValue.metadata", "KvValue.expiration"] }
 
 [features.kv-get-many]
 description = "Up to 100 keys at once (Workers KV's get with an array)"
@@ -220,7 +220,7 @@ go = { file = "kv.go", symbols = ["KV.GetMany"] }
 py = { files = ["python/src/opngw/kv.py", "python/src/opngw/aio.py"], symbols = ["KV.get_many", "AsyncKV.get_many"] }
 rs = { file = "rust/src/kv.rs", symbols = ["Kv.get_many"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { file = "java/sdk/src/main/java/com/opngw/sdk/Kv.java", symbols = ["Kv.getMany"] }
 
 [features.kv-put-delete-list]
 description = "put with expiration, expirationTtl and metadata; delete; list with prefix and cursor"
@@ -229,7 +229,7 @@ go = { file = "kv.go", symbols = ["KV.Put", "KV.Delete", "KV.List", "KVPutOption
 py = { file = "python/src/opngw/kv.py", symbols = ["KV.put", "KV.delete", "KV.list", "KVList", "KVKey"] }
 rs = { file = "rust/src/kv.rs", symbols = ["Kv.put", "Kv.delete", "Kv.list", "PutOptions", "ListOptions", "KvList", "KvKey"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Kv.java", "java/sdk/src/main/java/com/opngw/sdk/KvPutOptions.java", "java/sdk/src/main/java/com/opngw/sdk/KvListOptions.java", "java/sdk/src/main/java/com/opngw/sdk/KvList.java", "java/sdk/src/main/java/com/opngw/sdk/KvKey.java"], symbols = ["Kv.put", "Kv.delete", "Kv.list", "KvPutOptions", "KvPutOptions.expirationTtl", "KvPutOptions.withMetadata", "KvListOptions", "KvList", "KvKey"] }
 
 # --- queues -------------------------------------------------------------------------------------
 
@@ -240,7 +240,7 @@ go = { file = "queue.go", symbols = ["Queue.Send", "Queue.SendBatch", "QueueMess
 py = { file = "python/src/opngw/queue.py", symbols = ["Queue.send", "Queue.send_batch", "QueueMessage"] }
 rs = { file = "rust/src/queue.rs", symbols = ["Queue.send", "Queue.send_json", "Queue.send_batch", "QueueMessage", "MessageBody"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Queue.java", "java/sdk/src/main/java/com/opngw/sdk/QueueMessage.java"], symbols = ["Queue.send", "Queue.sendBatch", "QueueMessage", "QueueMessage.delay"] }
 
 [features.queue-pull]
 description = "Pull consumers: pull with visibility timeout, ack and retry by lease"
@@ -249,7 +249,7 @@ go = { file = "queue.go", symbols = ["Queue.Pull", "Queue.Ack", "PullOptions", "
 py = { file = "python/src/opngw/queue.py", symbols = ["Queue.pull", "Queue.ack", "Retry"] }
 rs = { file = "rust/src/queue.rs", symbols = ["Queue.pull", "Queue.ack", "PullOptions", "Retry"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Queue.java", "java/sdk/src/main/java/com/opngw/sdk/QueuePullOptions.java", "java/sdk/src/main/java/com/opngw/sdk/Retry.java", "java/sdk/src/main/java/com/opngw/sdk/QueueAckResult.java", "java/sdk/src/main/java/com/opngw/sdk/Message.java"], symbols = ["Queue.pull", "Queue.ack", "QueuePullOptions", "Retry", "QueueAckResult", "Message.leaseId"] }
 
 [features.queue-consumer]
 description = "Push consumers: a MessageBatch with ack/retry per message, ackAll/retryAll, and the consumer's answer"
@@ -258,7 +258,7 @@ go = { file = "queue.go", symbols = ["NewMessageBatch", "MessageBatch.AckAll", "
 py = { file = "python/src/opngw/queue.py", symbols = ["MessageBatch.from_json", "MessageBatch.ack_all", "MessageBatch.retry_all", "MessageBatch.answer", "Message.ack", "Message.retry"] }
 rs = { file = "rust/src/queue.rs", symbols = ["MessageBatch.from_json", "MessageBatch.ack_all", "MessageBatch.retry_all", "MessageBatch.answer", "Message.ack", "Message.retry", "Message.retry_after", "Message"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/MessageBatch.java", "java/sdk/src/main/java/com/opngw/sdk/Message.java", "java/sdk/src/main/java/com/opngw/sdk/QueueAnswer.java", "java/sdk/src/main/java/com/opngw/sdk/QueueRetry.java"], symbols = ["MessageBatch.fromJson", "MessageBatch.ackAll", "MessageBatch.retryAll", "MessageBatch.answer", "Message.ack", "Message.retry", "Message", "QueueAnswer", "QueueRetry"] }
 
 # --- workflow bindings --------------------------------------------------------------------------
 
@@ -409,7 +409,7 @@ go = { file = "service.go", symbols = ["Service.Do", "Service.RoundTrip", "Servi
 py = { file = "python/src/opngw/service.py", symbols = ["Service.fetch", "ServiceResponse"] }
 rs = { file = "rust/src/service.rs", symbols = ["Service.fetch"] }
 cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
-java = { gap = "not yet in the Java SDK", known = "java-in-progress" }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Service.java", "java/sdk/src/main/java/com/opngw/sdk/ServiceResponse.java"], symbols = ["Service.fetch", "ServiceResponse"] }
 
 # --- Durable Objects ----------------------------------------------------------------------------
 

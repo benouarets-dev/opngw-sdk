@@ -232,6 +232,58 @@ public final class Env implements AutoCloseable {
     return binding(name, Kind.SQLITE, SQLite.class, c -> new SQLite(this, name, c));
   }
 
+  /**
+   * The bucket binding of that name (like R2).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a bucket binding
+   */
+  public Bucket bucket(String name) {
+    return binding(name, Kind.BUCKET, Bucket.class, c -> new Bucket(this, name, c));
+  }
+
+  /**
+   * The PostgreSQL binding of that name (like Hyperdrive).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a PostgreSQL binding
+   * @throws ConfigurationException when its {@code connectionString} is not one
+   */
+  public Postgres postgres(String name) {
+    return binding(name, Kind.POSTGRES, Postgres.class, c -> new Postgres(this, name, c));
+  }
+
+  /**
+   * The KV namespace of that name (like Workers KV).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a KV namespace
+   */
+  public Kv kv(String name) {
+    return binding(name, Kind.KV, Kv.class, c -> new Kv(this, name, c));
+  }
+
+  /**
+   * The queue of that name (like Cloudflare Queues).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a queue
+   */
+  public Queue queue(String name) {
+    return binding(name, Kind.QUEUE, Queue.class, c -> new Queue(this, name, c));
+  }
+
+  /**
+   * The service binding of that name (like a Workers service binding).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a service binding
+   * @throws ConfigurationException when its {@code target} is not an absolute URL
+   */
+  public Service service(String name) {
+    return binding(name, Kind.SERVICE, Service.class, c -> new Service(this, name, c));
+  }
+
   /** Builds an {@link Env}. */
   public static final class Builder {
     private String url;

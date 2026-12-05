@@ -3,7 +3,9 @@ package com.opngw.sdk.internal;
 import com.opngw.sdk.json.Json;
 import com.opngw.sdk.json.JsonValue;
 import java.net.http.HttpRequest;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -14,7 +16,7 @@ public final class Call {
   private final String method;
   private final String url;
   private String binding;
-  private final Map<String, String> headers = new LinkedHashMap<>();
+  private final Map<String, List<String>> headers = new LinkedHashMap<>();
   private HttpRequest.BodyPublisher body;
   private boolean sqlite;
   private boolean object;
@@ -33,9 +35,17 @@ public final class Call {
     return this;
   }
 
-  /** Sets a header. */
+  /** Sets a header (replacing the values set under that exact name). */
   public Call header(String name, String value) {
-    headers.put(name, value);
+    List<String> values = new ArrayList<>();
+    values.add(value);
+    headers.put(name, values);
+    return this;
+  }
+
+  /** Adds a value to a header. */
+  public Call addHeader(String name, String value) {
+    headers.computeIfAbsent(name, k -> new ArrayList<>()).add(value);
     return this;
   }
 
@@ -53,7 +63,7 @@ public final class Call {
 
   /** A JSON body with {@code Content-Type: application/json}. */
   public Call json(JsonValue value) {
-    headers.put("Content-Type", "application/json");
+    header("Content-Type", "application/json");
     return body(Json.writeBytes(value));
   }
 
@@ -97,7 +107,7 @@ public final class Call {
   }
 
   /** The headers set on the call. */
-  public Map<String, String> headers() {
+  public Map<String, List<String>> headers() {
     return headers;
   }
 

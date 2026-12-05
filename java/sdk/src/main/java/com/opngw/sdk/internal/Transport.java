@@ -20,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -92,8 +93,10 @@ public final class Transport implements AutoCloseable {
     HttpRequest.BodyPublisher body = call.bodyPublisher();
     b.method(call.method(), body == null ? HttpRequest.BodyPublishers.noBody() : body);
     try {
-      for (Map.Entry<String, String> h : call.headers().entrySet()) {
-        b.header(h.getKey(), h.getValue());
+      for (Map.Entry<String, List<String>> h : call.headers().entrySet()) {
+        for (String value : h.getValue()) {
+          b.header(h.getKey(), value);
+        }
       }
     } catch (IllegalArgumentException e) {
       throw Errors.invalid(call.binding(), "cannot build the request: " + e.getMessage());

@@ -64,6 +64,114 @@ try (Env env = Env.fromEnv()) { // OPNGW_BINDINGS_URL and OPNGW_BINDINGS, inject
   `row.getBigInteger`, `row.get(column, type)` and record mapping read them exactly.
   `first()` returns an empty `Optional` without rows, `first(column)` `null`.
 
+## Buckets (R2)
+
+```java
+Bucket files = env.bucket("files");
+BucketObject stored = files.put("receipts/1.pdf", RequestBody.of(Path.of("1.pdf")),
+    BucketPutOptions.defaults()
+        .withHttpMetadata(HttpMetadata.none().withContentType("application/pdf"))
+        .withCustomMetadata(Map.of("owner", "ada"))
+        .withIfNoneMatch("*")); // R2's onlyIf: PreconditionFailedException when it does not hold
+try (BucketObjectBody obj = files.get("receipts/1.pdf",
+    BucketGetOptions.defaults().withRange(BucketRange.of(0, 1024)).withIfMatch(stored.etag()))) {
+  obj.body().transferTo(out); // streamed; close it (try-with-resources) when done
+}
+BucketObject head = files.head("receipts/1.pdf"); // ObjectNotFoundException when missing
+files.listAll(BucketListOptions.defaults().withPrefix("receipts/")).forEach(o -> ...); // lazy Stream
+files.delete("a", "b");
+```
+
+- **Reads:** `get` streams the body (`body()`, `bytes()`, `text()`, `json()`); `BucketRange.of`,
+  `from` and `suffix` read part of it (`range()`; `RangeNotSatisfiableException` with the
+  object's `size()`). Conditions: `withIfMatch` / `withUploadedBefore` →
+  `PreconditionFailedException`, `withIfNoneMatch` / `withUploadedAfter` → `NotModifiedException`.
+- **Uploads:** `RequestBody.of(byte[] | String | Path | InputStream[, length])` (or a JDK
+  `BodyPublisher`); a stream without a length goes chunked and the proxy stores a long body in
+  parts of 8 MiB (a multipart upload). A conditional upload sends `Expect: 100-continue`, so a
+  failed condition is answered before the body is sent. Keys (1–1024 bytes of UTF-8) and custom
+  metadata (HTTP token names, printable ASCII values, 2 KiB together) are checked before a call.
+- **Pages:** `list` returns a `BucketListing` (`objects`, `delimitedPrefixes`, `truncated`,
+  `cursor`); `listAll` fetches page after page as the stream is read.
+- **Versions** (opngw ADR-0107): `versionId()` on get, head and put;
+  `BucketGetOptions.withVersionId`, `headVersion`, `deleteVersion`, `listVersions` (by key,
+  newest first, `BucketObjectVersion` with `latest` and `deleteMarker`).
+
+## KV (Workers KV)
+
+```java
+Kv config = env.kv("config");
+config.put("flags", "{\"beta\": true}", KvPutOptions.defaults()
+    .withExpirationTtl(Duration.ofHours(1)).withMetadata(Map.of("v", 2)));
+KvValue flags = config.get("flags"); // KeyNotFoundException when missing or expired
+JsonValue tree = flags.json(); // also text(), bytes(), stream(), json(Type.class), metadata()
+Map<String, KvValue> many = config.getMany(List.of("a", "b")); // up to 100, missing → null
+KvList page = config.list(KvListOptions.defaults().withPrefix("user/").withLimit(100));
+```
+
+`KvGetOptions.withCacheTtl` (at least 30 s) lets the runner's proxy cache a read; without it
+reads are strongly consistent. Keys (1–512 bytes, no NUL), values (2 MiB) and metadata (1024
+bytes of JSON) are checked before a call; expirations must lie at least 60 s ahead.
+
+## Queues (Cloudflare Queues)
+
+```java
+Queue jobs = env.queue("jobs");
+String id = jobs.send(Map.of("order", 7)); // json; byte[] is sent as bytes
+jobs.sendBatch(List.of(QueueMessage.text("zwei"), QueueMessage.bytes(data),
+    QueueMessage.json(4).withDelay(Duration.ofHours(1))));
+
+// Pull consumers: leases, acknowledged or retried.
+List<Message> pulled = jobs.pull(QueuePullOptions.defaults().withBatchSize(10));
+jobs.ack(List.of(pulled.get(0).leaseId()), List.of(Retry.of(pulled.get(1).leaseId(), Duration.ofMinutes(1))));
+
+// Push consumers: the body of POST /.opngw/v1/queue.
+MessageBatch batch = MessageBatch.fromJson(body);
+batch.messages().forEach(m -> { if (handle(m.body())) m.ack(); else m.retry(Duration.ofSeconds(30)); });
+JsonObject answer = batch.answer(null).toJson(); // batch.answer(error) after a failure
+```
+
+A message has at most 128 KiB, a batch 100 messages and 256 KiB, a delay 12 hours; the SDK
+checks them before a call. In a batch the first decision per message wins; undecided messages
+are acknowledged after the handler returned and retried after it failed.
+
+## Service bindings
+
+```java
+Service payments = env.service("payments");
+try (ServiceResponse res = payments.fetch(HttpRequest.newBuilder(URI.create("http://payments/charges"))
+    .POST(HttpRequest.BodyPublishers.ofString("{\"amount\":7}"))
+    .header("content-type", "application/json").build())) {
+  int status = res.status(); // the target's answer as it is, error statuses included
+  JsonValue body = res.json();
+}
+ServiceResponse page = payments.fetch("http://payments/status");
+```
+
+Only the path and query of the URL count. Failures of the binding itself throw
+(`BindingNotFoundException`, `WrongKindException`, `UnavailableException` when no instance of the
+target became ready within 30 s); `BindingConfig.builder(Kind.SERVICE).target(url)` sends to a
+local server instead.
+
+## PostgreSQL (Hyperdrive)
+
+```java
+Postgres db = env.postgres("db");
+try (Connection conn = db.connect()) { // org.postgresql:postgresql on the class path
+  ...
+}
+ConnInfo owner = db.info(Postgres.Role.OWNER); // for migrations
+String url = owner.jdbcUrl(); // jdbc:postgresql://…?sslmode=disable&prepareThreshold=0
+Properties credentials = owner.jdbcProperties();
+String libpq = owner.connectionString(); // postgres://user:password@host:port/database
+```
+
+No driver is bundled. The application role's values come from `OPNGW_BINDINGS` and
+`OPNGW_BINDING_<NAME>_PASSWORD` without a call (always so for an own instance); the owner role and
+standalone databases ask the proxy once per role. The proxy pools by transaction, so `jdbcUrl()`
+turns off named server-side prepared statements (`prepareThreshold=0`). `ConnInfo.parse` reads a
+`postgres://` URL; a `connectionString` in `OPNGW_BINDINGS` reaches a server directly.
+
 ## Errors
 
 Every error of a call is an unchecked `OpngwException` with `code()`, `message()`, `status()`
