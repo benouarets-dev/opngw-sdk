@@ -55,6 +55,7 @@ async fn realtime_calls_below_the_binding() {
         .unwrap();
     rtc.renegotiate("s1", "answer", "v=0").await.unwrap();
     rtc.close_tracks("s1", &json!({})).await.unwrap();
+    rtc.new_data_channels("s1", &json!({})).await.unwrap();
     rtc.update_tracks("s1", &json!({})).await.unwrap();
     rtc.get_session("s1").await.unwrap();
     rtc.create_meeting("Standup").await.unwrap();
@@ -72,6 +73,7 @@ async fn realtime_calls_below_the_binding() {
             "POST /v1/realtime/rtc/sfu/sessions/s1/tracks/new",
             "PUT /v1/realtime/rtc/sfu/sessions/s1/renegotiate",
             "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/close",
+            "POST /v1/realtime/rtc/sfu/sessions/s1/datachannels/new",
             "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/update",
             "GET /v1/realtime/rtc/sfu/sessions/s1",
             "POST /v1/realtime/rtc/meetings",

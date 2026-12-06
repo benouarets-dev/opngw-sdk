@@ -90,6 +90,15 @@ public final class RealtimeBinding {
     return call("PUT", "sfu/sessions/" + seg(sessionId) + "/tracks/close", body);
   }
 
+  /**
+   * Cloudflare's {@code datachannels/new}: publish ({@code location: "local"}) or subscribe
+   * ({@code location: "remote"}, {@code sessionId}); clients open each with {@code negotiated} and
+   * the answer's {@code id}.
+   */
+  public JsonObject newDataChannels(String sessionId, Map<String, ?> body) {
+    return call("POST", "sfu/sessions/" + seg(sessionId) + "/datachannels/new", body);
+  }
+
   /** The preferred simulcast layer of pulled tracks. */
   public JsonObject updateTracks(String sessionId, Map<String, ?> body) {
     return call("PUT", "sfu/sessions/" + seg(sessionId) + "/tracks/update", body);

@@ -42,6 +42,7 @@ describe("realtime binding", () => {
     await rtc.newTracks("s/1", { tracks: [] })
     await rtc.renegotiate("s1", { type: "answer", sdp: "v=0" })
     await rtc.closeTracks("s1", { tracks: [{ mid: "0" }] })
+    await rtc.newDataChannels("s1", { dataChannels: [{ location: "local", dataChannelName: "chat" }] })
     await rtc.updateTracks("s1", { tracks: [] })
     await rtc.getSession("s1")
     await rtc.createMeeting({ title: "Standup" })
@@ -55,6 +56,7 @@ describe("realtime binding", () => {
       "POST /v1/realtime/rtc/sfu/sessions/s%2F1/tracks/new",
       "PUT /v1/realtime/rtc/sfu/sessions/s1/renegotiate",
       "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/close",
+      "POST /v1/realtime/rtc/sfu/sessions/s1/datachannels/new",
       "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/update",
       "GET /v1/realtime/rtc/sfu/sessions/s1",
       "POST /v1/realtime/rtc/meetings",
