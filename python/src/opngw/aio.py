@@ -813,6 +813,9 @@ class AsyncRealtimeBinding:
     async def close_tracks(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return await _thread(self.sync.close_tracks, session_id, body)
 
+    async def new_data_channels(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return await _thread(self.sync.new_data_channels, session_id, body)
+
     async def update_tracks(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return await _thread(self.sync.update_tracks, session_id, body)
 

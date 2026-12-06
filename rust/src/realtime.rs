@@ -110,6 +110,13 @@ impl RealtimeBinding {
         self.call(Method::PUT, &path, Some(body)).await
     }
 
+    /// Cloudflare's `datachannels/new`: publish (`location: "local"`) or subscribe
+    /// (`location: "remote"`, `sessionId`); clients open each with `negotiated` and the `id`.
+    pub async fn new_data_channels(&self, session_id: &str, body: &Json) -> Result<Json> {
+        let path = format!("sfu/sessions/{}/datachannels/new", seg(session_id));
+        self.call(Method::POST, &path, Some(body)).await
+    }
+
     /// The preferred simulcast layer of pulled tracks.
     pub async fn update_tracks(&self, session_id: &str, body: &Json) -> Result<Json> {
         let path = format!("sfu/sessions/{}/tracks/update", seg(session_id));

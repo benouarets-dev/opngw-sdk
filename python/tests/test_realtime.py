@@ -31,6 +31,7 @@ def test_calls(proxy: FakeProxy) -> None:
     rtc.new_tracks("s1", {"tracks": []})
     rtc.renegotiate("s1", "answer", "v=0")
     rtc.close_tracks("s1", {"tracks": []})
+    rtc.new_data_channels("s1", {"dataChannels": []})
     rtc.update_tracks("s1", {"tracks": []})
     rtc.get_session("s1")
     rtc.create_meeting(title="Standup")
@@ -44,6 +45,7 @@ def test_calls(proxy: FakeProxy) -> None:
         "POST /v1/realtime/rtc/sfu/sessions/s1/tracks/new",
         "PUT /v1/realtime/rtc/sfu/sessions/s1/renegotiate",
         "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/close",
+        "POST /v1/realtime/rtc/sfu/sessions/s1/datachannels/new",
         "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/update",
         "GET /v1/realtime/rtc/sfu/sessions/s1",
         "POST /v1/realtime/rtc/meetings",

@@ -72,6 +72,11 @@ class RealtimeBinding:
         """Cloudflare's ``tracks/close``."""
         return self.call("PUT", f"sfu/sessions/{_seg(session_id)}/tracks/close", body)
 
+    def new_data_channels(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Cloudflare's ``datachannels/new``: publish (``location: "local"``) or subscribe
+        (``location: "remote"``, ``sessionId``); open each with ``negotiated`` and the ``id``."""
+        return self.call("POST", f"sfu/sessions/{_seg(session_id)}/datachannels/new", body)
+
     def update_tracks(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """The preferred simulcast layer of pulled tracks."""
         return self.call("PUT", f"sfu/sessions/{_seg(session_id)}/tracks/update", body)

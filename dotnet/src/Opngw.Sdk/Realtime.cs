@@ -58,6 +58,12 @@ public sealed class RealtimeBinding
     public Task<JsonObject> CloseTracksAsync(string sessionId, JsonObject body, CancellationToken cancellationToken = default) =>
         CallAsync(HttpMethod.Put, $"sfu/sessions/{Seg(sessionId)}/tracks/close", body, cancellationToken);
 
+    /// <summary>Cloudflare's <c>datachannels/new</c>: publish (<c>location: "local"</c>) or subscribe
+    /// (<c>location: "remote"</c>, <c>sessionId</c>); clients open each with <c>negotiated</c> and the
+    /// answer's <c>id</c>.</summary>
+    public Task<JsonObject> NewDataChannelsAsync(string sessionId, JsonObject body, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Post, $"sfu/sessions/{Seg(sessionId)}/datachannels/new", body, cancellationToken);
+
     /// <summary>The preferred simulcast layer of pulled tracks.</summary>
     public Task<JsonObject> UpdateTracksAsync(string sessionId, JsonObject body, CancellationToken cancellationToken = default) =>
         CallAsync(HttpMethod.Put, $"sfu/sessions/{Seg(sessionId)}/tracks/update", body, cancellationToken);

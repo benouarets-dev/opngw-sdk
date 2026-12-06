@@ -122,6 +122,13 @@ func (b *RealtimeBinding) CloseTracks(ctx context.Context, sessionID string, bod
 	return b.Call(ctx, http.MethodPut, "sfu/sessions/"+seg(sessionID)+"/tracks/close", body)
 }
 
+// NewDataChannels is Cloudflare's datachannels/new: publish a channel ({location: "local",
+// dataChannelName}) or subscribe to another session's ({location: "remote", sessionId,
+// dataChannelName}); clients open each with negotiated: true and the answer's id.
+func (b *RealtimeBinding) NewDataChannels(ctx context.Context, sessionID string, body map[string]any) (map[string]any, error) {
+	return b.Call(ctx, http.MethodPost, "sfu/sessions/"+seg(sessionID)+"/datachannels/new", body)
+}
+
 // UpdateTracks sets the preferred simulcast layer of pulled tracks.
 func (b *RealtimeBinding) UpdateTracks(ctx context.Context, sessionID string, body map[string]any) (map[string]any, error) {
 	return b.Call(ctx, http.MethodPut, "sfu/sessions/"+seg(sessionID)+"/tracks/update", body)

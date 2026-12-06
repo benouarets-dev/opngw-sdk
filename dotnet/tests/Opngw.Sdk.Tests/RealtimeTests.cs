@@ -18,6 +18,7 @@ public class RealtimeTests
         await rtc.NewTracksAsync("s1", new JsonObject { ["tracks"] = new JsonArray() });
         await rtc.RenegotiateAsync("s1", "answer", "v=0");
         await rtc.CloseTracksAsync("s1", []);
+        await rtc.NewDataChannelsAsync("s1", []);
         await rtc.UpdateTracksAsync("s1", []);
         await rtc.GetSessionAsync("s1");
         await rtc.CreateMeetingAsync("Standup");
@@ -32,6 +33,7 @@ public class RealtimeTests
                 "POST /v1/realtime/rtc/sfu/sessions/s1/tracks/new",
                 "PUT /v1/realtime/rtc/sfu/sessions/s1/renegotiate",
                 "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/close",
+                "POST /v1/realtime/rtc/sfu/sessions/s1/datachannels/new",
                 "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/update",
                 "GET /v1/realtime/rtc/sfu/sessions/s1",
                 "POST /v1/realtime/rtc/meetings",

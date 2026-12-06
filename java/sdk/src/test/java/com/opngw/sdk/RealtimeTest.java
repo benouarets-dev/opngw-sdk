@@ -26,6 +26,7 @@ class RealtimeTest {
       rtc.newTracks("s1", Map.of("tracks", List.of()));
       rtc.renegotiate("s1", "answer", "v=0");
       rtc.closeTracks("s1", Map.of());
+      rtc.newDataChannels("s1", Map.of());
       rtc.updateTracks("s1", Map.of());
       rtc.getSession("s1");
       rtc.createMeeting("Standup");
@@ -40,6 +41,7 @@ class RealtimeTest {
               "POST /v1/realtime/rtc/sfu/sessions/s1/tracks/new",
               "PUT /v1/realtime/rtc/sfu/sessions/s1/renegotiate",
               "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/close",
+              "POST /v1/realtime/rtc/sfu/sessions/s1/datachannels/new",
               "PUT /v1/realtime/rtc/sfu/sessions/s1/tracks/update",
               "GET /v1/realtime/rtc/sfu/sessions/s1",
               "POST /v1/realtime/rtc/meetings",
