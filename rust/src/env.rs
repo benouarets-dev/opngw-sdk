@@ -15,16 +15,18 @@ use crate::email_binding::EmailBinding;
 use crate::error::{Error, ErrorKind, Result};
 use crate::images::ImagesBinding;
 use crate::kv::Kv;
+use crate::media::MediaBinding;
 use crate::postgres::{ConnInfo, Postgres};
 use crate::queue::Queue;
 use crate::rpc::{Call, Transport, decode_json, send_ok};
 use crate::service::Service;
 use crate::sqlite::Sqlite;
+use crate::stream::StreamBinding;
 use crate::vectorize::VectorizeIndex;
 use crate::workflow_binding::WorkflowBinding;
 
 /// The kinds of bindings this SDK knows; a newer runner may send others.
-pub const KINDS: [&str; 12] = [
+pub const KINDS: [&str; 14] = [
     "sqlite",
     "bucket",
     "postgres",
@@ -37,6 +39,8 @@ pub const KINDS: [&str; 12] = [
     "vectorize",
     "images",
     "browser",
+    "stream",
+    "media",
 ];
 
 /// How one binding is reached: an entry of `OPNGW_BINDINGS`.
@@ -47,7 +51,7 @@ pub const KINDS: [&str; 12] = [
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct BindingConfig {
     /// `sqlite`, `bucket`, `postgres`, `service`, `kv`, `queue`, `workflow`, `durable_object`,
-    /// `email`, `vectorize`, `images`, `browser`.
+    /// `email`, `vectorize`, `images`, `browser`, `stream`, `media`.
     pub kind: String,
     /// Overrides the bindings RPC endpoint (`OPNGW_BINDINGS_URL`) for this binding.
     pub url: Option<String>,
@@ -540,6 +544,24 @@ impl Env {
             self.clone(),
             name,
             self.binding(name, "browser")?,
+        ))
+    }
+
+    /// The stream binding of that name (opngw ADR-0131 §7, like Cloudflare's `stream` binding).
+    pub fn stream(&self, name: &str) -> Result<StreamBinding> {
+        Ok(StreamBinding::new(
+            self.clone(),
+            name,
+            self.binding(name, "stream")?,
+        ))
+    }
+
+    /// The media binding of that name (opngw ADR-0131 §7, like Cloudflare's `media` binding).
+    pub fn media(&self, name: &str) -> Result<MediaBinding> {
+        Ok(MediaBinding::new(
+            self.clone(),
+            name,
+            self.binding(name, "media")?,
         ))
     }
 

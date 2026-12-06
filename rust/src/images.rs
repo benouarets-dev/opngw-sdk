@@ -316,7 +316,8 @@ impl ImageTransformer {
     }
 }
 
-fn boundary() -> String {
+/// A multipart boundary unique within the process.
+pub(crate) fn boundary() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

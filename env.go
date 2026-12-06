@@ -33,6 +33,12 @@ const (
 	// KindBrowser is a headless browser binding like Cloudflare Browser Rendering (opngw
 	// ADR-0130): [Env.Browser].
 	KindBrowser Kind = "browser"
+	// KindStream is a video streaming binding like Cloudflare's stream binding (opngw ADR-0131
+	// §7): [Env.Stream].
+	KindStream Kind = "stream"
+	// KindMedia is a media transformations binding like Cloudflare's media binding (opngw
+	// ADR-0131 §7): [Env.Media].
+	KindMedia Kind = "media"
 	// KindDurableObject is a Durable Object namespace (opngw ADR-0091, ADR-0121):
 	// [Env.DurableObject].
 	KindDurableObject Kind = "durable_object"

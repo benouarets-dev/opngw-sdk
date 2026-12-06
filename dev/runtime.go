@@ -139,7 +139,7 @@ func (b *binding) queueSettings() queueSettings {
 // bucket with conditions, ranges, metadata and versions, KV with expiration, queues with
 // consumers, retries and dead-letter queues, a workflow engine, cron, service, PostgreSQL,
 // email, vector index and images bindings (images low fidelity: headers read, images passed
-// through), all behind a bindings RPC server, so the SDK in this process
+// through; browser, stream and media listed but answered 501 unsupported_in_dev), all behind a bindings RPC server, so the SDK in this process
 // ([Runtime.Env]), any other SDK, or a container (OPNGW_BINDINGS_URL from [Runtime.Environ]) uses
 // it unchanged.
 type Runtime struct {
@@ -252,8 +252,8 @@ func (r *Runtime) add(name string, b Binding) error {
 		}
 		nb.vectors = ix
 	case opngw.KindBucket, opngw.KindKV, opngw.KindQueue, opngw.KindService, opngw.KindPostgres, opngw.KindImages:
-	case opngw.KindBrowser:
-		// Listed for discovery; its calls answer 501 unsupported_in_dev (ADR-0130).
+	case opngw.KindBrowser, opngw.KindStream, opngw.KindMedia:
+		// Listed for discovery; their calls answer 501 unsupported_in_dev (ADR-0130, ADR-0131).
 	default:
 		return fmt.Errorf("dev: binding %s: kind %q is not served by the dev runtime", name, b.Kind)
 	}

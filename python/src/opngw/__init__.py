@@ -14,6 +14,7 @@ package speaks the bindings RPC (version 1) of opngw's ADR-0083 to the host's bi
     env.email("mail").send_raw("noreply@example.com", "a@example.com", mime_bytes)
     env.vectorize("docs").query(embedding, top_k=3, filter={"genre": "doc"})
     env.browser("browser").content({"url": "https://example.com"})
+    env.stream("STREAM").upload("https://example.com/talk.mp4")
 
 Every method has an ``async`` twin in :mod:`opngw.aio` (``opngw.aio.from_env()`` or
 ``env.aio``). :class:`Invocations` answers cron fires, queue batches, received mail and
@@ -119,6 +120,7 @@ from .invocations import (
     is_invocation,
 )
 from .kv import KV, KVKey, KVList, KVValue
+from .media import MediaBinding, MediaError, MediaResult, MediaTransformer
 from .postgres import (
     CLAIMS_SETTING,
     ConnInfo,
@@ -142,6 +144,31 @@ from .sqlite import (
     SQLiteValue,
     Statement,
     to_int,
+)
+from .stream import (
+    StreamAlreadyUploadedError,
+    StreamBadRequestError,
+    StreamBinding,
+    StreamCaption,
+    StreamCaptions,
+    StreamDirectUpload,
+    StreamDownload,
+    StreamDownloads,
+    StreamError,
+    StreamForbiddenError,
+    StreamInternalError,
+    StreamInvalidURLError,
+    StreamMaxFileSizeError,
+    StreamNotFoundError,
+    StreamQuotaReachedError,
+    StreamRateLimitedError,
+    StreamTooManyWatermarksError,
+    StreamVideo,
+    StreamVideoDownloads,
+    StreamVideoHandle,
+    StreamVideos,
+    StreamWatermark,
+    StreamWatermarks,
 )
 from .vectorize import (
     Vector,
@@ -245,6 +272,10 @@ __all__ = [
     "Kind",
     "Listing",
     "LiveView",
+    "MediaBinding",
+    "MediaError",
+    "MediaResult",
+    "MediaTransformer",
     "Message",
     "MessageBatch",
     "MessageNotFoundError",
@@ -291,6 +322,29 @@ __all__ = [
     "Step",
     "StepConfig",
     "StepEvent",
+    "StreamAlreadyUploadedError",
+    "StreamBadRequestError",
+    "StreamBinding",
+    "StreamCaption",
+    "StreamCaptions",
+    "StreamDirectUpload",
+    "StreamDownload",
+    "StreamDownloads",
+    "StreamError",
+    "StreamForbiddenError",
+    "StreamInternalError",
+    "StreamInvalidURLError",
+    "StreamMaxFileSizeError",
+    "StreamNotFoundError",
+    "StreamQuotaReachedError",
+    "StreamRateLimitedError",
+    "StreamTooManyWatermarksError",
+    "StreamVideo",
+    "StreamVideoDownloads",
+    "StreamVideoHandle",
+    "StreamVideos",
+    "StreamWatermark",
+    "StreamWatermarks",
     "TimeoutError",
     "TooLargeError",
     "UnavailableError",

@@ -17,10 +17,12 @@ from .durable_object import DurableObjectNamespace
 from .email_binding import EmailBinding
 from .images import ImagesBinding
 from .kv import KV
+from .media import MediaBinding
 from .postgres import Postgres, password_variable
 from .queue import Queue
 from .service import Service
 from .sqlite import SQLite
+from .stream import StreamBinding
 from .vectorize import VectorizeIndex
 from .workflow_binding import WorkflowBinding
 
@@ -50,6 +52,8 @@ Kind = Literal[
     "vectorize",
     "images",
     "browser",
+    "stream",
+    "media",
 ]
 """The kind of a binding. Other strings may come from a newer runner."""
 
@@ -66,6 +70,8 @@ KINDS: tuple[str, ...] = (
     "vectorize",
     "images",
     "browser",
+    "stream",
+    "media",
 )
 
 _B = TypeVar("_B")
@@ -333,6 +339,14 @@ class Env:
     def browser(self, name: str) -> Browser:
         """The headless browser of that name (like Cloudflare's browser binding, ADR-0130)."""
         return self._binding(name, "browser", lambda c: Browser(self, name, c))
+
+    def stream(self, name: str) -> StreamBinding:
+        """The stream binding of that name (like Cloudflare's ``stream`` binding, ADR-0131 §7)."""
+        return self._binding(name, "stream", lambda c: StreamBinding(self, name, c))
+
+    def media(self, name: str) -> MediaBinding:
+        """The media binding of that name (like Cloudflare's ``media`` binding, ADR-0131 §7)."""
+        return self._binding(name, "media", lambda c: MediaBinding(self, name, c))
 
     def service(self, name: str) -> Service:
         """The service binding of that name (like a Workers service binding)."""

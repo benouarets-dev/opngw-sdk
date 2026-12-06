@@ -4,7 +4,8 @@ Bindings to the data services of an application's environment on [opngw](https:/
 SQLite (like D1), buckets (like R2), PostgreSQL (like Hyperdrive), KV (like Workers KV), queues
 (like Cloudflare Queues), workflows (like Cloudflare Workflows), email sending (like Cloudflare's
 `send_email`), vector indexes (like Cloudflare Vectorize), image transformations (like
-Cloudflare's images binding), headless browsers (like Browser Rendering), service bindings, and
+Cloudflare's images binding), videos and media transformations (like Cloudflare's stream and
+media bindings), headless browsers (like Browser Rendering), service bindings, and
 the
 invocations opngw sends to a component (cron fires, queue batches, received mail, workflow calls).
 
@@ -92,6 +93,17 @@ async fn demo() -> opngw::Result<()> {
     let mut resize = opngw::ImageTransform::new();
     resize.insert("width".into(), 200.into());
     let thumb = images.input(bytes.clone()).transform(resize).output(&opngw::ImageOutput::new("webp")).await?;
+
+    // Videos and media, like Cloudflare's stream and media bindings (ADR-0131 §7); stream
+    // failures are ErrorKind::Stream with err.stream_error_name() (BadRequestError, …) and
+    // err.stream_code(), media refusals ErrorKind::Media with err.media_code().
+    let stream = env.stream("STREAM")?;
+    let video = stream.upload("https://example.com/talk.mp4", &Default::default()).await?;
+    let token = stream.video(&video.id).generate_token(&Default::default()).await?;
+    let frame = env.media("MEDIA")?
+        .input(bytes.clone())
+        .output(&opngw::MediaOutput::mode("frame").time("5s").format("jpg"))
+        .await?;
 
     // Headless Chromium, like Cloudflare Browser Rendering (ADR-0130).
     let web = env.browser("browser")?;
@@ -228,7 +240,8 @@ tx.commit().await?;
   KV with expiration, queues with consumers and dead-letter queues, a workflow engine, cron,
   service and PostgreSQL bindings, email bindings with the manifest's sender and recipient
   policy that keep each message as `<dir>/email/<binding>/<id>.eml`, vector indexes like
-  Vectorize, images bindings (low fidelity: headers read, images passed through) — behind a
+  Vectorize, images bindings (low fidelity: headers read, images passed through), stream and
+  media bindings (low fidelity: listed, every call `501 unsupported_in_dev`) — behind a
   bindings RPC server: `runtime.env()` for this
   process, `runtime.environ()` for another SDK or a container. On a virtual `Clock`,
   `runtime.drain(0)` runs sleeps, retries and delayed messages to their end in milliseconds; the

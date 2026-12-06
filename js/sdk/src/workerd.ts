@@ -13,6 +13,8 @@ import { ConfigurationError, UnsupportedError } from "./errors.js"
 import { KvNamespace } from "./kv.js"
 import { VectorizeIndex } from "./vectorize.js"
 import { ImagesBinding } from "./images.js"
+import { StreamBinding } from "./stream.js"
+import { MediaBinding } from "./media.js"
 import { PostgresBinding, type PostgresConnectionInfo } from "./postgres.js"
 import { QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
@@ -205,6 +207,29 @@ export function browser(env: WrappedEnv): WorkerdBrowser {
       throw unsupportedInOpngw("devtools")
     },
   }
+}
+
+/**
+ * `kind: stream` (opngw ADR-0131 §7): `env.<name>.video(id).details()`, `upload(url)`,
+ * `createDirectUpload(…)`, `videos.list()` and `watermarks` like Cloudflare's stream binding.
+ */
+export function stream(env: WrappedEnv): StreamBinding {
+  const rpc = rpcOf(env)
+  return new StreamBinding(env.name, {
+    call: (method, path, body, contentType) =>
+      rpc.streamCall(env.name, method, path, body, contentType),
+  })
+}
+
+/**
+ * `kind: media` (opngw ADR-0131 §7): `env.<name>.input(stream).transform(…).output(…)` like
+ * Cloudflare's media binding.
+ */
+export function media(env: WrappedEnv): MediaBinding {
+  const rpc = rpcOf(env)
+  return new MediaBinding(env.name, {
+    transform: (options, input) => rpc.mediaTransform(env.name, options, input),
+  })
 }
 
 /** `kind: queue` (opngw ADR-0090): `env.<name>.send(body)` like Cloudflare Queues. */

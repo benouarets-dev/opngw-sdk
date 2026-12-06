@@ -8,7 +8,8 @@ differ. The whole contract lives in one place per SDK: `js/sdk/src/transport.ts`
 errors) with one module per binding (`sqlite.py`, `bucket.py`, …) for Python;
 `rust/src/rpc.rs` (HTTP and errors) with one module per binding for Rust. KV and queues
 are ADR-0090's additions within v1, workflow bindings ADR-0091's, email bindings ADR-0108's
-(§8), vector indexes ADR-0126's (§5), images ADR-0131's (§2); Durable Objects (ADR-0091)
+(§8), vector indexes ADR-0126's (§5), images ADR-0131's (§2), stream and media ADR-0131's
+(§7); Durable Objects (ADR-0091)
 are not part of it.
 
 ## Discovery
@@ -16,7 +17,7 @@ are not part of it.
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
   `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
   "queue" | "workflow" | "email" | "vectorize" | "images" |
-  "browser"}}`; a workflow entry also names its component:
+  "browser" | "stream" | "media"}}`; a workflow entry also names its component:
   `{"kind": "workflow", "workflow": "<component>"}`; a vector index carries its settings:
   `{"kind": "vectorize", "dimensions": <int> | null, "metric": "cosine" | "euclidean" |
   "dot-product"}`; a Durable Object namespace is `{"kind": "durable_object", "class_name",
@@ -367,6 +368,83 @@ no token and touch no tenant data.
 - Contract tests: the agent's test server does not serve images (the control plane does), so
   the SDKs test the calls against a fake proxy and the discovery checks ignore an optional
   `images` binding.
+
+## Stream and media (ADR-0131 §7)
+
+A `kind: stream` binding manages the environment's videos like Cloudflare's Workers `stream`
+binding; a `kind: media` binding transforms videos like Cloudflare's `media` binding. Their
+OPNGW_BINDINGS entries are `{"kind": "stream"}` and `{"kind": "media"}` (no settings). The
+runner's bindings proxy forwards the calls to the control plane: stream calls with the
+environment's stream token (the SDKs send none), media calls without one.
+
+Stream calls are below `/v1/stream/{name}/` (the name percent-encoded), JSON bodies up to 4 MiB:
+
+| SDK call | Request | Answer |
+|---|---|---|
+| `upload(url, params)` | `POST upload` `{"url", …params}` | the video |
+| `createDirectUpload(params)` | `POST direct_upload` (`maxDurationSeconds` required) | `{"uploadURL", "id", "watermark", "scheduledDeletion"}` |
+| `clip(id, {startTimeSeconds, endTimeSeconds, …})` | `POST clip` `{"id", …}` | the video |
+| `videos.list({limit, before, beforeComp, after, afterComp})` | `GET videos?…` (times RFC 3339, comparisons `eq`/`gt`/`gte`/`lt`/`lte`) | `[video]` |
+| `video(id).details()` / `update(params)` / `delete()` | `GET` / `POST` (JSON) / `DELETE videos/{id}` | the video / the video / `{}` |
+| `video(id).generateToken({signingKey: {id, pem}, expiresAt, notBefore, downloadable, accessRules, flags})` | `POST videos/{id}/token` | `{"token"}`; the SDKs answer the string |
+| `video(id).downloads.generate()` / `get()` / `delete()` | `POST {"type": "default"}` / `GET` / `DELETE videos/{id}/downloads` | `{"default"?: {"status", "url", "percentComplete"}}` |
+| `video(id).captions.upload(language, vtt)` | `PUT videos/{id}/captions/{language}` (`text/vtt` body) | `{"language", "label", "generated", "status"}` |
+| `video(id).captions.generate(language)` | `POST videos/{id}/captions/{language}/generate` | always `400 stream_bad_request` (no AI models) |
+| `video(id).captions.list(language?)` | `GET videos/{id}/captions[?language=]` | `[caption]` |
+| `video(id).captions.get(language)` | `GET videos/{id}/captions/{language}/vtt` | the WebVTT text (`text/vtt`) |
+| `video(id).captions.delete(language)` | `DELETE videos/{id}/captions/{language}` | `{}` |
+| `watermarks.generate(image, {name, opacity, padding, scale, position})` | `POST watermarks`, `multipart/form-data`: part `file` (the image) and one text part per parameter | the watermark |
+| `watermarks.list()` / `get(id)` / `delete(id)` | `GET watermarks` / `GET` / `DELETE watermarks/{id}` | `[watermark]` / the watermark / `{}` |
+
+- Parameters of upload, direct upload, clip and update are Cloudflare's: `allowedOrigins`,
+  `creator`, `meta`, `requireSignedURLs`, `scheduledDeletion`, `thumbnailTimestampPct`,
+  `maxDurationSeconds`, `expiry` (direct upload), `watermarkId` (upload, clip) or
+  `watermark: {"id"}` (direct upload). Token times are epoch seconds, milliseconds (a
+  JavaScript Date) or RFC 3339; the SDKs send a date as epoch milliseconds (TypeScript) or RFC
+  3339.
+- A video: `id`, `creator`, `meta`, `allowedOrigins`, `requireSignedURLs`, `scheduledDeletion`,
+  `created`, `modified`, `uploaded`, `thumbnail`, `thumbnailTimestampPct`, `preview`,
+  `hlsPlaybackUrl`, `dashPlaybackUrl`, `readyToStream`, `readyToStreamAt`, `status` (`state`,
+  `pctComplete`, `errorReasonCode`, `errorReasonText`), `duration`, `size`, `input` (`width`,
+  `height`), `maxDurationSeconds`, `maxSizeBytes`, `uploadExpiry`, `clippedFromId`, `watermark`
+  (`{"id"}` or null). A watermark: `id`, `name`, `size`, `width`, `height`, `opacity`,
+  `padding`, `scale`, `position`, `downloadedFrom`, `created`.
+- Errors: `{"error": {"code", "message", "status": <Cloudflare's number>}}` plus
+  `x-opngw-error`. The SDKs raise Cloudflare's stream errors, all a stream error with `code` =
+  the envelope's `status` (the HTTP status when it is missing) and `statusCode` = the HTTP
+  status: `stream_bad_request` → BadRequestError, `stream_not_found`, `binding_not_found` and
+  `unknown_call` → NotFoundError, `stream_forbidden` and `denied` → ForbiddenError,
+  `stream_rate_limited` → RateLimitedError, `stream_max_file_size` → MaxFileSizeError, anything
+  else → InternalError. QuotaReachedError, InvalidURLError, AlreadyUploadedError and
+  TooManyWatermarksError exist with Cloudflare's names but opngw rarely raises them.
+- Refused before a call with BadRequestError (10006, HTTP 400): a direct upload without
+  `maxDurationSeconds`, a watermark from a URL (upload the image instead) and a download type
+  other than `default`.
+
+Media: `POST /v1/media/{name}/transform`, `multipart/form-data` with part `options` (JSON
+`{"transform": {"width", "height", "fit"}, "output": {"mode", "time", "duration",
+"imageCount", "format", "audio"}}`) and part `input` (the video, at most 100 MB) → the output
+with its `content-type` (up to 120 s).
+
+- Checked before a call with Cloudflare's 9401: `width`/`height` integers 10–2000, `fit`
+  `contain`/`cover`/`scale-down`, `mode` `video` (the default)/`frame`/`spritesheet`/`audio`,
+  `format` `jpg`/`png` for frames and `m4a` for audio only, `audio: false` not in audio mode,
+  `imageCount` 1–100; an input over 100 MB is 9402. `time` and `duration` (`5s`, `2m`) are
+  checked by the control plane.
+- Errors: `{"error": {"code": "media_<n>", "message", "status": <n>}}` → a media error with the
+  numeric `code` (9401 options, 9402 too large, 9523 transformation failed or unavailable, …)
+  and the message; any other code is the RPC's usual error (`404 binding_not_found`, …). As on
+  Cloudflare an input is used once: a second `output()` on the same input is 9401.
+- SDK shape: `stream(name)` / `media(name)` (TypeScript), `Env.Stream` / `Env.Media` (Go, .NET),
+  `env.stream` / `env.media` (Python, Java), `Env::stream` / `Env::media` (Rust).
+  TypeScript's `StreamBinding` and `MediaBinding` are Cloudflare's shapes (ReadableStreams,
+  `MediaTransformationResult` with `media()`, `response()`, `contentType()`), and the workerd
+  entries `stream` and `media` make `env.<NAME>` the same objects in isolates.
+- Dev runtimes are low fidelity: they accept both kinds and answer every `/v1/stream/…` and
+  `/v1/media/…` call with `501 {"error": {"code": "unsupported_in_dev", …}}` (videos and media
+  jobs live on opngw's control plane; Cloudflare's local simulation is limited as well).
+- Contract tests: the agent's test server serves neither, so the SDKs test the calls against a
+  fake proxy and the discovery checks ignore optional `stream` and `media` bindings.
 
 ## Browsers (ADR-0130)
 

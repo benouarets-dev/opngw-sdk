@@ -3,7 +3,8 @@
 //! with consumers, retries and dead-letter queues, a workflow engine, cron, service and
 //! PostgreSQL bindings, email bindings that keep their messages as `.eml` files, vector indexes
 //! like Vectorize (exhaustive search), images bindings (low fidelity: headers read, images
-//! passed through), all behind a bindings RPC server (version 1), so the SDK
+//! passed through), browser, stream and media bindings listed (their calls answer 501
+//! `unsupported_in_dev`), all behind a bindings RPC server (version 1), so the SDK
 //! in this process ([`Runtime::env`]), any other SDK, or a container ([`Runtime::environ`]) uses
 //! it unchanged.
 //!

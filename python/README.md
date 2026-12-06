@@ -65,6 +65,14 @@ images = env.images("IMAGES")  # like Cloudflare's images binding (ADR-0131)
 images.info(data)  # ImageInfo(format="image/png", file_size=…, width=…, height=…)
 thumb = images.input(data).transform({"width": 200, "fit": "cover"}).output("webp", quality=80)
 thumb.content_type(), thumb.image()  # opngw.ImagesError carries Cloudflare's code (9401, …)
+
+stream = env.stream("STREAM")  # like Cloudflare's stream binding (ADR-0131 §7)
+video = stream.upload("https://example.com/talk.mp4", meta={"name": "Talk"})
+direct = stream.create_direct_upload(max_duration_seconds=600)  # direct["uploadURL"] for a client
+token = stream.video(video["id"]).generate_token()  # details, update, downloads, captions
+stream.watermarks.generate(logo_png, name="logo")  # errors: opngw.StreamError subclasses
+frame = env.media("MEDIA").input(data).transform(width=640).output(mode="frame", format="jpg")
+frame.content_type(), frame.media()  # opngw.MediaError carries Cloudflare's code (9401, 9402, …)
 docs.describe().vector_count
 
 web = env.browser("browser")  # headless Chromium like Cloudflare Browser Rendering (ADR-0130)

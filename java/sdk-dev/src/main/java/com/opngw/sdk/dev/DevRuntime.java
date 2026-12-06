@@ -65,8 +65,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * }
  * }</pre>
  *
- * <p>Workflow, email, vector index, images and browser bindings are listed (for discovery) and
- * their calls answer 501 {@code unsupported_in_dev}. Safe for concurrent use.
+ * <p>Workflow, email, vector index, images, browser, stream and media bindings are listed (for
+ * discovery) and their calls answer 501 {@code unsupported_in_dev}. Safe for concurrent use.
  */
 public final class DevRuntime implements AutoCloseable {
   /** The largest object the dev runtime keeps (it holds bodies in SQLite). */
@@ -100,7 +100,9 @@ public final class DevRuntime implements AutoCloseable {
           Kind.EMAIL,
           Kind.VECTORIZE,
           Kind.IMAGES,
-          Kind.BROWSER);
+          Kind.BROWSER,
+          Kind.STREAM,
+          Kind.MEDIA);
 
   private static final Set<String> HOP_BY_HOP =
       Set.of("host", "connection", "transfer-encoding", "content-length", "expect", "upgrade");
@@ -822,6 +824,13 @@ public final class DevRuntime implements AutoCloseable {
           501,
           "unsupported_in_dev",
           "browsers run on opngw runners (ADR-0130); use a deployed environment");
+    }
+    if (area.equals("stream") || area.equals("media")) {
+      // Videos and media jobs live on opngw's control plane (ADR-0131 §7): low fidelity.
+      throw new Fail(
+          501,
+          "unsupported_in_dev",
+          area + " bindings run on opngw's control plane (ADR-0131); use a deployed environment");
     }
     String kind = AREAS.get(area);
     if (kind == null) {

@@ -44,6 +44,7 @@ pub mod identity;
 pub mod images;
 pub mod invocations;
 pub mod kv;
+pub mod media;
 #[cfg(feature = "objects")]
 pub mod objects;
 pub mod postgres;
@@ -51,6 +52,7 @@ pub mod queue;
 mod rpc;
 pub mod service;
 pub mod sqlite;
+pub mod stream;
 #[cfg(feature = "tower")]
 pub mod tower;
 mod util;
@@ -78,9 +80,18 @@ pub use crate::images::{
     ImageTransformer, ImagesBinding,
 };
 pub use crate::invocations::{InvocationResponse, Invocations, ScheduledController, is_invocation};
+pub use crate::media::{MediaBinding, MediaOutput, MediaResult, MediaTransform, MediaTransformer};
 #[cfg(feature = "identity")]
 pub use crate::postgres::identity_claims;
 pub use crate::postgres::{CLAIMS_SETTING, claims_statement};
+pub use crate::stream::{
+    StreamBinding, StreamCaption, StreamClipParams, StreamDirectUpload,
+    StreamDirectUploadCreateParams, StreamDownload, StreamDownloadGetResponse,
+    StreamScopedCaptions, StreamScopedDownloads, StreamSigningKey, StreamTokenOptions,
+    StreamUpdateVideoParams, StreamUrlUploadParams, StreamVideo, StreamVideoHandle,
+    StreamVideoInput, StreamVideoStatus, StreamVideos, StreamVideosListParams, StreamWatermark,
+    StreamWatermarkCreateParams, StreamWatermarkRef, StreamWatermarks,
+};
 pub use crate::vectorize::{
     ReturnMetadata, Vector, VectorIndexInfo, VectorMatch, VectorMatches, VectorMutation,
     VectorQuery, VectorizeIndex,

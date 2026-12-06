@@ -26,7 +26,8 @@ Every SDK also has:
   with consumers, retries and a dead-letter queue, a workflow engine, cron, service,
   PostgreSQL and email bindings (messages kept as `.eml` files), vector indexes like Vectorize
   (exhaustive search with the proxy's scores and filters), images bindings (low fidelity like
-  `wrangler dev`: headers read, images passed through), behind a bindings RPC server that
+  `wrangler dev`: headers read, images passed through; stream and media bindings answer
+  `501 unsupported_in_dev`), behind a bindings RPC server that
   other SDKs and containers use too
   (`@opngw/sdk/dev`, the Go module `github.com/benouarets-dev/opngw-sdk/dev`, `opngw.dev`,
   Rust feature `dev`).
@@ -115,6 +116,11 @@ found, err := docs.Query(ctx, embedding, opngw.VectorQuery{TopK: 3, Filter: map[
 
 images, err := env.Images("IMAGES") // like Cloudflare's images binding (ADR-0131); *ImagesError carries Cloudflare's code
 thumb, err := images.Input(upload).Transform(opngw.ImageTransform{"width": 200}).Output(ctx, opngw.ImageOutput{Format: "webp"})
+videos, err := env.Stream("STREAM") // like Cloudflare's stream binding (ADR-0131 §7); *StreamError has Cloudflare's Name and Code
+video, err := videos.Upload(ctx, "https://example.com/talk.mp4", opngw.StreamUploadParams{Creator: "me"})
+token, err := videos.Video(video.ID).GenerateToken(ctx, opngw.StreamTokenOptions{}) // Details, Update, Downloads(), Captions(), Watermarks()
+media, err := env.Media("MEDIA") // like Cloudflare's media binding; *MediaError carries Cloudflare's code
+frame, err := media.Input(upload).Transform(opngw.MediaTransform{Width: 640}).Output(ctx, opngw.MediaOutput{Mode: "frame", Time: "5s", Format: "jpg"})
 web, err := env.Browser("browser") // headless Chromium like Cloudflare Browser Rendering (ADR-0130)
 id, err := web.Acquire(ctx, 0)    // then chromedp.NewRemoteAllocator(ctx, must(web.WebSocketURL(id)))
 html, err := web.Content(ctx, map[string]any{"url": "https://example.com"}) // Screenshot, PDF, Markdown, Links, Scrape, …
@@ -241,6 +247,8 @@ env.workflow("checkout").create(id="order-7", params={"order": 7})
 env.email("mail").send(opngw.EmailMessageBuilder(from_="noreply@example.com", to="a@example.org", subject="Hi", text="Hello"))
 env.vectorize("docs").query(embedding, top_k=3, filter={"genre": "doc"})  # like Vectorize (ADR-0126)
 env.images("IMAGES").input(data).transform({"width": 200}).output("webp").image()  # like Cloudflare's images (ADR-0131)
+env.stream("STREAM").upload("https://example.com/talk.mp4")  # like Cloudflare's stream binding (ADR-0131)
+env.media("MEDIA").input(data).output(mode="frame", time="5s", format="jpg").media()  # Cloudflare's media
 env.browser("browser").screenshot({"url": "https://example.com"})  # Browser Rendering (ADR-0130)
 env.service("payments").fetch("http://payments/charges", method="POST", json={"amount": 7})
 

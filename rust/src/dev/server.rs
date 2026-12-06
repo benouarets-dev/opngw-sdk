@@ -247,6 +247,16 @@ impl Runtime {
                 "browsers run on opngw runners (ADR-0130); use a deployed environment",
             ));
         }
+        if area == "stream" || area == "media" {
+            // Videos and media jobs live on opngw's control plane (ADR-0131 §7): low fidelity.
+            return Err(Fail::new(
+                501,
+                "unsupported_in_dev",
+                format!(
+                    "{area} bindings run on opngw's control plane (ADR-0131); use a deployed environment"
+                ),
+            ));
+        }
         let (escaped, tail) = match rest.split_once('/') {
             Some((n, t)) => (n, Some(t)),
             None => (rest, None),

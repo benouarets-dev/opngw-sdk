@@ -64,10 +64,25 @@ from .email_binding import (
 )
 from .images import ImageInfo, ImageInput, ImageResult, ImagesBinding, ImageTransformer
 from .kv import KV, KVList, KVValue, Seconds
+from .media import MediaBinding, MediaInput, MediaResult, MediaTransformer
 from .postgres import ConnInfo, Postgres, Role
 from .queue import ContentType, Message, Queue, QueueMessage, Retry
 from .service import RequestContent, Service, ServiceResponse
 from .sqlite import ExecResult, Result, Session, SQLite, SQLiteValue, Statement
+from .stream import (
+    StreamBinding,
+    StreamCaption,
+    StreamCaptions,
+    StreamDirectUpload,
+    StreamDownloads,
+    StreamInput,
+    StreamVideo,
+    StreamVideoDownloads,
+    StreamVideoHandle,
+    StreamVideos,
+    StreamWatermark,
+    StreamWatermarks,
+)
 from .vectorize import (
     ReturnMetadata,
     Vector,
@@ -89,6 +104,8 @@ __all__ = [
     "AsyncImageTransformer",
     "AsyncImagesBinding",
     "AsyncKV",
+    "AsyncMediaBinding",
+    "AsyncMediaTransformer",
     "AsyncObjectBody",
     "AsyncPostgres",
     "AsyncQueue",
@@ -97,6 +114,12 @@ __all__ = [
     "AsyncServiceResponse",
     "AsyncSession",
     "AsyncStatement",
+    "AsyncStreamBinding",
+    "AsyncStreamCaptions",
+    "AsyncStreamVideoDownloads",
+    "AsyncStreamVideoHandle",
+    "AsyncStreamVideos",
+    "AsyncStreamWatermarks",
     "AsyncVectorizeIndex",
     "AsyncWorkflowBinding",
     "AsyncWorkflowInstance",
@@ -628,6 +651,144 @@ class AsyncImagesBinding:
         self.sync.text(content, options)
 
 
+class AsyncStreamVideos:
+    """``videos`` with ``async`` calls; see :class:`opngw.StreamVideos`."""
+
+    def __init__(self, videos: StreamVideos) -> None:
+        self.sync = videos
+
+    async def list(self, **params: Any) -> list[StreamVideo]:
+        return await _thread(functools.partial(self.sync.list, **params))
+
+
+class AsyncStreamVideoDownloads:
+    """``video(id).downloads`` with ``async`` calls; see :class:`opngw.StreamVideoDownloads`."""
+
+    def __init__(self, downloads: StreamVideoDownloads) -> None:
+        self.sync = downloads
+
+    async def generate(self, download_type: str = "default") -> StreamDownloads:
+        return await _thread(self.sync.generate, download_type)
+
+    async def get(self) -> StreamDownloads:
+        return await _thread(self.sync.get)
+
+    async def delete(self, download_type: str = "default") -> None:
+        await _thread(self.sync.delete, download_type)
+
+
+class AsyncStreamCaptions:
+    """``video(id).captions`` with ``async`` calls; see :class:`opngw.StreamCaptions`."""
+
+    def __init__(self, captions: StreamCaptions) -> None:
+        self.sync = captions
+
+    async def upload(self, language: str, vtt: str | StreamInput) -> StreamCaption:
+        return await _thread(self.sync.upload, language, vtt)
+
+    async def generate(self, language: str) -> StreamCaption:
+        return await _thread(self.sync.generate, language)
+
+    async def list(self, language: str | None = None) -> list[StreamCaption]:
+        return await _thread(self.sync.list, language)
+
+    async def get(self, language: str) -> str:
+        return await _thread(self.sync.get, language)
+
+    async def delete(self, language: str) -> None:
+        await _thread(self.sync.delete, language)
+
+
+class AsyncStreamVideoHandle:
+    """``video(id)`` with ``async`` calls; see :class:`opngw.StreamVideoHandle`."""
+
+    def __init__(self, video: StreamVideoHandle) -> None:
+        self.sync = video
+        self.id = video.id
+        self.downloads = AsyncStreamVideoDownloads(video.downloads)
+        self.captions = AsyncStreamCaptions(video.captions)
+
+    async def details(self) -> StreamVideo:
+        return await _thread(self.sync.details)
+
+    async def update(self, **params: Any) -> StreamVideo:
+        return await _thread(functools.partial(self.sync.update, **params))
+
+    async def delete(self) -> None:
+        await _thread(self.sync.delete)
+
+    async def generate_token(self, **options: Any) -> str:
+        return await _thread(functools.partial(self.sync.generate_token, **options))
+
+
+class AsyncStreamWatermarks:
+    """``watermarks`` with ``async`` calls; see :class:`opngw.StreamWatermarks`."""
+
+    def __init__(self, watermarks: StreamWatermarks) -> None:
+        self.sync = watermarks
+
+    async def generate(self, image: StreamInput | str, **params: Any) -> StreamWatermark:
+        return await _thread(functools.partial(self.sync.generate, image, **params))
+
+    async def list(self) -> list[StreamWatermark]:
+        return await _thread(self.sync.list)
+
+    async def get(self, watermark_id: str) -> StreamWatermark:
+        return await _thread(self.sync.get, watermark_id)
+
+    async def delete(self, watermark_id: str) -> None:
+        await _thread(self.sync.delete, watermark_id)
+
+
+class AsyncStreamBinding:
+    """A stream binding with ``async`` calls; see :class:`opngw.StreamBinding`."""
+
+    def __init__(self, binding: StreamBinding) -> None:
+        self.sync = binding
+        self.name = binding.name
+        self.videos = AsyncStreamVideos(binding.videos)
+        self.watermarks = AsyncStreamWatermarks(binding.watermarks)
+
+    def video(self, id: str) -> AsyncStreamVideoHandle:  # noqa: A002
+        return AsyncStreamVideoHandle(self.sync.video(id))
+
+    async def upload(self, url: str, **params: Any) -> StreamVideo:
+        return await _thread(functools.partial(self.sync.upload, url, **params))
+
+    async def create_direct_upload(self, **params: Any) -> StreamDirectUpload:
+        return await _thread(functools.partial(self.sync.create_direct_upload, **params))
+
+    async def clip(self, id: str, **params: Any) -> StreamVideo:  # noqa: A002
+        return await _thread(functools.partial(self.sync.clip, id, **params))
+
+
+class AsyncMediaTransformer:
+    """A media input whose ``output`` is ``async``; see :class:`opngw.MediaTransformer`."""
+
+    def __init__(self, transformer: MediaTransformer) -> None:
+        self.sync = transformer
+
+    def transform(
+        self, *, width: int | None = None, height: int | None = None, fit: str | None = None
+    ) -> AsyncMediaTransformer:
+        self.sync.transform(width=width, height=height, fit=fit)
+        return self
+
+    async def output(self, **options: Any) -> MediaResult:
+        return await _thread(functools.partial(self.sync.output, **options))
+
+
+class AsyncMediaBinding:
+    """A media binding with ``async`` calls; see :class:`opngw.MediaBinding`."""
+
+    def __init__(self, binding: MediaBinding) -> None:
+        self.sync = binding
+        self.name = binding.name
+
+    def input(self, media: MediaInput) -> AsyncMediaTransformer:
+        return AsyncMediaTransformer(self.sync.input(media))
+
+
 class AsyncBrowser:
     """A browser binding with ``async`` methods; see :class:`opngw.Browser`."""
 
@@ -872,6 +1033,12 @@ class AsyncEnv:
 
     def browser(self, name: str) -> AsyncBrowser:
         return AsyncBrowser(self.sync.browser(name))
+
+    def stream(self, name: str) -> AsyncStreamBinding:
+        return AsyncStreamBinding(self.sync.stream(name))
+
+    def media(self, name: str) -> AsyncMediaBinding:
+        return AsyncMediaBinding(self.sync.media(name))
 
     def service(self, name: str) -> AsyncService:
         return AsyncService(self.sync.service(name))

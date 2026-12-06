@@ -340,6 +340,36 @@ Refusals throw `ImagesError` with Cloudflare's numeric `code` (9401 options, 941
 fidelity, like `wrangler dev`: `info` reads the PNG, JPEG, GIF and WebP headers, and `output`
 returns the input unchanged in its own format (a format conversion is refused with 9432).
 
+## Videos and media (Cloudflare's stream and media bindings)
+
+A `kind: stream` resource (opngw ADR-0131 §7) manages the environment's videos with the API of
+Cloudflare's `stream` binding, and a `kind: media` resource transforms videos like its `media`
+binding; opngw's control plane hosts the videos and runs the transcoder:
+
+```ts
+import { media, stream, StreamNotFoundError } from "@opngw/sdk"
+
+const STREAM = stream("STREAM") // env.STREAM; in isolates env.<binding>
+const video = await STREAM.upload("https://example.com/talk.mp4", { meta: { name: "Talk" } })
+const { uploadURL } = await STREAM.createDirectUpload({ maxDurationSeconds: 600 })
+const token = await STREAM.video(video.id).generateToken()
+await STREAM.video(video.id).captions.upload("en", vttText)
+const recent = await STREAM.videos.list({ limit: 10 })
+
+const MEDIA = media("MEDIA")
+const thumbnail = await MEDIA.input(file.stream())
+  .transform({ width: 640, fit: "cover" })
+  .output({ mode: "frame", time: "5s", format: "jpg" })
+  .response()
+```
+
+Stream failures throw Cloudflare's classes as `StreamBadRequestError`, `StreamNotFoundError`,
+`StreamForbiddenError`, … (all `StreamError` with Cloudflare's `name`, numeric `code` and the HTTP
+`statusCode`); media refusals throw `MediaError` with Cloudflare's numeric `code` (9401 options,
+9402 an input over 100 MB, 9523 a failed job). Generated captions and watermarks from a URL are
+not available. The dev runtime accepts both kinds and answers `501 unsupported_in_dev` (low
+fidelity); use a deployed environment.
+
 ## Headless browsers (Browser Rendering-like)
 
 A `kind: browser` resource (opngw ADR-0130) runs headless Chromium on the environment's runners,

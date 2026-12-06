@@ -156,6 +156,30 @@ number (`ImagesCode`, `Message` reads `IMAGES_TRANSFORM_ERROR <code>: <message>`
 quick action's failure envelope throws with Cloudflare's code as a string (`"2001"`) and the HTTP
 status; `too_many_sessions` is a `RateLimitedException`.
 
+## Videos and media (Cloudflare's stream and media bindings)
+
+```csharp
+var stream = env.Stream("STREAM"); // videos on opngw's control plane (ADR-0131 §7)
+var video = await stream.UploadAsync("https://example.com/talk.mp4", new StreamVideoParams { Creator = "me" });
+var direct = await stream.CreateDirectUploadAsync(new StreamVideoParams { MaxDurationSeconds = 600 });
+var token = await stream.Video(video.Id).GenerateTokenAsync();
+await stream.Video(video.Id).Captions.UploadAsync("en", vtt);
+var recent = await stream.Videos.ListAsync(new StreamListParams { Limit = 10 });
+
+var frame = await env.Media("MEDIA").Input(bytes)
+    .Transform(new MediaTransform { Width = 640, Fit = "cover" })
+    .OutputAsync(new MediaOutput { Mode = "frame", Time = "5s", Format = "jpg" });
+frame.ContentType; frame.Bytes; // image/jpeg
+```
+
+Stream failures throw Cloudflare's classes as `StreamBadRequestException`,
+`StreamNotFoundException`, `StreamForbiddenException`, … (all `StreamException` with `StreamCode`,
+Cloudflare's number, `StatusCode` and `ErrorName`, Cloudflare's class name); a direct upload
+without `MaxDurationSeconds`, a watermark from a URL and a download type other than `default` are
+refused before a call. Media refusals throw `MediaException` with Cloudflare's number
+(`MediaCode`: 9401 options, checked before a call, 9402 an input over 100 MB, 9523 a failed job);
+an input is used once.
+
 ## Invocations, workflows and received mail
 
 opngw calls a component on its own port, never through a route, with

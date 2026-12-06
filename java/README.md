@@ -289,6 +289,32 @@ Cloudflare's number (`imagesCode()`: 9401, 9412, 9413, 9432, 9520, …) and the 
 `IMAGES_TRANSFORM_ERROR <code>: <message>`; `text(…)`, `rgb`/`rgba` output, a composite other
 than `over` and a drawn chain with draws of its own are refused with 9432 before a call.
 
+## Videos and media (Cloudflare's stream and media bindings)
+
+```java
+StreamBinding stream = env.stream("STREAM"); // videos on opngw's control plane (ADR-0131 §7)
+StreamVideo video = stream.upload("https://example.com/talk.mp4",
+    StreamVideoParams.defaults().withMeta(Map.of("name", "Talk")));
+StreamDirectUpload direct = stream.createDirectUpload(
+    StreamVideoParams.defaults().withMaxDurationSeconds(600)); // direct.uploadURL()
+String token = stream.video(video.id()).generateToken();
+stream.video(video.id()).captions().upload("en", vtt);
+List<StreamVideo> recent = stream.videos().list(StreamListParams.defaults().withLimit(10));
+
+MediaResult frame = env.media("MEDIA").input(data)
+    .transform(MediaTransform.defaults().withWidth(640).withFit("cover"))
+    .output(MediaOutput.of("frame").withTime("5s").withFormat("jpg"));
+frame.contentType(); frame.bytes(); // image/jpeg
+```
+
+Stream failures throw Cloudflare's classes as `StreamBadRequestException`,
+`StreamNotFoundException`, `StreamForbiddenException`, … (all `StreamException` with
+`streamCode()`, Cloudflare's number, `statusCode()` and `errorName()`, Cloudflare's class name); a
+direct upload without `maxDurationSeconds`, a watermark from a URL and a download type other than
+`default` are refused before a call. Media refusals throw `MediaException` with Cloudflare's
+number (`mediaCode()`: 9401 options, checked before a call, 9402 an input over 100 MB, 9523 a
+failed job); an input is used once.
+
 ## Browsers (Cloudflare Browser Rendering)
 
 ```java

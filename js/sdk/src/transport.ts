@@ -35,6 +35,8 @@ import { toJson, type WireBigInt, type WireValue } from "./values.js"
 import type { WireInstance, WireInstanceStatus, WorkflowAction } from "./workflow-binding.js"
 import type { WireEmailSent, WireEmailView } from "./email-binding.js"
 import { ImagesError, type ImagesTransformed, type WireImagesOptions } from "./images.js"
+import { streamError } from "./stream.js"
+import { MediaError, type MediaTransformed, type WireMediaOptions } from "./media.js"
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -50,6 +52,8 @@ export type BindingKind =
   | "vectorize"
   | "images"
   | "browser"
+  | "stream"
+  | "media"
 
 /** `GET /v1/bindings`. */
 export interface BindingsListing {
@@ -945,6 +949,85 @@ export class BindingsRpc {
     const ctx = `browser ${name}`
     const res = await this.expectOk(await this.call(this.browserUrl(name, path), init, ctx), ctx)
     return res.json()
+  }
+
+  // --- Stream and media (ADR-0131 §7) -------------------------------------------------------
+
+  /** The RPC's error envelope: `{"error": {"code", "message", "status"}}` (or the header). */
+  private async envelope(
+    response: Response,
+  ): Promise<{ code: string; message: string; number?: number }> {
+    let code = ""
+    let message = ""
+    let number: number | undefined
+    try {
+      const body = (await response.clone().json()) as {
+        error?: { code?: unknown; message?: unknown; status?: unknown }
+      }
+      if (typeof body.error?.code === "string") code = body.error.code
+      if (typeof body.error?.message === "string") message = body.error.message
+      if (typeof body.error?.status === "number") number = body.error.status
+    } catch {
+      // not a JSON error body
+    }
+    code ||= response.headers.get(ERROR_HEADER) ?? ""
+    message ||= response.statusText || `HTTP ${response.status}`
+    return { code, message, number }
+  }
+
+  /**
+   * `method /v1/stream/{name}/{path}`: the successful answer; a failure throws Cloudflare's
+   * stream error for its code (see {@link streamError}).
+   */
+  async streamCall(
+    name: string,
+    method: string,
+    path: string,
+    body?: BodyInit,
+    contentType?: string,
+  ): Promise<Response> {
+    const ctx = `stream ${name}`
+    const init: RequestInit = { method }
+    if (body !== undefined) init.body = body
+    if (contentType) init.headers = { "content-type": contentType }
+    const res = await this.call(
+      `${this.baseUrl}/v1/stream/${encodeURIComponent(name)}/${path}`,
+      init,
+      ctx,
+    )
+    if (res.ok) return res
+    const e = await this.envelope(res)
+    throw streamError(res.status, e.code, e.message, e.number)
+  }
+
+  /**
+   * `POST /v1/media/{name}/transform`, multipart: `options` (JSON `{transform, output}`) and
+   * `input`; the output and its content type. `media_<n>` failures are Cloudflare's MediaError.
+   */
+  async mediaTransform(
+    name: string,
+    options: WireMediaOptions,
+    input: Uint8Array,
+  ): Promise<MediaTransformed> {
+    const ctx = `media ${name}`
+    const form = new FormData()
+    form.append("options", new Blob([JSON.stringify(options)], { type: "application/json" }))
+    form.append("input", new Blob([input as Uint8Array<ArrayBuffer>]), "input")
+    const res = await this.call(
+      `${this.baseUrl}/v1/media/${encodeURIComponent(name)}/transform`,
+      { method: "POST", body: form },
+      ctx,
+    )
+    if (!res.ok) {
+      const e = await this.envelope(res)
+      const m = /^media_(\d+)$/.exec(e.code)
+      if (m) throw new MediaError(Number(m[1]), e.message)
+      throw await errorFromResponse(res, ctx)
+    }
+    return {
+      body: new Uint8Array(await res.arrayBuffer()),
+      contentType: res.headers.get("content-type") ?? "application/octet-stream",
+    }
   }
 
   // --- Services -----------------------------------------------------------------------------

@@ -67,9 +67,11 @@ func codeOf(err error) string {
 
 func TestContractDiscoveryAndCalls(t *testing.T) {
 	env := contractEnv(t, nil)
-	// mail (an email binding), vectors (a vector index), images and browser (headless browsers)
-	// are there in some setups only.
-	names := slices.DeleteFunc(env.Names(), func(n string) bool { return n == "mail" || n == "vectors" || n == "images" || n == "browser" })
+	// mail (an email binding), vectors (a vector index), images, browser (headless browsers),
+	// stream and media are there in some setups only.
+	names := slices.DeleteFunc(env.Names(), func(n string) bool {
+		return n == "mail" || n == "vectors" || n == "images" || n == "browser" || n == "stream" || n == "media"
+	})
 	if !slices.Equal(names, []string{"archive", "cache", "checkout", "config", "db", "down", "files", "gone", "jobs", "jobs-dlq", "payments"}) {
 		t.Fatalf("names = %v", names)
 	}

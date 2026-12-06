@@ -23,6 +23,8 @@ import { EmailBinding } from "./email-binding.js"
 import { VectorizeIndex } from "./vectorize.js"
 import { ImagesBinding } from "./images.js"
 import { Browser } from "./browser.js"
+import { StreamBinding } from "./stream.js"
+import { MediaBinding } from "./media.js"
 
 /**
  * How one binding is reached. `{ kind }` alone uses the bindings RPC (what the runner injects);
@@ -78,6 +80,10 @@ export type BindingConfig =
   | { kind: "images"; url?: string }
   /** A headless browser over the bindings RPC (ADR-0130), like Cloudflare Browser Rendering. */
   | { kind: "browser"; url?: string }
+  /** Video streaming over the bindings RPC (ADR-0131 §7), like Cloudflare's `stream` binding. */
+  | { kind: "stream"; url?: string }
+  /** Media transformations over the bindings RPC (ADR-0131 §7), like Cloudflare's `media`. */
+  | { kind: "media"; url?: string }
   /**
    * A Durable Object namespace (ADR-0091, ADR-0121): in isolates workerd's own binding for its
    * classes, handed out unchanged; elsewhere a {@link DurableObjectClient} over the bindings RPC.
@@ -103,6 +109,8 @@ export type Binding =
   | VectorizeIndex
   | ImagesBinding
   | Browser
+  | StreamBinding
+  | MediaBinding
   | DurableObjectNamespace
 
 /**
@@ -146,6 +154,8 @@ const KINDS = new Set([
   "vectorize",
   "images",
   "browser",
+  "stream",
+  "media",
   "durable_object",
 ])
 
@@ -395,6 +405,19 @@ class EnvState {
           url: (path) => rpcFor().browserUrl(name, path),
         })
       }
+      case "stream": {
+        const rpcFor = () => this.rpc(name, config.url)
+        return new StreamBinding(name, {
+          call: (method, path, body, contentType) =>
+            rpcFor().streamCall(name, method, path, body, contentType),
+        })
+      }
+      case "media": {
+        const rpcFor = () => this.rpc(name, config.url)
+        return new MediaBinding(name, {
+          transform: (options, input) => rpcFor().mediaTransform(name, options, input),
+        })
+      }
       case "durable_object":
         return new DurableObjectClient(name, config, () => this.rpc(name, config.url))
       case "service": {
@@ -570,6 +593,22 @@ export function images(name: string, e: Env = env): ImagesBinding {
  */
 export function browser(name: string, e: Env = env): Browser {
   return typed<Browser>(e, name, "browser")
+}
+
+/**
+ * The stream binding of that name (ADR-0131 §7), like Cloudflare's `stream` binding; throws when
+ * it is missing or of another kind.
+ */
+export function stream(name: string, e: Env = env): StreamBinding {
+  return typed<StreamBinding>(e, name, "stream")
+}
+
+/**
+ * The media binding of that name (ADR-0131 §7), like Cloudflare's `media` binding; throws when it
+ * is missing or of another kind.
+ */
+export function media(name: string, e: Env = env): MediaBinding {
+  return typed<MediaBinding>(e, name, "media")
 }
 
 /** The queue of that name (ADR-0090); throws when it is missing or of another kind. */

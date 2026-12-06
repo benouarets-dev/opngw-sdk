@@ -100,6 +100,8 @@ export interface DevBinding {
     | "vectorize"
     | "images"
     | "browser"
+    | "stream"
+    | "media"
   /** SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`. */
   file?: string
   /** Bucket: keep every version of the objects (opngw ADR-0107). */
@@ -267,7 +269,17 @@ export class DevRuntime<E = unknown> {
         () => this.clock.now(),
       )
     } else if (
-      !["bucket", "kv", "queue", "service", "postgres", "images", "browser"].includes(config.kind)
+      ![
+        "bucket",
+        "kv",
+        "queue",
+        "service",
+        "postgres",
+        "images",
+        "browser",
+        "stream",
+        "media",
+      ].includes(config.kind)
     ) {
       throw new Error(
         `binding ${name}: kind ${config.kind as string} is not served by the dev runtime`,
@@ -574,6 +586,14 @@ export class DevRuntime<E = unknown> {
         "browsers run on opngw runners (ADR-0130); use a deployed environment",
       )
     }
+    if (parts[1] === "v1" && (parts[2] === "stream" || parts[2] === "media")) {
+      // Videos and media jobs live on opngw's control plane (ADR-0131 §7): low fidelity.
+      throw new RpcFailure(
+        501,
+        "unsupported_in_dev",
+        `${parts[2]} bindings run on opngw's control plane (ADR-0131); use a deployed environment`,
+      )
+    }
     if (parts[1] !== "v1" || !parts[3] || !KINDS[parts[2]!]) throw unknown()
     const b = this.lookup(decodeURIComponent(parts[3]), KINDS[parts[2]!]!)
     const tail = parts.length > 4 ? parts.slice(4).join("/") : undefined
@@ -856,6 +876,8 @@ export class DevRuntime<E = unknown> {
         })
       }
       case "browser":
+      case "stream":
+      case "media":
         // Answered above: unsupported_in_dev.
         throw unknown()
       case "service": {

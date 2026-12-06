@@ -42,6 +42,16 @@ pub enum ErrorKind {
     /// number (9401 bad options, 9412 not an image, 9413 too large, 9432 not supported, …); the
     /// error displays as `IMAGES_TRANSFORM_ERROR <code>: <message>`.
     Images,
+    /// A stream binding's call failed (opngw ADR-0131 §7), like Cloudflare's `StreamError`:
+    /// [`Error::stream_error_name`] is Cloudflare's class (`BadRequestError`, `NotFoundError`,
+    /// `ForbiddenError`, `RateLimitedError`, `MaxFileSizeError`, `InternalError`, …),
+    /// [`Error::stream_code`] Cloudflare's number and [`Error::status`] the HTTP status; every
+    /// failure of a stream call has this kind.
+    Stream,
+    /// The transcoder refused a media binding's call (opngw ADR-0131 §7), like Cloudflare's
+    /// `MediaError`: [`Error::code`] is `media_<code>` and [`Error::media_code`] Cloudflare's
+    /// number (9401 bad options, 9402 too large, 9523 the job failed, …).
+    Media,
     /// `404 unknown_call`: the proxy does not know the call (an SDK newer than the proxy).
     UnknownCall,
     /// `405 method_not_allowed`: the path exists, the method does not ([`Error::allow`]).
@@ -112,6 +122,9 @@ impl ErrorKind {
         if images_number(code).is_some() {
             return Self::Images;
         }
+        if prefixed_number(code, "media_").is_some() {
+            return Self::Media;
+        }
         match code {
             "binding_not_found" => return Self::BindingNotFound,
             "object_not_found" => return Self::ObjectNotFound,
@@ -168,6 +181,7 @@ struct Inner {
     size: Option<u64>,
     allow: Option<String>,
     retry_after: Option<Duration>,
+    number: Option<u32>,
     source: Option<BoxError>,
 }
 
@@ -184,6 +198,7 @@ impl Error {
                 size: None,
                 allow: None,
                 retry_after: None,
+                number: None,
                 source: None,
             }),
         }
@@ -210,6 +225,10 @@ impl Error {
 
     pub(crate) fn set_allow(&mut self, allow: String) {
         self.inner.allow = Some(allow);
+    }
+
+    pub(crate) fn set_number(&mut self, number: u32) {
+        self.inner.number = Some(number);
     }
 
     pub(crate) fn set_retry_after(&mut self, after: Duration) {
@@ -282,6 +301,44 @@ impl Error {
         images_number(&self.inner.code)
     }
 
+    /// Cloudflare's number of an [`ErrorKind::Stream`] error (the envelope's `status`, else the
+    /// HTTP status: 10005 not found, 10006 bad request, …), else `None`.
+    pub fn stream_code(&self) -> Option<u32> {
+        (self.inner.kind == ErrorKind::Stream)
+            .then(|| self.inner.number.unwrap_or(u32::from(self.inner.status)))
+    }
+
+    /// Cloudflare's class name of an [`ErrorKind::Stream`] error, from the RPC code:
+    /// `BadRequestError` (`stream_bad_request`), `NotFoundError` (`stream_not_found`,
+    /// `binding_not_found`, `unknown_call`), `ForbiddenError` (`stream_forbidden`, `denied`),
+    /// `RateLimitedError`, `QuotaReachedError`, `MaxFileSizeError`, `InvalidURLError`,
+    /// `AlreadyUploadedError`, `TooManyWatermarksError`, else `InternalError`.
+    pub fn stream_error_name(&self) -> Option<&'static str> {
+        if self.inner.kind != ErrorKind::Stream {
+            return None;
+        }
+        Some(match self.inner.code.as_str() {
+            "stream_bad_request" => "BadRequestError",
+            "stream_not_found" | "binding_not_found" | "unknown_call" => "NotFoundError",
+            "stream_forbidden" | "denied" => "ForbiddenError",
+            "stream_rate_limited" => "RateLimitedError",
+            "stream_quota_reached" => "QuotaReachedError",
+            "stream_max_file_size" => "MaxFileSizeError",
+            "stream_invalid_url" => "InvalidURLError",
+            "stream_already_uploaded" => "AlreadyUploadedError",
+            "stream_too_many_watermarks" => "TooManyWatermarksError",
+            _ => "InternalError",
+        })
+    }
+
+    /// Cloudflare's number of an [`ErrorKind::Media`] error (9401, 9402, 9523, …), else `None`.
+    pub fn media_code(&self) -> Option<u32> {
+        if self.inner.kind != ErrorKind::Media {
+            return None;
+        }
+        prefixed_number(&self.inner.code, "media_")
+    }
+
     /// Whether the error is one of the "does not exist" codes (binding, object, key, instance,
     /// workflow, message).
     pub fn is_not_found(&self) -> bool {
@@ -317,7 +374,12 @@ impl fmt::Debug for Error {
 
 /// Cloudflare's number of an `images_<code>` error code.
 fn images_number(code: &str) -> Option<u32> {
-    let n = code.strip_prefix("images_")?;
+    prefixed_number(code, "images_")
+}
+
+/// The number of a `<prefix><digits>` error code.
+fn prefixed_number(code: &str, prefix: &str) -> Option<u32> {
+    let n = code.strip_prefix(prefix)?;
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

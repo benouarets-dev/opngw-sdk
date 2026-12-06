@@ -43,6 +43,12 @@ public final class Kind {
   /** A headless browser like Cloudflare Browser Rendering (opngw ADR-0130). */
   public static final String BROWSER = "browser";
 
+  /** Video streaming like Cloudflare's stream binding (opngw ADR-0131 §7). */
+  public static final String STREAM = "stream";
+
+  /** Media transformations like Cloudflare's media binding (opngw ADR-0131 §7). */
+  public static final String MEDIA = "media";
+
   /** Every kind this SDK knows, in the order of the other SDKs. */
   public static final List<String> ALL =
       List.of(
@@ -57,7 +63,9 @@ public final class Kind {
           EMAIL,
           VECTORIZE,
           IMAGES,
-          BROWSER);
+          BROWSER,
+          STREAM,
+          MEDIA);
 
   private Kind() {}
 }

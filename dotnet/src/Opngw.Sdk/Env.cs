@@ -44,9 +44,15 @@ public static class BindingKind
     /// <summary>A headless browser like Cloudflare Browser Rendering (opngw ADR-0130).</summary>
     public const string Browser = "browser";
 
+    /// <summary>Video streaming like Cloudflare's stream binding (opngw ADR-0131 §7).</summary>
+    public const string Stream = "stream";
+
+    /// <summary>Media transformations like Cloudflare's media binding (opngw ADR-0131 §7).</summary>
+    public const string Media = "media";
+
     /// <summary>Every kind this SDK knows.</summary>
     public static IReadOnlyList<string> All { get; } = new ReadOnlyCollection<string>(
-        [Sqlite, Bucket, Postgres, Service, Kv, Queue, Workflow, DurableObject, Email, Vectorize, Images, Browser]);
+        [Sqlite, Bucket, Postgres, Service, Kv, Queue, Workflow, DurableObject, Email, Vectorize, Images, Browser, Stream, Media]);
 }
 
 /// <summary>How one binding is reached: an entry of <c>OPNGW_BINDINGS</c> (or of
@@ -496,6 +502,14 @@ public sealed class Env : IDisposable
     /// <see cref="ConfigurationException"/> when <c>OPNGW_BINDINGS</c> has no <c>unique_key</c>
     /// for it (a runner before agent 0.1.6).</summary>
     public DurableObjectNamespace DurableObject(string name) => Binding(name, BindingKind.DurableObject, config => new DurableObjectNamespace(this, name, config));
+
+    /// <summary>The stream binding of that name (like Cloudflare's stream binding). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public StreamBinding Stream(string name) => Binding(name, BindingKind.Stream, config => new StreamBinding(this, name, config));
+
+    /// <summary>The media binding of that name (like Cloudflare's media binding). Throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public MediaBinding Media(string name) => Binding(name, BindingKind.Media, config => new MediaBinding(this, name, config));
 
     /// <summary>Closes the environment's connections. Bindings taken from it stop working.</summary>
     public void Dispose() => Transport.Dispose();

@@ -39,7 +39,8 @@ pub type ServiceHandler = Arc<
 #[derive(Clone, Default)]
 pub struct Binding {
     /// `sqlite`, `bucket`, `kv`, `queue`, `workflow`, `service`, `postgres`, `email`,
-    /// `vectorize`, `images` or `browser` (listed; its calls answer 501 `unsupported_in_dev`).
+    /// `vectorize`, `images`, or `browser`, `stream` and `media` (listed; their calls answer
+    /// 501 `unsupported_in_dev`).
     pub kind: String,
     /// SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`.
     pub file: Option<PathBuf>,
@@ -311,9 +312,10 @@ impl Runtime {
                 "vectorize" => {
                     super::vectorize::check_binding(name, b).map_err(config_error)?;
                 }
-                // browser: listed for discovery; its calls answer 501 unsupported_in_dev.
+                // browser, stream, media: listed for discovery; their calls answer 501
+                // unsupported_in_dev.
                 "workflow" | "bucket" | "kv" | "queue" | "service" | "postgres" | "images"
-                | "browser" => {}
+                | "browser" | "stream" | "media" => {}
                 other => {
                     return Err(config_error(format!(
                         "dev: binding {name}: kind {other:?} is not served by the dev runtime"

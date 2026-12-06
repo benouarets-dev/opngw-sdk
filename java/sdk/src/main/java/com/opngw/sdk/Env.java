@@ -349,6 +349,26 @@ public final class Env implements AutoCloseable {
   }
 
   /**
+   * The stream binding of that name (like Cloudflare's stream binding, opngw ADR-0131 §7).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a stream binding
+   */
+  public StreamBinding stream(String name) {
+    return binding(name, Kind.STREAM, StreamBinding.class, c -> new StreamBinding(this, name, c));
+  }
+
+  /**
+   * The media binding of that name (like Cloudflare's media binding, opngw ADR-0131 §7).
+   *
+   * @throws BindingNotFoundException when the environment has no binding of that name
+   * @throws WrongKindException when it is not a media binding
+   */
+  public MediaBinding media(String name) {
+    return binding(name, Kind.MEDIA, MediaBinding.class, c -> new MediaBinding(this, name, c));
+  }
+
+  /**
    * The Durable Object namespace of that name (opngw ADR-0121 §6): ids and stubs whose calls go
    * through the bindings proxy.
    *

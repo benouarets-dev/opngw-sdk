@@ -124,7 +124,9 @@ async fn discovery_and_calls() {
     let names: Vec<String> = env
         .names()
         .into_iter()
-        .filter(|n| n != "mail" && n != "vectors" && n != "images" && n != "browser")
+        .filter(|n| {
+            !["mail", "vectors", "images", "browser", "stream", "media"].contains(&n.as_str())
+        })
         .collect();
     assert_eq!(
         names,
