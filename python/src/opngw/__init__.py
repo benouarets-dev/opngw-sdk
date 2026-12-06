@@ -131,6 +131,7 @@ from .postgres import (
     parse_connection_string,
 )
 from .queue import Message, MessageBatch, Queue, QueueMessage, Retry
+from .realtime import RealtimeBinding
 from .service import Service, ServiceResponse
 from .sqlite import (
     FIRST_PRIMARY,
@@ -302,6 +303,7 @@ __all__ = [
     "RangeNotSatisfiableError",
     "RateLimitedError",
     "RawEmail",
+    "RealtimeBinding",
     "RejectedError",
     "RemoteIdentityKeys",
     "Result",

@@ -49,6 +49,9 @@ public final class Kind {
   /** Media transformations like Cloudflare's media binding (opngw ADR-0131 §7). */
   public static final String MEDIA = "media";
 
+  /** TURN credentials, SFU calls and meetings (opngw ADR-0156 §4). */
+  public static final String REALTIME = "realtime";
+
   /** Every kind this SDK knows, in the order of the other SDKs. */
   public static final List<String> ALL =
       List.of(
@@ -65,7 +68,8 @@ public final class Kind {
           IMAGES,
           BROWSER,
           STREAM,
-          MEDIA);
+          MEDIA,
+          REALTIME);
 
   private Kind() {}
 }

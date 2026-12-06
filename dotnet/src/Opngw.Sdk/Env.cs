@@ -50,9 +50,12 @@ public static class BindingKind
     /// <summary>Media transformations like Cloudflare's media binding (opngw ADR-0131 §7).</summary>
     public const string Media = "media";
 
+    /// <summary>TURN credentials, SFU calls and meetings (opngw ADR-0156 §4).</summary>
+    public const string Realtime = "realtime";
+
     /// <summary>Every kind this SDK knows.</summary>
     public static IReadOnlyList<string> All { get; } = new ReadOnlyCollection<string>(
-        [Sqlite, Bucket, Postgres, Service, Kv, Queue, Workflow, DurableObject, Email, Vectorize, Images, Browser, Stream, Media]);
+        [Sqlite, Bucket, Postgres, Service, Kv, Queue, Workflow, DurableObject, Email, Vectorize, Images, Browser, Stream, Media, Realtime]);
 }
 
 /// <summary>How one binding is reached: an entry of <c>OPNGW_BINDINGS</c> (or of
@@ -533,6 +536,10 @@ public sealed class Env : IDisposable
     /// <summary>The media binding of that name (like Cloudflare's media binding). Throws
     /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
     public MediaBinding Media(string name) => Binding(name, BindingKind.Media, config => new MediaBinding(this, name, config));
+
+    /// <summary>The realtime binding of that name (opngw ADR-0156 §4): TURN credentials, SFU
+    /// calls and meetings.</summary>
+    public RealtimeBinding Realtime(string name) => Binding(name, BindingKind.Realtime, config => new RealtimeBinding(this, name, config));
 
     /// <summary>Closes the environment's connections. Bindings taken from it stop working.</summary>
     public void Dispose() => Transport.Dispose();

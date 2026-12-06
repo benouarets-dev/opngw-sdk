@@ -102,6 +102,7 @@ export interface DevBinding {
     | "browser"
     | "stream"
     | "media"
+    | "realtime"
   /** SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`. */
   file?: string
   /** Bucket: keep every version of the objects (opngw ADR-0107). */
@@ -279,6 +280,7 @@ export class DevRuntime<E = unknown> {
         "browser",
         "stream",
         "media",
+        "realtime",
       ].includes(config.kind)
     ) {
       throw new Error(
@@ -586,6 +588,14 @@ export class DevRuntime<E = unknown> {
         "browsers run on opngw runners (ADR-0130); use a deployed environment",
       )
     }
+    if (parts[1] === "v1" && parts[2] === "realtime") {
+      // TURN, the SFU and meetings run on opngw's edges, media nodes and control plane (ADR-0156).
+      throw new RpcFailure(
+        501,
+        "unsupported_in_dev",
+        "realtime bindings run on opngw (ADR-0156); use a deployed environment",
+      )
+    }
     if (parts[1] === "v1" && (parts[2] === "stream" || parts[2] === "media")) {
       // Videos and media jobs live on opngw's control plane (ADR-0131 §7): low fidelity.
       throw new RpcFailure(
@@ -878,6 +888,7 @@ export class DevRuntime<E = unknown> {
       case "browser":
       case "stream":
       case "media":
+      case "realtime":
         // Answered above: unsupported_in_dev.
         throw unknown()
       case "service": {

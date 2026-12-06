@@ -15,6 +15,7 @@ import { VectorizeIndex } from "./vectorize.js"
 import { ImagesBinding } from "./images.js"
 import { StreamBinding } from "./stream.js"
 import { MediaBinding } from "./media.js"
+import { RealtimeBinding } from "./realtime.js"
 import { PostgresBinding, type PostgresConnectionInfo } from "./postgres.js"
 import { QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
@@ -229,6 +230,17 @@ export function media(env: WrappedEnv): MediaBinding {
   const rpc = rpcOf(env)
   return new MediaBinding(env.name, {
     transform: (options, input) => rpc.mediaTransform(env.name, options, input),
+  })
+}
+
+/**
+ * `kind: realtime` (opngw ADR-0156 §4): TURN credentials, SFU calls and meetings for the
+ * environment, e.g. `env.<name>.generateIceServers({ttl})`.
+ */
+export function realtime(env: WrappedEnv): RealtimeBinding {
+  const rpc = rpcOf(env)
+  return new RealtimeBinding(env.name, {
+    call: (method, path, body) => rpc.realtimeCall(env.name, method, path, body),
   })
 }
 

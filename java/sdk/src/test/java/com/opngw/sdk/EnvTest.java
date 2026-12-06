@@ -71,7 +71,7 @@ class EnvTest {
         ConfigurationException.class,
         () -> BindingConfig.parseBindings("{\"x\": {\"nokind\": 1}}"));
     assertThrows(ConfigurationException.class, () -> BindingConfig.parseBindings("{"));
-    assertEquals(14, Kind.ALL.size());
+    assertEquals(15, Kind.ALL.size());
     assertTrue(Kind.ALL.contains(Kind.BROWSER));
   }
 

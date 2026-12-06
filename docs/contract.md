@@ -17,7 +17,7 @@ are not part of it.
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
   `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
   "queue" | "workflow" | "email" | "vectorize" | "images" |
-  "browser" | "stream" | "media"}}`; a workflow entry also names its component:
+  "browser" | "stream" | "media" | "realtime"}}`; a workflow entry also names its component:
   `{"kind": "workflow", "workflow": "<component>"}`; a vector index carries its settings:
   `{"kind": "vectorize", "dimensions": <int> | null, "metric": "cosine" | "euclidean" |
   "dot-product"}`; a Durable Object namespace is `{"kind": "durable_object", "class_name",
@@ -614,3 +614,28 @@ points above against a real proxy: opngw-agent's test-only RPC server
 (`scripts/bindings-rpc-test-server.sh` there; the server exists only in the agent's test binary)
 in front of a real storage node and database node. Set `OPNGW_SDK_TEST_RPC_URL` (or run
 `scripts/contract-tests.sh <url>`); without it they are skipped.
+
+## Realtime (ADR-0156 §4)
+
+A `kind: realtime` binding gives the environment TURN credentials, Cloudflare Realtime SFU calls
+and meetings like RealtimeKit for the environment's own TURN key and SFU app, which opngw creates
+on first use. Its OPNGW_BINDINGS entry is `{"kind": "realtime"}`. The proxy forwards every call
+below `/v1/realtime/{name}/` to the control plane with the environment's realtime token; bodies
+and answers are JSON objects, errors the usual `{"error": {"code", "message"}}`.
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST turn/ice-servers` | `{ttl?}` (1–172800 s) | `{iceServers: [{urls, username?, credential?}]}` |
+| `POST sfu/sessions/new` | `{sessionDescription?}` | `{sessionId, sessionDescription?}` |
+| `POST sfu/sessions/{id}/tracks/new` | Cloudflare's | Cloudflare's |
+| `PUT sfu/sessions/{id}/renegotiate` | `{sessionDescription}` | `{}` or `{sessionDescription}` |
+| `PUT sfu/sessions/{id}/tracks/close`, `…/tracks/update` | Cloudflare's | Cloudflare's |
+| `GET sfu/sessions/{id}` | – | `{tracks}` |
+| `POST meetings` | `{title?, record_on_start?}` | the meeting |
+| `GET meetings/{id}` | – | the meeting |
+| `POST meetings/{id}/participants` | `{name, preset_name, custom_participant_id, picture?}` | the participant with `token` |
+| `POST meetings/{id}/participants/{pid}/token` | – | the participant with a new `token` |
+
+- SDK shape: `realtime(name)` (TypeScript, `env.<NAME>` in isolates), `Env.Realtime` (Go, .NET),
+  `env.realtime` (Python, Java), `Env::realtime` (Rust); flat methods as listed in parity.toml.
+- Dev runtimes accept the kind and answer `501 unsupported_in_dev`.

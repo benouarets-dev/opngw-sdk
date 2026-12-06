@@ -26,7 +26,7 @@ use crate::vectorize::VectorizeIndex;
 use crate::workflow_binding::WorkflowBinding;
 
 /// The kinds of bindings this SDK knows; a newer runner may send others.
-pub const KINDS: [&str; 14] = [
+pub const KINDS: [&str; 15] = [
     "sqlite",
     "bucket",
     "postgres",
@@ -41,6 +41,7 @@ pub const KINDS: [&str; 14] = [
     "browser",
     "stream",
     "media",
+    "realtime",
 ];
 
 /// How one binding is reached: an entry of `OPNGW_BINDINGS`.
@@ -562,6 +563,16 @@ impl Env {
             self.clone(),
             name,
             self.binding(name, "media")?,
+        ))
+    }
+
+    /// The realtime binding of that name (opngw ADR-0156 §4): TURN credentials, SFU calls and
+    /// meetings.
+    pub fn realtime(&self, name: &str) -> Result<crate::realtime::RealtimeBinding> {
+        Ok(crate::realtime::RealtimeBinding::new(
+            self.clone(),
+            name,
+            self.binding(name, "realtime")?,
         ))
     }
 

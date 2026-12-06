@@ -57,7 +57,7 @@ public class EnvTests
     public void BindingKind_lists_every_kind()
     {
         Assert.Equal(
-            ["sqlite", "bucket", "postgres", "service", "kv", "queue", "workflow", "durable_object", "email", "vectorize", "images", "browser", "stream", "media"],
+            ["sqlite", "bucket", "postgres", "service", "kv", "queue", "workflow", "durable_object", "email", "vectorize", "images", "browser", "stream", "media", "realtime"],
             BindingKind.All);
     }
 

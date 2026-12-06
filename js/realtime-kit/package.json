@@ -1,0 +1,43 @@
+{
+  "name": "@opngw/realtime-kit",
+  "version": "0.1.0",
+  "description": "Meetings on opngw like RealtimeKit: join with a participant token, publish microphone, camera and screen, see the others, chat; plus Web Components that render a whole meeting",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "sideEffects": [
+    "./dist/ui.js"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/benouarets-dev/opngw-sdk.git",
+    "directory": "js/realtime-kit"
+  },
+  "homepage": "https://opngw.com",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./ui": {
+      "types": "./dist/ui.d.ts",
+      "default": "./dist/ui.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "opngw",
+    "webrtc",
+    "realtime",
+    "meetings",
+    "realtimekit"
+  ]
+}

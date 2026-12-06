@@ -315,7 +315,7 @@ impl Runtime {
                 // browser, stream, media: listed for discovery; their calls answer 501
                 // unsupported_in_dev.
                 "workflow" | "bucket" | "kv" | "queue" | "service" | "postgres" | "images"
-                | "browser" | "stream" | "media" => {}
+                | "browser" | "stream" | "media" | "realtime" => {}
                 other => {
                     return Err(config_error(format!(
                         "dev: binding {name}: kind {other:?} is not served by the dev runtime"

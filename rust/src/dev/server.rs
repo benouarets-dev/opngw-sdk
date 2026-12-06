@@ -247,6 +247,14 @@ impl Runtime {
                 "browsers run on opngw runners (ADR-0130); use a deployed environment",
             ));
         }
+        if area == "realtime" {
+            // TURN, the SFU and meetings run on opngw (ADR-0156).
+            return Err(Fail::new(
+                501,
+                "unsupported_in_dev",
+                "realtime bindings run on opngw (ADR-0156); use a deployed environment",
+            ));
+        }
         if area == "stream" || area == "media" {
             // Videos and media jobs live on opngw's control plane (ADR-0131 §7): low fidelity.
             return Err(Fail::new(

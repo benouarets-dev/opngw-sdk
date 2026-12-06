@@ -369,6 +369,18 @@ public final class Env implements AutoCloseable {
   }
 
   /**
+   * The realtime binding of that name (opngw ADR-0156 §4): TURN credentials, SFU calls and
+   * meetings.
+   *
+   * @throws BindingNotFoundException when there is none
+   * @throws WrongKindException when it is not a realtime binding
+   */
+  public RealtimeBinding realtime(String name) {
+    return binding(
+        name, Kind.REALTIME, RealtimeBinding.class, c -> new RealtimeBinding(this, name, c));
+  }
+
+  /**
    * The Durable Object namespace of that name (opngw ADR-0121 §6): ids and stubs whose calls go
    * through the bindings proxy.
    *

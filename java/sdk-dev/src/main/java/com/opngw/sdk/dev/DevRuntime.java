@@ -111,7 +111,8 @@ public final class DevRuntime implements AutoCloseable {
           Kind.IMAGES,
           Kind.BROWSER,
           Kind.STREAM,
-          Kind.MEDIA);
+          Kind.MEDIA,
+          Kind.REALTIME);
 
   private static final Set<String> HOP_BY_HOP =
       Set.of("host", "connection", "transfer-encoding", "content-length", "expect", "upgrade");
@@ -930,6 +931,13 @@ public final class DevRuntime implements AutoCloseable {
           501,
           "unsupported_in_dev",
           "browsers run on opngw runners (ADR-0130); use a deployed environment");
+    }
+    if (area.equals("realtime")) {
+      // TURN, the SFU and meetings run on opngw (ADR-0156).
+      throw new Fail(
+          501,
+          "unsupported_in_dev",
+          "realtime bindings run on opngw (ADR-0156); use a deployed environment");
     }
     if (area.equals("stream") || area.equals("media")) {
       // Videos and media jobs live on opngw's control plane (ADR-0131 §7): low fidelity.

@@ -67,6 +67,7 @@ from .kv import KV, KVList, KVValue, Seconds
 from .media import MediaBinding, MediaInput, MediaResult, MediaTransformer
 from .postgres import ConnInfo, Postgres, Role
 from .queue import ContentType, Message, Queue, QueueMessage, Retry
+from .realtime import RealtimeBinding
 from .service import RequestContent, Service, ServiceResponse
 from .sqlite import ExecResult, Result, Session, SQLite, SQLiteValue, Statement
 from .stream import (
@@ -109,6 +110,7 @@ __all__ = [
     "AsyncObjectBody",
     "AsyncPostgres",
     "AsyncQueue",
+    "AsyncRealtimeBinding",
     "AsyncSQLite",
     "AsyncService",
     "AsyncServiceResponse",
@@ -789,6 +791,51 @@ class AsyncMediaBinding:
         return AsyncMediaTransformer(self.sync.input(media))
 
 
+class AsyncRealtimeBinding:
+    """A realtime binding with ``async`` calls; see :class:`opngw.RealtimeBinding`."""
+
+    def __init__(self, binding: RealtimeBinding) -> None:
+        self.sync = binding
+        self.name = binding.name
+
+    async def generate_ice_servers(self, ttl: int | None = None) -> dict[str, Any]:
+        return await _thread(self.sync.generate_ice_servers, ttl)
+
+    async def new_session(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        return await _thread(self.sync.new_session, body)
+
+    async def new_tracks(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return await _thread(self.sync.new_tracks, session_id, body)
+
+    async def renegotiate(self, session_id: str, kind: str, sdp: str) -> dict[str, Any]:
+        return await _thread(self.sync.renegotiate, session_id, kind, sdp)
+
+    async def close_tracks(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return await _thread(self.sync.close_tracks, session_id, body)
+
+    async def update_tracks(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return await _thread(self.sync.update_tracks, session_id, body)
+
+    async def get_session(self, session_id: str) -> dict[str, Any]:
+        return await _thread(self.sync.get_session, session_id)
+
+    async def create_meeting(
+        self, title: str = "", record_on_start: bool = False
+    ) -> dict[str, Any]:
+        return await _thread(self.sync.create_meeting, title, record_on_start)
+
+    async def get_meeting(self, meeting_id: str) -> dict[str, Any]:
+        return await _thread(self.sync.get_meeting, meeting_id)
+
+    async def add_participant(self, meeting_id: str, **participant: Any) -> dict[str, Any]:
+        return await _thread(lambda: self.sync.add_participant(meeting_id, **participant))
+
+    async def refresh_participant_token(
+        self, meeting_id: str, participant_id: str
+    ) -> dict[str, Any]:
+        return await _thread(self.sync.refresh_participant_token, meeting_id, participant_id)
+
+
 class AsyncBrowser:
     """A browser binding with ``async`` methods; see :class:`opngw.Browser`."""
 
@@ -1039,6 +1086,9 @@ class AsyncEnv:
 
     def media(self, name: str) -> AsyncMediaBinding:
         return AsyncMediaBinding(self.sync.media(name))
+
+    def realtime(self, name: str) -> AsyncRealtimeBinding:
+        return AsyncRealtimeBinding(self.sync.realtime(name))
 
     def service(self, name: str) -> AsyncService:
         return AsyncService(self.sync.service(name))

@@ -1,5 +1,7 @@
 packages:
   - sdk
+  - realtime-kit
+  - realtime-kit-react-native
 allowBuilds:
   esbuild: false
 minimumReleaseAgeExclude:

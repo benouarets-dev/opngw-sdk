@@ -20,6 +20,7 @@ from .kv import KV
 from .media import MediaBinding
 from .postgres import Postgres, password_variable
 from .queue import Queue
+from .realtime import RealtimeBinding
 from .service import Service
 from .sqlite import SQLite
 from .stream import StreamBinding
@@ -54,6 +55,7 @@ Kind = Literal[
     "browser",
     "stream",
     "media",
+    "realtime",
 ]
 """The kind of a binding. Other strings may come from a newer runner."""
 
@@ -72,6 +74,7 @@ KINDS: tuple[str, ...] = (
     "browser",
     "stream",
     "media",
+    "realtime",
 )
 
 _B = TypeVar("_B")
@@ -343,6 +346,10 @@ class Env:
     def stream(self, name: str) -> StreamBinding:
         """The stream binding of that name (like Cloudflare's ``stream`` binding, ADR-0131 §7)."""
         return self._binding(name, "stream", lambda c: StreamBinding(self, name, c))
+
+    def realtime(self, name: str) -> RealtimeBinding:
+        """The realtime binding of that name (ADR-0156 §4): TURN, SFU calls and meetings."""
+        return self._binding(name, "realtime", lambda c: RealtimeBinding(self, name, c))
 
     def media(self, name: str) -> MediaBinding:
         """The media binding of that name (like Cloudflare's ``media`` binding, ADR-0131 §7)."""

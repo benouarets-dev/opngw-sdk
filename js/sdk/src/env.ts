@@ -25,6 +25,7 @@ import { ImagesBinding } from "./images.js"
 import { Browser } from "./browser.js"
 import { StreamBinding } from "./stream.js"
 import { MediaBinding } from "./media.js"
+import { RealtimeBinding } from "./realtime.js"
 
 /**
  * How one binding is reached. `{ kind }` alone uses the bindings RPC (what the runner injects);
@@ -84,6 +85,8 @@ export type BindingConfig =
   | { kind: "stream"; url?: string }
   /** Media transformations over the bindings RPC (ADR-0131 §7), like Cloudflare's `media`. */
   | { kind: "media"; url?: string }
+  /** Realtime over the bindings RPC (ADR-0156 §4): TURN credentials, SFU calls and meetings. */
+  | { kind: "realtime"; url?: string }
   /**
    * A Durable Object namespace (ADR-0091, ADR-0121): in isolates workerd's own binding for its
    * classes, handed out unchanged; elsewhere a {@link DurableObjectClient} over the bindings RPC.
@@ -111,6 +114,7 @@ export type Binding =
   | Browser
   | StreamBinding
   | MediaBinding
+  | RealtimeBinding
   | DurableObjectNamespace
 
 /**
@@ -156,6 +160,7 @@ const KINDS = new Set([
   "browser",
   "stream",
   "media",
+  "realtime",
   "durable_object",
 ])
 
@@ -418,6 +423,12 @@ class EnvState {
           transform: (options, input) => rpcFor().mediaTransform(name, options, input),
         })
       }
+      case "realtime": {
+        const rpcFor = () => this.rpc(name, config.url)
+        return new RealtimeBinding(name, {
+          call: (method, path, body) => rpcFor().realtimeCall(name, method, path, body),
+        })
+      }
       case "durable_object":
         return new DurableObjectClient(name, config, () => this.rpc(name, config.url))
       case "service": {
@@ -609,6 +620,14 @@ export function stream(name: string, e: Env = env): StreamBinding {
  */
 export function media(name: string, e: Env = env): MediaBinding {
   return typed<MediaBinding>(e, name, "media")
+}
+
+/**
+ * The realtime binding of that name (ADR-0156 §4): TURN credentials, SFU calls and meetings;
+ * throws when it is missing or of another kind.
+ */
+export function realtime(name: string, e: Env = env): RealtimeBinding {
+  return typed<RealtimeBinding>(e, name, "realtime")
 }
 
 /** The queue of that name (ADR-0090); throws when it is missing or of another kind. */

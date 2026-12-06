@@ -1,0 +1,90 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Opngw.Sdk;
+
+/// <summary>A realtime binding (opngw ADR-0154–0156): TURN credentials like Cloudflare's TURN
+/// service, calls of Cloudflare's Realtime SFU API and meetings like RealtimeKit, for the
+/// environment's own TURN key and SFU app, which opngw creates on first use. The runner's bindings
+/// proxy forwards the calls below <c>/v1/realtime/{name}/</c> with the environment's realtime
+/// token. Safe for concurrent use.</summary>
+public sealed class RealtimeBinding
+{
+    private readonly Env _env;
+    private readonly BindingConfig _config;
+
+    internal RealtimeBinding(Env env, string name, BindingConfig config)
+    {
+        _env = env;
+        Name = name;
+        _config = config;
+    }
+
+    /// <summary>The binding's name.</summary>
+    public string Name { get; }
+
+    private static string Seg(string value) => Uri.EscapeDataString(value);
+
+    /// <summary>One call below the binding; the answer's JSON object.</summary>
+    public async Task<JsonObject> CallAsync(HttpMethod method, string path, JsonObject? body = null, CancellationToken cancellationToken = default)
+    {
+        var url = $"{_env.BaseUrl(Name, _config.Url)}/v1/realtime/{Seg(Name)}/{path}";
+        var call = body is null
+            ? new RpcCall(method, url, Name)
+            : new RpcCall(method, url, Name) { Content = Transport.JsonContent(JsonSerializer.SerializeToUtf8Bytes(body)) };
+        using var doc = await _env.Transport.CallObjectAsync(call, cancellationToken).ConfigureAwait(false);
+        return JsonNode.Parse(doc.RootElement.GetRawText()) as JsonObject ?? [];
+    }
+
+    /// <summary>Short-lived TURN credentials <c>{"iceServers": [...]}</c>; <paramref name="ttl"/>
+    /// 1–172800 seconds, 0 for the default.</summary>
+    public Task<JsonObject> GenerateIceServersAsync(int ttl = 0, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Post, "turn/ice-servers", ttl > 0 ? new JsonObject { ["ttl"] = ttl } : [], cancellationToken);
+
+    /// <summary>Cloudflare's <c>sessions/new</c>.</summary>
+    public Task<JsonObject> NewSessionAsync(JsonObject? body = null, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Post, "sfu/sessions/new", body ?? [], cancellationToken);
+
+    /// <summary>Cloudflare's <c>tracks/new</c>.</summary>
+    public Task<JsonObject> NewTracksAsync(string sessionId, JsonObject body, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Post, $"sfu/sessions/{Seg(sessionId)}/tracks/new", body, cancellationToken);
+
+    /// <summary>Cloudflare's <c>renegotiate</c> with the client's answer (or offer).</summary>
+    public Task<JsonObject> RenegotiateAsync(string sessionId, string type, string sdp, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Put, $"sfu/sessions/{Seg(sessionId)}/renegotiate",
+            new JsonObject { ["sessionDescription"] = new JsonObject { ["type"] = type, ["sdp"] = sdp } }, cancellationToken);
+
+    /// <summary>Cloudflare's <c>tracks/close</c>.</summary>
+    public Task<JsonObject> CloseTracksAsync(string sessionId, JsonObject body, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Put, $"sfu/sessions/{Seg(sessionId)}/tracks/close", body, cancellationToken);
+
+    /// <summary>The preferred simulcast layer of pulled tracks.</summary>
+    public Task<JsonObject> UpdateTracksAsync(string sessionId, JsonObject body, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Put, $"sfu/sessions/{Seg(sessionId)}/tracks/update", body, cancellationToken);
+
+    /// <summary>Cloudflare's <c>GET sessions/{id}</c>.</summary>
+    public Task<JsonObject> GetSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Get, $"sfu/sessions/{Seg(sessionId)}", null, cancellationToken);
+
+    /// <summary>A new meeting.</summary>
+    public Task<JsonObject> CreateMeetingAsync(string title = "", CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Post, "meetings", new JsonObject { ["title"] = title }, cancellationToken);
+
+    /// <summary>A meeting by id.</summary>
+    public Task<JsonObject> GetMeetingAsync(string meetingId, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Get, $"meetings/{Seg(meetingId)}", null, cancellationToken);
+
+    /// <summary>Adds a participant (preset <c>group_call_participant</c> without one); the
+    /// answer's <c>token</c> joins the meeting from a client kit.</summary>
+    public Task<JsonObject> AddParticipantAsync(string meetingId, string name, string customParticipantId, string? presetName = null, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Post, $"meetings/{Seg(meetingId)}/participants", new JsonObject
+        {
+            ["name"] = name,
+            ["custom_participant_id"] = customParticipantId,
+            ["preset_name"] = presetName ?? "group_call_participant",
+        }, cancellationToken);
+
+    /// <summary>A new token for a participant; older ones stop working.</summary>
+    public Task<JsonObject> RefreshParticipantTokenAsync(string meetingId, string participantId, CancellationToken cancellationToken = default) =>
+        CallAsync(HttpMethod.Post, $"meetings/{Seg(meetingId)}/participants/{Seg(participantId)}/token", null, cancellationToken);
+}

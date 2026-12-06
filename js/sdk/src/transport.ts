@@ -979,6 +979,21 @@ export class BindingsRpc {
    * `method /v1/stream/{name}/{path}`: the successful answer; a failure throws Cloudflare's
    * stream error for its code (see {@link streamError}).
    */
+  /** `{method} /v1/realtime/{name}/{path}` with the call's JSON; the answer's JSON (ADR-0156). */
+  async realtimeCall(name: string, method: string, path: string, body?: unknown): Promise<unknown> {
+    const ctx = `realtime ${name}`
+    const init: RequestInit = { method }
+    if (body !== undefined) {
+      init.body = JSON.stringify(body)
+      init.headers = { "content-type": "application/json" }
+    }
+    const res = await this.expectOk(
+      await this.call(`${this.baseUrl}/v1/realtime/${encodeURIComponent(name)}/${path}`, init, ctx),
+      ctx,
+    )
+    return await res.json()
+  }
+
   async streamCall(
     name: string,
     method: string,

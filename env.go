@@ -39,6 +39,9 @@ const (
 	// KindMedia is a media transformations binding like Cloudflare's media binding (opngw
 	// ADR-0131 §7): [Env.Media].
 	KindMedia Kind = "media"
+	// KindRealtime is a realtime binding: TURN credentials, SFU calls and meetings (opngw
+	// ADR-0156).
+	KindRealtime Kind = "realtime"
 	// KindDurableObject is a Durable Object namespace (opngw ADR-0091, ADR-0121):
 	// [Env.DurableObject].
 	KindDurableObject Kind = "durable_object"

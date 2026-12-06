@@ -47,7 +47,7 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
     {
         BindingKind.Sqlite, BindingKind.Bucket, BindingKind.Kv, BindingKind.Queue, BindingKind.Service, BindingKind.Postgres,
         BindingKind.Workflow, BindingKind.Email, BindingKind.Vectorize, BindingKind.Images, BindingKind.Browser,
-        BindingKind.Stream, BindingKind.Media,
+        BindingKind.Stream, BindingKind.Media, BindingKind.Realtime,
     };
 
     /// <summary>A binding with what the runtime keeps for it.</summary>

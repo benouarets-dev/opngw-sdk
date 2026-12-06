@@ -49,6 +49,7 @@ pub mod media;
 pub mod objects;
 pub mod postgres;
 pub mod queue;
+pub mod realtime;
 mod rpc;
 pub mod service;
 pub mod sqlite;
@@ -84,6 +85,7 @@ pub use crate::media::{MediaBinding, MediaOutput, MediaResult, MediaTransform, M
 #[cfg(feature = "identity")]
 pub use crate::postgres::identity_claims;
 pub use crate::postgres::{CLAIMS_SETTING, claims_statement};
+pub use crate::realtime::RealtimeBinding;
 pub use crate::stream::{
     StreamBinding, StreamCaption, StreamClipParams, StreamDirectUpload,
     StreamDirectUploadCreateParams, StreamDownload, StreamDownloadGetResponse,

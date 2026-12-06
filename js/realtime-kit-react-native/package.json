@@ -1,0 +1,32 @@
+{
+  "name": "@opngw/realtime-kit-react-native",
+  "version": "0.1.0",
+  "description": "Meetings on opngw in React Native and Expo: the realtime kit over react-native-webrtc with a hook and participant views (the app provides react, react-native and react-native-webrtc)",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/benouarets-dev/opngw-sdk.git",
+    "directory": "js/realtime-kit-react-native"
+  },
+  "homepage": "https://opngw.com",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@opngw/realtime-kit": "workspace:*"
+  }
+}

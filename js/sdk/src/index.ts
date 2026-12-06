@@ -19,6 +19,7 @@ export {
   browser,
   stream,
   media,
+  realtime,
   durableObject,
   type Env,
   type EnvOptions,
@@ -362,3 +363,12 @@ export {
   type RemoteIdentityKeysOptions,
   type VerifyIdentityOptions,
 } from "./identity.js"
+export {
+  RealtimeBinding,
+  type IceServer,
+  type Meeting,
+  type ParticipantInput,
+  type ParticipantWithToken,
+  type RealtimeBackend,
+  type SessionDescription,
+} from "./realtime.js"
