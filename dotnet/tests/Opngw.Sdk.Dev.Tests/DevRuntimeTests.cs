@@ -581,7 +581,7 @@ public sealed class DevRuntimeTests : IDisposable
     }
 
     [Fact]
-    public async Task Unserved_kinds_answer_unsupported_in_dev()
+    public async Task Browsers_answer_unsupported_in_dev()
     {
         await using (var r = await DevAsync(new() { Bindings = Bindings(("web", new(BindingKind.Browser)), ("checkout", new(BindingKind.Workflow))) }))
         using (var env = r.Env())
@@ -590,8 +590,9 @@ public sealed class DevRuntimeTests : IDisposable
             var e = await Assert.ThrowsAnyAsync<OpngwException>(() => env.Browser("web").AcquireAsync());
             Assert.Equal(501, e.Status);
             Assert.Equal("unsupported_in_dev", e.Code);
-            var w = await Assert.ThrowsAnyAsync<OpngwException>(() => env.Workflow("checkout").CreateAsync(new WorkflowCreateOptions { Id = "i-1" }));
-            Assert.Equal("unsupported_in_dev", w.Code);
+            // Workflows are served: an instance waits for its first call.
+            var w = await env.Workflow("checkout").CreateAsync(new WorkflowCreateOptions { Id = "i-1" });
+            Assert.Equal("queued", (await w.StatusAsync()).Status);
             Assert.Equal("""{"checkout":{"kind":"workflow","workflow":"checkout"},"web":{"kind":"browser"}}""", r.BindingsJson());
             using var client = new HttpClient();
             using var response = await client.GetAsync(r.Url + "/v1/kv/nope/keys");

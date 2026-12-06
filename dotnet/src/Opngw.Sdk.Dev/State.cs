@@ -108,12 +108,12 @@ internal sealed class State : IDisposable
         }
     }
 
-    private long Ms() => _clock.Now.ToUnixTimeMilliseconds();
+    internal long Ms() => _clock.Now.ToUnixTimeMilliseconds();
 
     private long Seconds() => _clock.Now.ToUnixTimeSeconds();
 
     /// <summary>Work in one transaction.</summary>
-    private T Tx<T>(Func<SqliteTransaction, T> work)
+    internal T Tx<T>(Func<SqliteTransaction, T> work)
     {
         lock (_lock)
         {
@@ -124,7 +124,7 @@ internal sealed class State : IDisposable
         }
     }
 
-    private static SqliteCommand Command(SqliteTransaction tx, string sql, params object?[] args)
+    internal static SqliteCommand Command(SqliteTransaction tx, string sql, params object?[] args)
     {
         var command = tx.Connection!.CreateCommand();
         command.Transaction = tx;
@@ -150,7 +150,7 @@ internal sealed class State : IDisposable
         return command;
     }
 
-    private static int Update(SqliteTransaction tx, string sql, params object?[] args)
+    internal static int Update(SqliteTransaction tx, string sql, params object?[] args)
     {
         using var command = Command(tx, sql, args);
         return command.ExecuteNonQuery();

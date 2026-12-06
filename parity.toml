@@ -9,7 +9,6 @@
 # export needs an entry here, and with it the other languages.
 
 [known]
-dotnet-in-progress = "opngw ADR-0132: the .NET SDK (dotnet/) is built feature by feature; this reason goes when its last feature lands"
 
 # --- environment ----------------------------------------------------------------------------------
 
@@ -604,7 +603,7 @@ ts = { file = "js/sdk/src/testing/workflow-engine.ts", symbols = ["WorkflowTestE
 go = { file = "dev/workflows.go", symbols = ["WorkflowEngine", "NewWorkflowEngine", "NewWorkflowEngineCaller", "WorkflowInstance.Run", "WorkflowInstance.Restart", "Clock"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["WorkflowEngine", "WorkflowInstance.run", "WorkflowInstance.restart", "Clock"] }
 rs = { file = "rust/src/dev/workflows.rs", symbols = ["WorkflowEngine", "WorkflowInstance.run", "WorkflowInstance.restart", "Clock"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk.Dev/WorkflowEngine.cs", "dotnet/src/Opngw.Sdk.Dev/DevWorkflowInstance.cs", "dotnet/src/Opngw.Sdk.Dev/DevClock.cs", "dotnet/src/Opngw.Sdk.Dev/DevRuntime.cs"], symbols = ["WorkflowEngine", "WorkflowEngine.Create", "WorkflowEngine.RunDueAsync", "WorkflowEngineOptions", "WorkflowCaller", "DevWorkflowInstance", "DevWorkflowInstance.RunAsync", "DevWorkflowInstance.Restart", "DevWorkflowInstance.SendEvent", "DevWorkflowStep", "DevClock", "DevRuntime.Workflow"] }
 java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/WorkflowEngine.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevWorkflowInstance.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevWorkflowStep.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevClock.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java"], symbols = ["WorkflowEngine", "WorkflowEngine.of", "WorkflowEngine.create", "WorkflowEngine.runDue", "WorkflowEngine.Caller", "DevWorkflowInstance", "DevWorkflowInstance.run", "DevWorkflowInstance.restart", "DevWorkflowInstance.sendEvent", "DevWorkflowStep", "DevClock", "DevRuntime.workflow"] }
 
 [features.dev-runtime]
@@ -631,7 +630,7 @@ ts = { files = ["js/sdk/src/dev/index.ts", "js/sdk/src/dev/email.ts"], symbols =
 go = { files = ["dev/runtime.go", "dev/email.go", "dev/email_send.go"], symbols = ["Binding.AllowedSenderAddresses", "Binding.DestinationAddress", "Binding.AllowedDestinationAddresses", "Runtime.serveEmail", "Runtime.sendCloudflare", "checkEmail", "checkHeaders", "buildEmail"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime._rpc_email", "Runtime._send_email", "_check_headers"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/email.rs", "rust/src/dev/email_send.rs"], symbols = ["Binding.allowed_sender_addresses", "Binding.destination_address", "Binding.allowed_destination_addresses", "Runtime.serve_email", "Runtime.send_cloudflare", "check_headers"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk.Dev/Options.cs", "dotnet/src/Opngw.Sdk.Dev/Mail.cs"], symbols = ["DevBinding.AllowedSenderAddresses", "DevBinding.DestinationAddress", "DevBinding.AllowedDestinationAddresses", "DevMail.Serve", "DevMail.Send", "DevMail.Policy", "DevMail.CheckHeaders", "DevMail.ParseBuilder", "DevMail.ParseRaw"] }
 java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevBinding.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Mail.java"], symbols = ["DevBinding.allowedSenderAddresses", "DevBinding.destinationAddress", "DevBinding.allowedDestinationAddresses", "Mail.serve", "Mail.send", "Mail.policy", "Mail.checkHeaders", "Mail.parseBuilder", "Mail.parseRaw"] }
 
 [features.vectorize-dev]
@@ -640,7 +639,7 @@ ts = { file = "js/sdk/src/dev/vectorize.ts", symbols = ["DevVectorIndex.insert",
 go = { files = ["dev/runtime.go", "dev/vectorize.go"], symbols = ["Binding.Dimensions", "Binding.Metric", "Binding.MetadataIndexes", "Runtime.serveVectorize", "compileFilter", "vectorDistance", "indexedMetadata"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime._rpc_vectorize", "_compile_filter", "_distance", "_indexed"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/vectorize.rs"], symbols = ["Binding.dimensions", "Binding.metric", "Binding.metadata_indexes", "Runtime.serve_vectorize", "compile_filter", "distance", "indexed"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk.Dev/Options.cs", "dotnet/src/Opngw.Sdk.Dev/VectorIndex.cs"], symbols = ["DevBinding.Dimensions", "DevBinding.Metric", "DevBinding.MetadataIndexes", "DevVectorIndex.Serve", "DevVectorIndex.CompileFilter", "DevVectorIndex.Distance", "DevVectorIndex.Indexed"] }
 java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevBinding.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/VectorIndex.java"], symbols = ["DevBinding.dimensions", "DevBinding.metric", "DevBinding.metadataIndexes", "VectorIndex.serve", "VectorIndex.compileFilter", "VectorIndex.distance", "VectorIndex.indexed"] }
 
 [features.images-dev]
@@ -649,7 +648,7 @@ ts = { file = "js/sdk/src/dev/images.ts", symbols = ["sniffImage", "devImagesInf
 go = { files = ["dev/runtime.go", "dev/images.go"], symbols = ["Runtime.serveImages", "sniffImage"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._rpc_images", "_sniff_image", "_multipart"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/images.rs"], symbols = ["Runtime.serve_images", "sniff_image", "multipart"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk.Dev/DevRuntime.Rpc.cs", "dotnet/src/Opngw.Sdk.Dev/Images.cs"], symbols = ["DevRuntime.Images", "DevImages.SniffImage", "DevImages.Multipart"] }
 java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Images.java"], symbols = ["DevRuntime.images", "Images.sniffImage", "Images.multipart"] }
 
 [features.stream-media-dev]
@@ -658,7 +657,7 @@ ts = { file = "js/sdk/src/dev/index.ts", symbols = ["DevBinding"] }
 go = { files = ["dev/runtime.go", "dev/server.go"], symbols = ["Runtime.add", "Runtime.serve"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._add", "Runtime._route"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/server.rs"], symbols = ["Runtime.start", "Runtime.serve"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk.Dev/DevRuntime.cs", "dotnet/src/Opngw.Sdk.Dev/DevRuntime.Rpc.cs"], symbols = ["DevRuntime.Add", "DevRuntime.RouteAsync"] }
 java = { file = "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java", symbols = ["DevRuntime.add", "DevRuntime.route"] }
 
 # --- public names that are no feature of their own ---------------------------------------------

@@ -131,6 +131,18 @@ public sealed class Invocations
     /// <summary>The expected token; default the variable <c>OPNGW_INVOCATION_TOKEN</c>.</summary>
     public string? Token { get; init; }
 
+    /// <summary>The workflow that answers calls of the workflow <paramref name="name"/>:
+    /// <see cref="Workflow"/>, else the one in <see cref="Workflows"/> under that name;
+    /// <see langword="null"/> for none (the dev runtime runs it in process on its clock).</summary>
+    public IWorkflow? WorkflowFor(string? name)
+    {
+        if (Workflow is { } workflow)
+        {
+            return workflow;
+        }
+        return name is not null && Workflows is { } named && named.TryGetValue(name, out var found) ? found : null;
+    }
+
     /// <summary>Whether a request is one of opngw's invocations (by method and path only).</summary>
     public static bool IsInvocation(string method, string path)
     {

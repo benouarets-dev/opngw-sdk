@@ -7,8 +7,9 @@ namespace Opngw.Sdk.Dev;
 
 /// <summary>A local opngw for development and tests: SQLite bindings on files or in memory (D1's
 /// semantics, sessions on the one file), buckets with conditions, ranges, metadata and versions, KV
-/// with expiration, queues with consumers, retries and dead-letter queues, cron, service and
-/// PostgreSQL bindings, all behind a bindings RPC server (version 1), so the SDK in this process
+/// with expiration, queues with consumers, retries and dead-letter queues, cron, workflows on a
+/// <see cref="WorkflowEngine"/>, email kept as <c>.eml</c> files, vector indexes, low-fidelity
+/// images, service and PostgreSQL bindings, all behind a bindings RPC server (version 1), so the SDK in this process
 /// (<see cref="Env"/>), any other SDK, or a container (<see cref="Environ"/>) uses it unchanged.
 /// Cron fires and queue batches reach an <see cref="InvocationHandler"/> in this process or a
 /// component's URL, on a real or virtual <see cref="DevClock"/> (<see cref="TickAsync"/>,
@@ -28,8 +29,12 @@ namespace Opngw.Sdk.Dev;
 /// await env.Queue("jobs").SendAsync(new { id = 1 });
 /// await dev.DrainAsync();
 /// </code>
-/// Workflow, email, vector index, images and browser bindings are listed (for discovery) and their
-/// calls answer 501 <c>unsupported_in_dev</c>. Safe for concurrent use.</summary>
+/// Workflows run in this process when the <see cref="DevRuntimeOptions.Invocations"/> handler comes
+/// from <see cref="InvocationHandlers.From"/> with an <see cref="Invocations"/> that has them (on the
+/// runtime's clock), else each call goes to the invocations target (<c>POST /.opngw/v1/workflow</c>).
+/// Browser, stream and media bindings are listed (for discovery) and their calls answer 501
+/// <c>unsupported_in_dev</c>: browsers run on opngw runners only, stream and media bindings on
+/// opngw's control plane (ADR-0131). Safe for concurrent use.</summary>
 public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
 {
     /// <summary>The largest object the dev runtime keeps (it holds bodies in SQLite).</summary>
@@ -42,10 +47,18 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
     {
         BindingKind.Sqlite, BindingKind.Bucket, BindingKind.Kv, BindingKind.Queue, BindingKind.Service, BindingKind.Postgres,
         BindingKind.Workflow, BindingKind.Email, BindingKind.Vectorize, BindingKind.Images, BindingKind.Browser,
+        BindingKind.Stream, BindingKind.Media,
     };
 
     /// <summary>A binding with what the runtime keeps for it.</summary>
-    private sealed record Bound(string Name, DevBinding Config, SqliteDb? Sqlite, QueueSettings Queue);
+    private sealed record Bound(
+        string Name,
+        DevBinding Config,
+        SqliteDb? Sqlite,
+        QueueSettings Queue,
+        WorkflowEngine? Engine,
+        DevMail? Mail,
+        DevVectorIndex? Vectors);
 
     private readonly string? _dir;
     private readonly IReadOnlyList<Cron> _crons;
@@ -152,6 +165,18 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
         {
             throw new ArgumentException($"dev: binding {name}: DeliveryDelay is 0 to 12 hours");
         }
+        if (binding.Retries < 0)
+        {
+            throw new ArgumentException($"dev: binding {name}: Retries are 0 or more");
+        }
+        if (binding.Kind == BindingKind.Email)
+        {
+            DevMail.CheckBinding(name, binding);
+        }
+        if (binding.Kind == BindingKind.Vectorize)
+        {
+            DevVectorIndex.CheckBinding(name, binding);
+        }
     }
 
     private void Add(string name, DevBinding binding)
@@ -172,10 +197,44 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
             (long)(consumer?.RetryDelay ?? TimeSpan.Zero).TotalMilliseconds,
             consumer?.DeadLetter,
             (long)binding.DeliveryDelay.TotalMilliseconds);
+        var engine = binding.Kind == BindingKind.Workflow ? NewEngine(name, binding) : null;
+        var mail = binding.Kind == BindingKind.Email ? new DevMail(name, binding, _dir, Clock) : null;
+        var vectors = binding.Kind == BindingKind.Vectorize ? new DevVectorIndex(_state, name, binding) : null;
         lock (_lock)
         {
-            _bindings[name] = new Bound(name, binding, sqlite, settings);
+            _bindings[name] = new Bound(name, binding, sqlite, settings, engine, mail, vectors);
         }
+    }
+
+    /// <summary>A workflow binding's engine: the workflow in this process when the SDK's
+    /// <see cref="Invocations"/> behind the handler has it, else calls of the invocations target.</summary>
+    private WorkflowEngine NewEngine(string name, DevBinding binding)
+    {
+        var workflow = binding.Workflow ?? name;
+        var component = InvocationHandlers.Of(_invocations);
+        var found = component?.WorkflowFor(workflow);
+        return new WorkflowEngine(new WorkflowEngineOptions
+        {
+            Name = workflow,
+            Retries = binding.Retries,
+            Clock = Clock,
+            Workflow = found,
+            RunOptions = component?.WorkflowOptions,
+            Caller = found is null ? (body, cancellationToken) => InvokeAsync(InvocationCall.WorkflowPath, body.ToArray(), cancellationToken) : null,
+        });
+    }
+
+    /// <summary>The engine of a workflow binding. Throws <see cref="ArgumentException"/> when
+    /// there is no workflow binding <paramref name="name"/>.</summary>
+    public WorkflowEngine Workflow(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        Bound? b;
+        lock (_lock)
+        {
+            _bindings.TryGetValue(name, out b);
+        }
+        return b?.Engine ?? throw new ArgumentException($"dev: {name} is not a workflow binding", nameof(name));
     }
 
     // --- what other processes need -----------------------------------------------------------------
@@ -202,10 +261,20 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
         var output = new JsonObject();
         foreach (var b in AllBound())
         {
-            var entry = new JsonObject { ["kind"] = b.Config.Kind };
-            if (b.Config.Kind == BindingKind.Workflow)
+            // Sorted keys, like the other SDKs' discovery.
+            var entry = new JsonObject();
+            if (b.Config.Kind == BindingKind.Vectorize)
             {
-                entry["workflow"] = b.Config.Workflow ?? b.Name;
+                entry["dimensions"] = b.Config.Dimensions;
+            }
+            entry["kind"] = b.Config.Kind;
+            if (b.Config.Kind == BindingKind.Vectorize)
+            {
+                entry["metric"] = b.Config.Metric ?? "cosine";
+            }
+            if (b.Engine is not null)
+            {
+                entry["workflow"] = b.Engine.Name;
             }
             output[b.Name] = entry;
         }
@@ -444,9 +513,9 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
     }
 
     /// <summary>Does the work that is due at the runtime's time, once: cron fires of the current
-    /// minute (the first tick only notes the minute; fires of the last five minutes are caught up)
-    /// and one batch per queue with a consumer and visible messages. A failed fire or batch does
-    /// not stop the others. Returns whether it did anything; throws
+    /// minute (the first tick only notes the minute; fires of the last five minutes are caught up),
+    /// one batch per queue with a consumer and visible messages, and a call of every due workflow
+    /// instance. A failed fire or batch does not stop the others. Returns whether it did anything; throws
     /// <see cref="InvalidOperationException"/> after all the work when something failed (the first
     /// failure, or an <see cref="AggregateException"/> of all, as the inner exception).</summary>
     public async Task<bool> TickAsync(CancellationToken cancellationToken = default)
@@ -493,6 +562,10 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
         }
         foreach (var b in AllBound())
         {
+            if (b.Engine is not null && await b.Engine.RunDueAsync(cancellationToken).ConfigureAwait(false) > 0)
+            {
+                did = true;
+            }
             if (b.Config.Consumer is null)
             {
                 continue;
@@ -523,12 +596,25 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
             errors.Count == 1 ? errors[0] : new AggregateException(errors));
     }
 
-    /// <summary>The earliest time something becomes due (a delayed or retried message), if any.</summary>
+    /// <summary>The earliest time something becomes due (a delayed or retried message, a workflow's
+    /// sleep or retry), if any.</summary>
     private DateTimeOffset? NextDue()
     {
         DateTimeOffset? next = null;
         foreach (var b in AllBound())
         {
+            foreach (var i in b.Engine?.Instances ?? [])
+            {
+                var s = i.Status;
+                if (i.NextAt is not { } due || i.Ended || s is "paused" or "waiting")
+                {
+                    continue;
+                }
+                if (next is null || due < next)
+                {
+                    next = due;
+                }
+            }
             if (b.Config.Consumer is null || _state.QueueNext(b.Name) is not { } at)
             {
                 continue;
@@ -542,9 +628,9 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
         return next;
     }
 
-    /// <summary>Does all work until nothing is left but future cron fires: it ticks, and on a
-    /// virtual clock moves the clock to the next delayed or retried message. On the real clock it
-    /// stops when nothing is due now. Throws <see cref="InvalidOperationException"/> when something
+    /// <summary>Does all work until nothing is left but waits for events and future cron fires: it
+    /// ticks, and on a virtual clock moves the clock to the next delayed or retried message,
+    /// workflow sleep or retry. On the real clock it stops when nothing is due now. Throws <see cref="InvalidOperationException"/> when something
     /// failed (after the loop) or the work did not settle within <paramref name="maxTicks"/>.</summary>
     public async Task DrainAsync(int maxTicks = 10_000, CancellationToken cancellationToken = default)
     {

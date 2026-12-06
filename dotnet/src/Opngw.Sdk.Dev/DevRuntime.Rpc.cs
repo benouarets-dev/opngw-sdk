@@ -103,6 +103,13 @@ public sealed partial class DevRuntime
         {
             return await RouteAsync(method, target, headers, body, cancellationToken).ConfigureAwait(false);
         }
+        catch (OpngwException error)
+        {
+            var status = error.Status != 0 ? error.Status : 400;
+            var h = new Dictionary<string, string>(StringComparer.Ordinal) { ["x-opngw-error"] = error.Code };
+            var reply = Json(status, ErrorBody(error.Code, error.Detail), h);
+            return method == "HEAD" ? reply with { Body = [] } : reply;
+        }
         catch (DevFailure failure)
         {
             var h = new Dictionary<string, string>(failure.Headers, StringComparer.Ordinal);
@@ -137,7 +144,7 @@ public sealed partial class DevRuntime
         }
     }
 
-    private static void Allow(string method, string allowed)
+    internal static void Allow(string method, string allowed)
     {
         if (!allowed.Split(", ").Contains(method))
         {
@@ -176,9 +183,9 @@ public sealed partial class DevRuntime
         return b;
     }
 
-    /// <summary>Routes a call of the bindings RPC to its kind; kinds the .NET dev runtime does not
-    /// serve yet answer 501 <c>unsupported_in_dev</c>, browsers always (they run on opngw runners,
-    /// ADR-0130).</summary>
+    /// <summary>Routes a call of the bindings RPC to its kind; browsers (they run on opngw runners,
+    /// ADR-0130), stream and media bindings (opngw's control plane, ADR-0131 §7) answer 501
+    /// <c>unsupported_in_dev</c>.</summary>
     private async Task<Reply> RouteAsync(string method, string target, IReadOnlyDictionary<string, string> headers, byte[] body, CancellationToken cancellationToken)
     {
         var q = target.IndexOf('?', StringComparison.Ordinal);
@@ -202,6 +209,11 @@ public sealed partial class DevRuntime
         {
             throw new DevFailure(501, "unsupported_in_dev", "browsers run on opngw runners (ADR-0130); use a deployed environment");
         }
+        if (area is "stream" or "media")
+        {
+            // Videos and media jobs live on opngw's control plane (ADR-0131 §7): low fidelity.
+            throw new DevFailure(501, "unsupported_in_dev", area + " bindings run on opngw's control plane (ADR-0131); use a deployed environment");
+        }
         if (!Areas.TryGetValue(area, out var kind))
         {
             throw DevFailure.UnknownCall();
@@ -219,8 +231,113 @@ public sealed partial class DevRuntime
             BindingKind.Service => await ServiceAsync(method, b, tail, rawQuery, headers, body, cancellationToken).ConfigureAwait(false),
             BindingKind.Kv => Kv(method, b, tail, query, headers, body),
             BindingKind.Queue => Queue(method, b, tail, body),
-            _ => throw new DevFailure(501, "unsupported_in_dev", $"the .NET dev runtime does not serve {kind} bindings yet"),
+            BindingKind.Workflow => WorkflowRpc(method, b, tail, body),
+            BindingKind.Email => b.Mail!.Serve(method, tail, headers, body),
+            BindingKind.Vectorize => Json(200, b.Vectors!.Serve(method, tail ?? "", body)),
+            BindingKind.Images => Images(method, tail, headers, body),
+            _ => throw new DevFailure(501, "unsupported_in_dev", $"the .NET dev runtime does not serve {kind} bindings"),
         };
+    }
+
+    private static string WireStatus(string status) => status switch
+    {
+        "retrying" => "running",
+        "sleeping" => "waiting",
+        _ => status,
+    };
+
+    /// <summary><c>/v1/workflow/{name}/instances[/{id}[/{action}]]</c> on the binding's engine.</summary>
+    private Reply WorkflowRpc(string method, Bound b, string? tail, byte[] body)
+    {
+        var engine = b.Engine!;
+        var parts = (tail ?? "").Split('/');
+        if (parts[0] != "instances")
+        {
+            throw DevFailure.UnknownCall();
+        }
+        if (parts.Length == 1)
+        {
+            Allow(method, "POST");
+            var data = Parse(body);
+            var parameters = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("params", out var p) ? p : (JsonElement?)null;
+            if (parameters is { } given && DevUtil.Compact(given).Length > 1 << 20)
+            {
+                throw new DevFailure(413, "too_large", "params have at most 1 MiB");
+            }
+            var id = DevUtil.Get(data, "id");
+            if (id is { ValueKind: not JsonValueKind.String })
+            {
+                throw DevFailure.Invalid("id is a string");
+            }
+            var instance = engine.Create(id?.GetString(), parameters);
+            Wake();
+            return Json(201, new JsonObject { ["id"] = instance.Id, ["status"] = "queued" });
+        }
+        var instanceId = DevUtil.PathUnescape(parts[1]) ?? throw DevFailure.Invalid("the instance id is not valid");
+        var found = engine.Instance(instanceId) ?? throw new DevFailure(404, "instance_not_found", "no instance " + instanceId);
+        if (parts.Length == 2)
+        {
+            Allow(method, "GET");
+            var status = found.Status;
+            var output = new JsonObject { ["id"] = instanceId, ["status"] = WireStatus(status) };
+            if (status == "complete")
+            {
+                output["output"] = found.Output is { } o ? JsonNode.Parse(o.GetRawText()) : null;
+            }
+            if (status == "errored")
+            {
+                var error = found.Error;
+                output["error"] = new JsonObject { ["name"] = "Error", ["message"] = string.IsNullOrEmpty(error) ? "failed" : error };
+            }
+            return Json(200, output);
+        }
+        if (parts.Length != 3)
+        {
+            throw DevFailure.UnknownCall();
+        }
+        Allow(method, "POST");
+        var action = parts[2];
+        if (action == "events")
+        {
+            var data = Parse(body);
+            if (DevUtil.Text(data, "type") is not { Length: > 0 and <= 256 } type)
+            {
+                throw DevFailure.Invalid("type has 1 to 256 characters");
+            }
+            found.SendEvent(type, data.TryGetProperty("payload", out var payload) ? payload : null);
+            Wake();
+            return new Reply(204, new Dictionary<string, string>(StringComparer.Ordinal), []);
+        }
+        switch (action)
+        {
+            case "pause":
+                found.Pause();
+                break;
+            case "resume":
+                found.Resume();
+                break;
+            case "terminate":
+                found.Terminate();
+                break;
+            case "restart":
+                found.Restart();
+                break;
+            default:
+                throw DevFailure.UnknownCall();
+        }
+        Wake();
+        return Json(200, new JsonObject { ["id"] = instanceId, ["status"] = WireStatus(found.Status) });
+    }
+
+    /// <summary><c>POST /v1/images/{name}/{info,transform}</c>, low fidelity (ADR-0131 §2).</summary>
+    private static Reply Images(string method, string? tail, IReadOnlyDictionary<string, string> headers, byte[] body)
+    {
+        if (tail is not ("info" or "transform"))
+        {
+            throw DevFailure.UnknownCall();
+        }
+        Allow(method, "POST");
+        return DevImages.Serve(tail, headers, body);
     }
 
     private static Reply Sqlite(string method, Bound b, string? tail, IReadOnlyDictionary<string, string> headers, byte[] body)

@@ -3,7 +3,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <PackageId>Opngw.Sdk.Dev</PackageId>
     <RootNamespace>Opngw.Sdk.Dev</RootNamespace>
-    <Description>The opngw dev runtime for .NET: a local opngw behind a bindings RPC server for development and tests (SQLite on files with D1's semantics, buckets, KV, queues with consumers, cron, service and PostgreSQL bindings) on a real or virtual clock, in the same state.sqlite as the other SDKs' dev runtimes.</Description>
+    <Description>The opngw dev runtime for .NET: a local opngw behind a bindings RPC server for development and tests (SQLite on files with D1's semantics, buckets, KV, queues with consumers, cron, a workflow test engine, email kept as .eml files, vector indexes, low-fidelity images, service and PostgreSQL bindings) on a real or virtual clock, in the same state.sqlite as the other SDKs' dev runtimes.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <!-- Public members should carry XML docs; missing ones do not fail the build. -->
     <NoWarn>$(NoWarn);CS1591</NoWarn>

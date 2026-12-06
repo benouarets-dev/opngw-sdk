@@ -15,11 +15,12 @@ public sealed record DevRuntimeOptions
     /// <see cref="DevRuntime.TickAsync"/>.</summary>
     public IReadOnlyList<string> Crons { get; init; } = [];
 
-    /// <summary>The component in this process that cron fires and queue batches reach.</summary>
+    /// <summary>The component in this process that cron fires, queue batches and workflow calls
+    /// reach (<see cref="InvocationHandlers.From"/> runs the SDK's workflows in process).</summary>
     public InvocationHandler? Invocations { get; init; }
 
     /// <summary>A component's URL (a container's <c>http://localhost:8080</c>) that answers
-    /// <c>POST /.opngw/v1/{scheduled,queue}</c>, when there is no <see cref="Invocations"/>.</summary>
+    /// <c>POST /.opngw/v1/{scheduled,queue,workflow}</c>, when there is no <see cref="Invocations"/>.</summary>
     public string? Target { get; init; }
 
     /// <summary>The invocation token sent as a bearer; default <c>OPNGW_INVOCATION_TOKEN</c>, else
@@ -80,6 +81,34 @@ public sealed record DevBinding
     /// <summary>What a PostgreSQL binding answers for <c>role=owner</c>; <see langword="null"/> is
     /// <see cref="ConnectionString"/>.</summary>
     public string? OwnerConnectionString { get; init; }
+
+    /// <summary>A workflow's retries of a failed call (the component's <c>workflow.retries</c>; 3).</summary>
+    public int Retries { get; init; } = 3;
+
+    /// <summary>The From addresses (or bare domains for any address there) an email binding may
+    /// send from; <see langword="null"/> allows any.</summary>
+    public IReadOnlyList<string>? AllowedSenderAddresses { get; init; }
+
+    /// <summary>The one recipient every message of an email binding must have;
+    /// <see langword="null"/> for none.</summary>
+    public string? DestinationAddress { get; init; }
+
+    /// <summary>The recipients a message of an email binding may have; <see langword="null"/>
+    /// allows any.</summary>
+    public IReadOnlyList<string>? AllowedDestinationAddresses { get; init; }
+
+    /// <summary>A vector index's dimensions (1–1536); <see langword="null"/> lets the first write fix
+    /// them (opngw ADR-0126).</summary>
+    public int? Dimensions { get; init; }
+
+    /// <summary>A vector index's metric: <c>cosine</c> (the default, also for
+    /// <see langword="null"/>), <c>euclidean</c> or <c>dot-product</c>.</summary>
+    public string? Metric { get; init; }
+
+    /// <summary>A vector index's metadata indexes, property (a dot path) to type (<c>string</c>,
+    /// <c>number</c> or <c>boolean</c>): what <c>returnMetadata: "indexed"</c> returns;
+    /// <see langword="null"/> for none.</summary>
+    public IReadOnlyDictionary<string, string>? MetadataIndexes { get; init; }
 }
 
 /// <summary>A queue's consumer (the manifest's <c>triggers.queues</c> entry): the runtime delivers
@@ -162,13 +191,14 @@ public delegate Task<InvocationAnswer> InvocationHandler(InvocationCall call, Ca
 public static class InvocationHandlers
 {
     /// <summary>The SDK's <see cref="Invocations"/> in this process as the target: cron fires reach
-    /// its scheduled handler and queue batches its queue handler. Its token must be the runtime's
+    /// its scheduled handler and queue batches its queue handler; its workflows
+    /// (<see cref="Invocations.WorkflowFor"/>) run in this process on the runtime's clock. Its token must be the runtime's
     /// (<see cref="DevRuntimeOptions.Token"/> and <see cref="Invocations.Token"/>, or
     /// <c>OPNGW_INVOCATION_TOKEN</c> for both).</summary>
     public static InvocationHandler From(Invocations invocations)
     {
         ArgumentNullException.ThrowIfNull(invocations);
-        return async (call, cancellationToken) =>
+        InvocationHandler handler = async (call, cancellationToken) =>
         {
             var request = new InvocationRequest("POST", call.Path, [.. call.Headers], call.Body);
             var response = await invocations.HandleAsync(request, cancellationToken).ConfigureAwait(false);
@@ -176,5 +206,14 @@ public static class InvocationHandlers
                 ? new InvocationAnswer(404, System.Text.Encoding.UTF8.GetBytes("not an invocation"))
                 : new InvocationAnswer(response.Status, response.Body);
         };
+        Components.AddOrUpdate(handler, invocations);
+        return handler;
     }
+
+    /// <summary>The <see cref="Invocations"/> behind a handler of <see cref="From"/>, else
+    /// <see langword="null"/>: its workflows run in the dev runtime's process on its clock.</summary>
+    internal static Invocations? Of(InvocationHandler? handler) =>
+        handler is not null && Components.TryGetValue(handler, out var invocations) ? invocations : null;
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<InvocationHandler, Invocations> Components = new();
 }

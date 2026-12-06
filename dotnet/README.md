@@ -296,6 +296,10 @@ await using var dev = await DevRuntime.StartAsync(new DevRuntimeOptions
         ["jobs-dlq"] = new(BindingKind.Queue),
         ["payments"] = new(BindingKind.Service) { Target = "http://localhost:8081" },
         ["pg"] = new(BindingKind.Postgres) { ConnectionString = "postgres://app:pw@localhost/shop" },
+        ["checkout"] = new(BindingKind.Workflow) { Retries = 3 },
+        ["mail"] = new(BindingKind.Email) { AllowedSenderAddresses = ["noreply@example.com"] },
+        ["docs"] = new(BindingKind.Vectorize) { Dimensions = 768, Metric = "cosine" },
+        ["media"] = new(BindingKind.Images),
     },
     Crons = ["*/5 * * * *"],
     Invocations = InvocationHandlers.From(invocations), // the app's Invocations; or Target = "http://localhost:8080"
@@ -319,8 +323,31 @@ PostgreSQL bindings. `ScheduledAsync`, `DeliverQueueAsync` (a `Delivery`), `Tick
 opngw's invocation protocol (`POST /.opngw/v1/scheduled` and `/.opngw/v1/queue` with the bearer
 token) to an `InvocationHandler` delegate in this process (`InvocationHandlers.From` wraps the
 application's `Invocations`, whose `Token` must be the runtime's) or to the component's URL; `Cron.Parse`
-with `Matches` and `Next` evaluates expressions as opngw does. Workflow, email, vector index,
-images and browser bindings are listed and answer 501 `unsupported_in_dev`.
+with `Matches` and `Next` evaluates expressions as opngw does.
+
+Workflow bindings run on a `WorkflowEngine` per binding (`dev.Workflow("checkout")`) on the
+runtime's clock: the workflow in this process when the handler comes from `InvocationHandlers.From`
+and its `Invocations` has it (`Invocations.WorkflowFor`), else each call goes to the target's
+`POST /.opngw/v1/workflow`; `TickAsync` calls due instances and `DrainAsync` moves a virtual clock
+to the next sleep or retry. Email bindings check what the email service checks (`E_*` codes, 50
+recipients, 32 attachments, 25 MiB, Cloudflare's header rules, idempotency keys) and the manifest's
+policy (`AllowedSenderAddresses`, `DestinationAddress` or `AllowedDestinationAddresses`), and keep
+every message as `<dir>/email/<binding>/<id>.eml` (logged instead of sent). Vector indexes keep their
+vectors in `state.sqlite` with the binding's `Dimensions` (or the first write's), `Metric` and
+`MetadataIndexes`: exhaustive search with the proxy's scores, metadata filters and Vectorize's limits.
+Images are low fidelity like wrangler dev: info reads PNG, JPEG, GIF and WebP headers (SVG: the
+format only), transform passes the input through and refuses a conversion with 9432. Browser,
+stream and media bindings are listed and answer 501 `unsupported_in_dev`.
+
+The workflow test engine runs a workflow without a runtime:
+
+```csharp
+var engine = new WorkflowEngine(new Checkout(env));   // a virtual clock at the current time
+var instance = await engine.Create("o-1", new { id = 1 }).RunAsync();   // sleeps and retries take no time
+instance.SendEvent("approved", true);                 // Pause, Resume, Terminate, Restart as well
+await instance.RunAsync();
+Assert.Equal("complete", instance.Status);
+```
 
 Bindings configured with `BindingConfig.File` (SQLite) or `BindingConfig.Memory` (bucket, KV,
 queue) work in any `Env` once the package is referenced: each is served by a dev runtime of its own.
