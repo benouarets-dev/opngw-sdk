@@ -279,6 +279,56 @@ Arguments and results travel as tagged JSON (`RpcValue`): integers beyond 2^53 a
 string keys and sets, too), exceptions as `ObjectException`; delegates throw
 `UnsupportedException` (`unsupported_value`). Calls made while `ObjectChain.Current` is set carry
 the event's chain.
+## The dev runtime (Opngw.Sdk.Dev)
+
+```csharp
+using Opngw.Sdk.Dev;
+
+await using var dev = await DevRuntime.StartAsync(new DevRuntimeOptions
+{
+    Dir = ".opngw/dev",                          // state.sqlite + <name>.sqlite; default in memory
+    Bindings = new Dictionary<string, DevBinding>
+    {
+        ["db"] = new(BindingKind.Sqlite),
+        ["files"] = new(BindingKind.Bucket) { Versioning = true },
+        ["cache"] = new(BindingKind.Kv),
+        ["jobs"] = new(BindingKind.Queue) { Consumer = new DevConsumer { Retries = 1, DeadLetter = "jobs-dlq" } },
+        ["jobs-dlq"] = new(BindingKind.Queue),
+        ["payments"] = new(BindingKind.Service) { Target = "http://localhost:8081" },
+        ["pg"] = new(BindingKind.Postgres) { ConnectionString = "postgres://app:pw@localhost/shop" },
+    },
+    Crons = ["*/5 * * * *"],
+    Invocations = InvocationHandlers.From(invocations), // the app's Invocations; or Target = "http://localhost:8080"
+    Clock = DevClock.Virtual(DateTimeOffset.Parse("2026-12-04T10:00:00Z")), // tests; default the real clock
+});
+using var env = dev.Env();                       // the SDK against the runtime
+await env.Queue("jobs").SendAsync(new { id = 1 });
+await dev.DrainAsync();                          // deliver everything due, moving a virtual clock
+var vars = dev.Environ();                        // OPNGW_BINDINGS_URL, OPNGW_BINDINGS, OPNGW_INVOCATION_TOKEN for a container
+```
+
+A local opngw behind a bindings RPC server (version 1), so this process, any other SDK or a
+container uses it unchanged, with the same `state.sqlite` schema as the other SDKs' dev runtimes:
+SQLite bindings with D1's semantics (one call one transaction, exact integers beyond 2^53, blobs,
+one statement per query) and sessions on the one file (`x-opngw-session` checked, always the
+primary, bookmarks `0000000000000000-<commits>`), buckets with R2's conditions, ranges, metadata
+and versions, KV with expiration on the runtime's clock, queues with delivery delays, consumers
+(batch size, retries, retry delay, dead-letter queue, also for pulled messages), service and
+PostgreSQL bindings. `ScheduledAsync`, `DeliverQueueAsync` (a `Delivery`), `TickAsync`,
+`DrainAsync` and `RunAsync` (until disposed or canceled) send cron fires and queue batches through
+opngw's invocation protocol (`POST /.opngw/v1/scheduled` and `/.opngw/v1/queue` with the bearer
+token) to an `InvocationHandler` delegate in this process (`InvocationHandlers.From` wraps the
+application's `Invocations`, whose `Token` must be the runtime's) or to the component's URL; `Cron.Parse`
+with `Matches` and `Next` evaluates expressions as opngw does. Workflow, email, vector index,
+images and browser bindings are listed and answer 501 `unsupported_in_dev`.
+
+Bindings configured with `BindingConfig.File` (SQLite) or `BindingConfig.Memory` (bucket, KV,
+queue) work in any `Env` once the package is referenced: each is served by a dev runtime of its own.
+The server is Kestrel (the package references the ASP.NET Core shared framework) rather than
+`HttpListener`: it binds port 0 for a free port, hands over the raw request target (escaped keys
+stay as sent), handles `Expect: 100-continue` and chunked bodies, and behaves the same on Linux,
+macOS and Windows. SQLite comes from `Microsoft.Data.Sqlite`; a binding's statements run on SQLite
+itself so D1's positional `?` parameters work.
 
 A client's WebSocket goes to an object with `ForwardWebSocketAsync` (an upgrade through the proxy;
 `ConnectWebSocketAsync` opens the object's socket alone, `DurableObjectStub.PipeWebSocketsAsync`

@@ -320,6 +320,29 @@ public sealed class Env : IDisposable
     /// the binding under the same name. The dev runtime (Opngw.Sdk.Dev) installs it.</summary>
     internal static Func<string, BindingConfig, string>? LocalTargets { get; set; }
 
+    /// <summary><see cref="LocalTargets"/>, after loading the dev runtime when the application
+    /// references it (its type initializer installs it) but has not used it yet.</summary>
+    private static Func<string, BindingConfig, string>? FindLocalTargets()
+    {
+        if (LocalTargets is { } serve)
+        {
+            return serve;
+        }
+        try
+        {
+            var type = Type.GetType("Opngw.Sdk.Dev.LocalTargets, Opngw.Sdk.Dev", throwOnError: false);
+            if (type is not null)
+            {
+                System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(type.TypeHandle);
+            }
+        }
+        catch (Exception error) when (error is IOException or BadImageFormatException or TypeLoadException)
+        {
+            // Opngw.Sdk.Dev is not there.
+        }
+        return LocalTargets;
+    }
+
     /// <summary>The names of the configured bindings, sorted (ordinal).</summary>
     public IReadOnlyList<string> Names()
     {
@@ -426,7 +449,7 @@ public sealed class Env : IDisposable
         }
         if (config.File is not null || config.Memory)
         {
-            var serve = LocalTargets
+            var serve = FindLocalTargets()
                 ?? throw new ConfigurationException("local files and in-memory bindings need the dev runtime (the package Opngw.Sdk.Dev)", "unsupported", 0, name);
             string url;
             try

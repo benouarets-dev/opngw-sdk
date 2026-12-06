@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <PackageId>Opngw.Sdk.Dev</PackageId>
+    <RootNamespace>Opngw.Sdk.Dev</RootNamespace>
+    <Description>The opngw dev runtime for .NET: a local opngw behind a bindings RPC server for development and tests (SQLite on files with D1's semantics, buckets, KV, queues with consumers, cron, service and PostgreSQL bindings) on a real or virtual clock, in the same state.sqlite as the other SDKs' dev runtimes.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Public members should carry XML docs; missing ones do not fail the build. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Kestrel serves the bindings RPC (port 0, raw request targets, Expect: 100-continue). -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Opngw.Sdk/Opngw.Sdk.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Opngw.Sdk.Dev.Tests" />
+  </ItemGroup>
+</Project>

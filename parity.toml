@@ -377,7 +377,7 @@ ts = { file = "js/sdk/src/dev/index.ts", symbols = ["DevBinding"] }
 go = { files = ["dev/runtime.go", "dev/server.go"], symbols = ["Runtime.add", "Runtime.serve"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._add", "Runtime._route"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/server.rs"], symbols = ["Runtime.start", "Runtime.serve"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk.Dev/DevRuntime.cs", "dotnet/src/Opngw.Sdk.Dev/DevRuntime.Rpc.cs"], symbols = ["DevRuntime.Add", "DevRuntime.RouteAsync"] }
 java = { file = "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java", symbols = ["DevRuntime.add", "DevRuntime.route"] }
 
 # --- writing workflows --------------------------------------------------------------------------
@@ -569,7 +569,7 @@ ts = { files = ["js/sdk/src/local-sqlite.ts", "js/sdk/src/sqlite.ts"], symbols =
 go = { files = ["env.go", "dev/local.go", "dev/sqlite.go"], symbols = ["RegisterLocalTargets", "BindingConfig.File", "serveLocal", "sqliteDB", "sqliteDB.bookmark", "validSession"] }
 py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.file", "_serve_local", "_SQLiteDB", "_SQLiteDB.query", "_SESSION"] }
 rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/sqlite.rs", "rust/src/sqlite.rs"], symbols = ["BindingConfig.file", "serve_local", "SqliteDb.query", "valid_session"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk/Env.cs", "dotnet/src/Opngw.Sdk.Dev/LocalTargets.cs", "dotnet/src/Opngw.Sdk.Dev/SqliteDb.cs"], symbols = ["BindingConfig.File", "Env.LocalTargets", "LocalTargets", "LocalTargets.Serve", "SqliteDb", "SqliteDb.Query", "SqliteDb.Bookmark", "SqliteDb.ValidSession"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java", "java/sdk/src/main/java/com/opngw/sdk/LocalTargets.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/internal/LocalTargetsProvider.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/SqliteDb.java"], symbols = ["BindingConfig.file", "LocalTargets", "LocalTargets.serve", "LocalTargetsProvider.serve", "SqliteDb", "SqliteDb.query", "SqliteDb.bookmark", "SqliteDb.validSession"] }
 
 [features.memory-bucket]
@@ -578,7 +578,7 @@ ts = { file = "js/sdk/src/memory-bucket.ts", symbols = ["memoryBucketBackend"] }
 go = { files = ["env.go", "dev/local.go", "dev/bucket.go"], symbols = ["BindingConfig.Memory", "serveLocal", "conditions.evaluate", "parseRange"] }
 py = { files = ["python/src/opngw/_env.py", "python/src/opngw/dev.py"], symbols = ["BindingConfig.memory", "_serve_local", "_evaluate", "_parse_range"] }
 rs = { files = ["rust/src/env.rs", "rust/src/dev/local.rs", "rust/src/dev/bucket.rs"], symbols = ["BindingConfig.memory", "serve_local", "Conditions.evaluate", "parse_range"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk/Env.cs", "dotnet/src/Opngw.Sdk.Dev/LocalTargets.cs", "dotnet/src/Opngw.Sdk.Dev/Conditions.cs", "dotnet/src/Opngw.Sdk.Dev/State.cs"], symbols = ["BindingConfig.Memory", "LocalTargets.Serve", "Conditions.Evaluate", "Conditions.ParseRange", "State.BucketGet", "State.BucketPut"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/BindingConfig.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/internal/LocalTargetsProvider.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Conditions.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/State.java"], symbols = ["BindingConfig.memory", "LocalTargetsProvider.serve", "Conditions.evaluate", "Conditions.parseRange", "State.bucketGet", "State.bucketPut"] }
 
 [features.memory-kv-queue]
@@ -587,7 +587,7 @@ ts = { files = ["js/sdk/src/kv.ts", "js/sdk/src/queue.ts"], symbols = ["memoryKv
 go = { files = ["dev/state.go", "dev/kv.go", "dev/queue.go", "dev/local.go"], symbols = ["state.kvPut", "state.queueSend", "serveLocal"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["_State.kv_put", "_State.queue_send", "_serve_local"] }
 rs = { files = ["rust/src/dev/state.rs", "rust/src/dev/kv.rs", "rust/src/dev/queue.rs", "rust/src/dev/local.rs"], symbols = ["State.kv_put", "State.queue_send", "serve_local"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk.Dev/State.cs", "dotnet/src/Opngw.Sdk.Dev/LocalTargets.cs"], symbols = ["State.KvPut", "State.QueueSend", "State.QueuePull", "State.QueueAck", "LocalTargets.Serve"] }
 java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/State.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/internal/LocalTargetsProvider.java"], symbols = ["State.kvPut", "State.queueSend", "State.queuePull", "State.queueAck", "LocalTargetsProvider.serve"] }
 
 [features.mock-bindings-server]
@@ -596,7 +596,7 @@ ts = { files = ["js/sdk/src/testing/index.ts", "js/sdk/src/dev/index.ts"], symbo
 go = { files = ["dev/server.go", "dev/runtime.go"], symbols = ["Runtime.ServeHTTP", "Runtime.URL", "Runtime.Environ", "Runtime.BindingsJSON"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime.environ", "Runtime.bindings_json", "Runtime._answer"] }
 rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/server.rs"], symbols = ["Runtime.url", "Runtime.environ", "Runtime.bindings_json"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk.Dev/DevRuntime.cs", "dotnet/src/Opngw.Sdk.Dev/DevRuntime.Rpc.cs"], symbols = ["DevRuntime.Url", "DevRuntime.Environ", "DevRuntime.BindingsJson", "DevRuntime.AnswerAsync", "DevRuntime.RouteAsync"] }
 java = { file = "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java", symbols = ["DevRuntime.url", "DevRuntime.environ", "DevRuntime.bindingsJson", "DevRuntime.answer", "DevRuntime.route"] }
 
 [features.workflow-test-engine]
@@ -614,7 +614,7 @@ ts = { file = "js/sdk/src/dev/index.ts", symbols = ["DevRuntime", "DevRuntime.en
 go = { file = "dev/runtime.go", symbols = ["Start", "Options", "Binding", "Consumer", "Runtime.Env", "Runtime.DeliverQueue", "Runtime.Scheduled", "Runtime.Tick", "Runtime.Drain", "Runtime.Run"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Runtime", "Binding", "Consumer", "Runtime.env", "Runtime.deliver_queue", "Runtime.scheduled", "Runtime.tick", "Runtime.drain", "Runtime.run"] }
 rs = { file = "rust/src/dev/runtime.rs", symbols = ["Runtime", "Options", "Binding", "Consumer", "Runtime.start", "Runtime.env", "Runtime.deliver_queue", "Runtime.scheduled", "Runtime.tick", "Runtime.drain", "Runtime.run", "Runtime.spawn"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { files = ["dotnet/src/Opngw.Sdk.Dev/DevRuntime.cs", "dotnet/src/Opngw.Sdk.Dev/Options.cs", "dotnet/src/Opngw.Sdk.Dev/DevClock.cs"], symbols = ["DevRuntime", "DevRuntime.StartAsync", "DevRuntime.Start", "DevRuntime.Env", "DevRuntime.DeliverQueueAsync", "DevRuntime.ScheduledAsync", "DevRuntime.TickAsync", "DevRuntime.DrainAsync", "DevRuntime.RunAsync", "DevRuntimeOptions", "DevBinding", "DevConsumer", "DevClock", "DevClock.Advance", "Delivery", "InvocationHandler", "InvocationCall", "InvocationAnswer", "InvocationHandlers", "InvocationHandlers.From"] }
 java = { files = ["java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevRuntime.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevBinding.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevConsumer.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/DevClock.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Delivery.java", "java/sdk-dev/src/main/java/com/opngw/sdk/dev/InvocationTarget.java"], symbols = ["DevRuntime", "DevRuntime.builder", "DevRuntime.env", "DevRuntime.deliverQueue", "DevRuntime.scheduled", "DevRuntime.tick", "DevRuntime.drain", "DevRuntime.run", "DevRuntime.spawn", "DevBinding", "DevConsumer", "DevClock", "DevClock.advance", "Delivery", "InvocationTarget", "InvocationTarget.invoke", "InvocationTarget.of"] }
 
 [features.dev-cron]
@@ -623,7 +623,7 @@ ts = { file = "js/sdk/src/dev/cron.ts", symbols = ["Cron", "Cron.matches", "Cron
 go = { file = "dev/cron.go", symbols = ["ParseCron", "Cron.Matches", "Cron.Next"] }
 py = { file = "python/src/opngw/dev.py", symbols = ["Cron", "Cron.matches", "Cron.next"] }
 rs = { file = "rust/src/dev/cron.rs", symbols = ["Cron", "Cron.parse", "Cron.matches", "Cron.next"] }
-cs = { gap = "not yet in the .NET SDK", known = "dotnet-in-progress" }
+cs = { file = "dotnet/src/Opngw.Sdk.Dev/Cron.cs", symbols = ["Cron", "Cron.Parse", "Cron.Matches", "Cron.Next"] }
 java = { file = "java/sdk-dev/src/main/java/com/opngw/sdk/dev/Cron.java", symbols = ["Cron", "Cron.parse", "Cron.matches", "Cron.next"] }
 
 [features.email-dev]

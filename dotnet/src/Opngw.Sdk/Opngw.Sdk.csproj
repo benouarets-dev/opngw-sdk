@@ -17,5 +17,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Opngw.Sdk.Tests" />
     <InternalsVisibleTo Include="Opngw.Sdk.Objects" />
+    <!-- The dev runtime installs Env.LocalTargets. -->
+    <InternalsVisibleTo Include="Opngw.Sdk.Dev" />
   </ItemGroup>
 </Project>
