@@ -39,8 +39,8 @@ pub type ServiceHandler = Arc<
 #[derive(Clone, Default)]
 pub struct Binding {
     /// `sqlite`, `bucket`, `kv`, `queue`, `workflow`, `service`, `postgres`, `email`,
-    /// `vectorize`, `images`, or `browser`, `stream` and `media` (listed; their calls answer
-    /// 501 `unsupported_in_dev`).
+    /// `vectorize`, `images`, `analytics_engine`, or `browser`, `stream`, `media` and
+    /// `realtime` (listed; their calls answer 501 `unsupported_in_dev`).
     pub kind: String,
     /// SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`.
     pub file: Option<PathBuf>,
@@ -80,6 +80,9 @@ pub struct Binding {
     /// Vector index: the manifest's metadata indexes, property (a dot path) to type (`string`,
     /// `number` or `boolean`): what `ReturnMetadata::Indexed` returns.
     pub metadata_indexes: BTreeMap<String, String>,
+    /// Analytics Engine (opngw ADR-0140): the dataset the points go to; default the binding's
+    /// name. Rows are kept in `state.sqlite`, table `data_points`.
+    pub dataset: Option<String>,
 }
 
 impl fmt::Debug for Binding {
@@ -94,6 +97,7 @@ impl fmt::Debug for Binding {
             .field("handler", &self.handler.is_some())
             .field("dimensions", &self.dimensions)
             .field("metric", &self.metric)
+            .field("dataset", &self.dataset)
             .finish_non_exhaustive()
     }
 }
@@ -315,7 +319,7 @@ impl Runtime {
                 // browser, stream, media: listed for discovery; their calls answer 501
                 // unsupported_in_dev.
                 "workflow" | "bucket" | "kv" | "queue" | "service" | "postgres" | "images"
-                | "browser" | "stream" | "media" | "realtime" => {}
+                | "browser" | "stream" | "media" | "realtime" | "analytics_engine" => {}
                 other => {
                     return Err(config_error(format!(
                         "dev: binding {name}: kind {other:?} is not served by the dev runtime"
@@ -432,6 +436,9 @@ impl Runtime {
             if b.config.kind == "vectorize" {
                 entry["dimensions"] = json!(b.config.dimensions);
                 entry["metric"] = json!(b.config.metric.as_deref().unwrap_or("cosine"));
+            }
+            if b.config.kind == "analytics_engine" {
+                entry["dataset"] = json!(super::analytics_engine::dataset(name, &b.config));
             }
             out.insert(name.clone(), entry);
         }

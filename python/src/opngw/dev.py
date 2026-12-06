@@ -23,8 +23,9 @@ unchanged::
         env.queue("jobs").send({"id": 1})
         dev.drain()
 
-State lives in memory, or under ``dir`` (``state.sqlite`` for buckets, KV, queues and vectors,
-``<name>.sqlite`` per SQLite binding: the same tables in every SDK's dev runtime). Workflow
+State lives in memory, or under ``dir`` (``state.sqlite`` for buckets, KV, queues, vectors and
+Analytics Engine data points, ``<name>.sqlite`` per SQLite binding: the same tables in every SDK's
+dev runtime). Workflow
 instances always live in memory. A :class:`Clock` (virtual) lets tests move time with
 :meth:`Runtime.drain` and :meth:`Clock.advance`.
 """
@@ -166,6 +167,9 @@ class Binding:
     #: Vector index: the manifest's metadata indexes, property (a dot path) to type (``string``,
     #: ``number`` or ``boolean``): what ``return_metadata="indexed"`` returns.
     metadata_indexes: dict[str, str] | None = None
+    #: Analytics Engine (kind ``analytics_engine``, ADR-0140): the dataset; default the binding's
+    #: name. Data points are kept in ``state.sqlite``'s ``data_points``.
+    dataset: str | None = None
 
 
 # --- errors and helpers ------------------------------------------------------------------------
@@ -244,6 +248,29 @@ CREATE TABLE IF NOT EXISTS vector_indexes (
 CREATE TABLE IF NOT EXISTS vectors (
   vector_index TEXT NOT NULL, id TEXT NOT NULL, namespace TEXT, vector BLOB NOT NULL,
   metadata TEXT, PRIMARY KEY (vector_index, id));
+CREATE TABLE IF NOT EXISTS data_points (dataset TEXT NOT NULL, timestamp INTEGER NOT NULL,
+  index1 TEXT NOT NULL DEFAULT '', blob1 TEXT NOT NULL DEFAULT '',
+  blob2 TEXT NOT NULL DEFAULT '', blob3 TEXT NOT NULL DEFAULT '', blob4 TEXT NOT NULL DEFAULT '',
+  blob5 TEXT NOT NULL DEFAULT '', blob6 TEXT NOT NULL DEFAULT '', blob7 TEXT NOT NULL DEFAULT '',
+  blob8 TEXT NOT NULL DEFAULT '', blob9 TEXT NOT NULL DEFAULT '',
+  blob10 TEXT NOT NULL DEFAULT '', blob11 TEXT NOT NULL DEFAULT '',
+  blob12 TEXT NOT NULL DEFAULT '', blob13 TEXT NOT NULL DEFAULT '',
+  blob14 TEXT NOT NULL DEFAULT '', blob15 TEXT NOT NULL DEFAULT '',
+  blob16 TEXT NOT NULL DEFAULT '', blob17 TEXT NOT NULL DEFAULT '',
+  blob18 TEXT NOT NULL DEFAULT '', blob19 TEXT NOT NULL DEFAULT '',
+  blob20 TEXT NOT NULL DEFAULT '', double1 REAL NOT NULL DEFAULT 0,
+  double2 REAL NOT NULL DEFAULT 0, double3 REAL NOT NULL DEFAULT 0,
+  double4 REAL NOT NULL DEFAULT 0, double5 REAL NOT NULL DEFAULT 0,
+  double6 REAL NOT NULL DEFAULT 0, double7 REAL NOT NULL DEFAULT 0,
+  double8 REAL NOT NULL DEFAULT 0, double9 REAL NOT NULL DEFAULT 0,
+  double10 REAL NOT NULL DEFAULT 0, double11 REAL NOT NULL DEFAULT 0,
+  double12 REAL NOT NULL DEFAULT 0, double13 REAL NOT NULL DEFAULT 0,
+  double14 REAL NOT NULL DEFAULT 0, double15 REAL NOT NULL DEFAULT 0,
+  double16 REAL NOT NULL DEFAULT 0, double17 REAL NOT NULL DEFAULT 0,
+  double18 REAL NOT NULL DEFAULT 0, double19 REAL NOT NULL DEFAULT 0,
+  double20 REAL NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS data_points_time ON data_points (dataset, timestamp);
+CREATE INDEX IF NOT EXISTS data_points_index ON data_points (dataset, index1, timestamp);
 """
 
 
@@ -1512,6 +1539,7 @@ class Runtime:
             "stream",
             "media",
             "realtime",
+            "analytics_engine",
         ):
             raise ValueError(f"binding {name}: kind {b.kind!r} is not served by the dev runtime")
         if b.consumer is not None and b.kind != "queue":
@@ -1554,6 +1582,8 @@ class Runtime:
             if b.config.kind == "vectorize":
                 entry["dimensions"] = b.config.dimensions
                 entry["metric"] = b.config.metric or "cosine"
+            if b.config.kind == "analytics_engine":
+                entry["dataset"] = b.config.dataset or name
             out[name] = entry
         return out
 
@@ -1841,6 +1871,7 @@ class Runtime:
             "email": "email",
             "vectorize": "vectorize",
             "images": "images",
+            "analytics_engine": "analytics_engine",
         }
         if area not in kinds:
             raise _Fail(404, "unknown_call", "no such call")
@@ -2374,6 +2405,44 @@ class Runtime:
             answer = index.delete(data)
         return self._json(200, answer)
 
+    def _rpc_analytics_engine(
+        self,
+        method: str,
+        b: _Bound,
+        tail: str | None,
+        query: Any,
+        headers: dict[str, str],
+        body: bytes,
+        _: str,
+    ) -> Any:
+        """ADR-0140: the proxy's checks; rows into ``data_points``, one transaction a request."""
+        if tail != "write":
+            raise _Fail(404, "unknown_call", "no such call")
+        self._allow(method, "POST")
+        try:
+            data = json.loads(body, parse_constant=_no_constant)
+        except (ValueError, RecursionError):
+            data = None
+        raw = data.get("data_points") if isinstance(data, dict) else None
+        if not isinstance(raw, list):
+            raise _invalid('the body is {"data_points": [...]}')
+        if not 1 <= len(raw) <= _AE_MAX_POINTS:
+            raise _invalid(f"1 to {_AE_MAX_POINTS} data points per request")
+        points = [_ae_check(p) for p in raw]
+        dataset = b.config.dataset or b.name
+        now = self.clock.ms()
+        with self._state.tx() as db:
+            for index, blobs, doubles in points:
+                columns = ["dataset", "timestamp", "index1"]
+                columns += [f"blob{i + 1}" for i in range(len(blobs))]
+                columns += [f"double{i + 1}" for i in range(len(doubles))]
+                marks = ", ".join("?" * len(columns))
+                db.execute(
+                    f"INSERT INTO data_points ({', '.join(columns)}) VALUES ({marks})",
+                    (dataset, now, index, *blobs, *doubles),
+                )
+        return 204, {}, b""
+
     def _rpc_images(
         self,
         method: str,
@@ -2543,6 +2612,61 @@ def _check_vector_binding(name: str, b: Binding) -> None:
             raise ValueError(
                 f"binding {name}: metadata index {prop} is string, number or boolean, not {kind!r}"
             )
+
+
+_AE_MAX_POINTS = 250
+
+
+def _ae_text(value: Any, what: str) -> tuple[str, int]:
+    """A blob or index as stored and its size in bytes as written."""
+    if value is None:
+        return "", 0
+    if isinstance(value, str):
+        return value, len(value.encode("utf-8", "surrogatepass"))
+    if isinstance(value, dict) and isinstance(value.get("base64"), str):
+        try:
+            data = base64.b64decode(value["base64"], validate=True)
+        except ValueError:
+            pass
+        else:
+            return data.decode("utf-8", "replace"), len(data)
+    raise _invalid(f'writeDataPoint(): {what} is a string, {{"base64": …}} or null')
+
+
+def _ae_check(point: Any) -> tuple[str, list[str], list[float]]:
+    """One data point with Cloudflare's limits and messages (ADR-0140)."""
+    if not isinstance(point, dict):
+        raise _invalid("writeDataPoint(): a data point is an object")
+
+    def items(key: str) -> list[Any]:
+        value = point.get(key)
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise _invalid(f"writeDataPoint(): {key} is an array")
+        return value
+
+    blobs, doubles, indexes = items("blobs"), items("doubles"), items("indexes")
+    if len(doubles) > 20:
+        raise _invalid("writeDataPoint(): Maximum of 20 doubles supported.")
+    if len(blobs) > 20:
+        raise _invalid("writeDataPoint(): Maximum of 20 blobs supported.")
+    if len(indexes) > 1:
+        raise _invalid("writeDataPoint(): Maximum of 1 indexes supported.")
+    texts = [_ae_text(v, "a blob") for v in blobs]
+    if sum(n for _, n in texts) > 16000:
+        raise _invalid("writeDataPoint(): Cumulative size of blobs exceeds 16000 bytes).")
+    index = ""
+    if indexes:
+        index, size = _ae_text(indexes[0], "an index")
+        if size > 96:
+            raise _invalid("writeDataPoint(): Size of indexes[0] exceeds 96 bytes).")
+    values: list[float] = []
+    for d in doubles:
+        if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d):
+            raise _invalid("writeDataPoint(): doubles are finite numbers")
+        values.append(float(d))
+    return index, [t for t, _ in texts], values
 
 
 def _no_constant(text: str) -> Any:

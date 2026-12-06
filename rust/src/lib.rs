@@ -28,6 +28,7 @@
 //! `errors.Is` sentinels and Python's exception classes.
 #![warn(missing_docs)]
 
+pub mod analytics_engine;
 pub mod body;
 pub mod browser;
 pub mod bucket;
@@ -61,6 +62,7 @@ pub mod vectorize;
 pub mod workflow_binding;
 pub mod workflows;
 
+pub use crate::analytics_engine::{AnalyticsEngineDataset, Blob, DataPoint};
 pub use crate::body::{Body, RequestBody};
 pub use crate::browser::{
     Browser, BrowserHistoryEntry, BrowserLimits, BrowserSession, LiveView, LiveViewOptions,

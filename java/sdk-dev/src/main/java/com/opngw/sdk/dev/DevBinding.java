@@ -19,7 +19,8 @@ import java.util.TreeMap;
  *
  * <p>Email bindings take the manifest's policy ({@link Builder#allowedSenderAddresses}, {@link
  * Builder#destinationAddress} or {@link Builder#allowedDestinationAddresses}); vector indexes their
- * {@link Builder#dimensions}, {@link Builder#metric} and {@link Builder#metadataIndexes}.
+ * {@link Builder#dimensions}, {@link Builder#metric} and {@link Builder#metadataIndexes}; Analytics
+ * Engine datasets their {@link Builder#dataset}.
  */
 public final class DevBinding {
   private final String kind;
@@ -38,6 +39,7 @@ public final class DevBinding {
   private final Integer dimensions;
   private final String metric;
   private final Map<String, String> metadataIndexes;
+  private final String dataset;
 
   private DevBinding(Builder b) {
     this.kind = b.kind;
@@ -56,6 +58,7 @@ public final class DevBinding {
     this.dimensions = b.dimensions;
     this.metric = b.metric;
     this.metadataIndexes = b.metadataIndexes;
+    this.dataset = b.dataset;
   }
 
   /** A binding of {@code kind} with the default settings. */
@@ -167,6 +170,14 @@ public final class DevBinding {
     return metadataIndexes;
   }
 
+  /**
+   * An Analytics Engine binding's dataset (opngw ADR-0140); {@code null}: the binding's name. Its
+   * rows are kept in {@code state.sqlite}, table {@code data_points}.
+   */
+  public String dataset() {
+    return dataset;
+  }
+
   /** A builder with this binding's values. */
   public Builder toBuilder() {
     Builder b = new Builder(kind);
@@ -185,6 +196,7 @@ public final class DevBinding {
     b.dimensions = dimensions;
     b.metric = metric;
     b.metadataIndexes = metadataIndexes;
+    b.dataset = dataset;
     return b;
   }
 
@@ -210,6 +222,7 @@ public final class DevBinding {
     private List<String> allowedDestinationAddresses;
     private Integer dimensions;
     private String metric;
+    private String dataset;
     private Map<String, String> metadataIndexes;
 
     Builder(String kind) {
@@ -304,6 +317,12 @@ public final class DevBinding {
     /** See {@link DevBinding#metric()}. */
     public Builder metric(String value) {
       this.metric = value;
+      return this;
+    }
+
+    /** See {@link DevBinding#dataset()}. */
+    public Builder dataset(String value) {
+      this.dataset = value;
       return this;
     }
 

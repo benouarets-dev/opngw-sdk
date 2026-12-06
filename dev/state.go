@@ -14,8 +14,8 @@ import (
 	_ "modernc.org/sqlite" // the "sqlite" driver
 )
 
-// stateSchema holds buckets (every version of every object), KV namespaces, queues and vector
-// indexes (vectors as little-endian 32-bit floats). The same tables in every SDK's dev runtime,
+// stateSchema holds buckets (every version of every object), KV namespaces, queues, vector
+// indexes (vectors as little-endian 32-bit floats) and Analytics Engine data points. The same tables in every SDK's dev runtime,
 // so one state file serves them all.
 const stateSchema = `
 CREATE TABLE IF NOT EXISTS objects (
@@ -39,6 +39,29 @@ CREATE TABLE IF NOT EXISTS vector_indexes (
 CREATE TABLE IF NOT EXISTS vectors (
   vector_index TEXT NOT NULL, id TEXT NOT NULL, namespace TEXT, vector BLOB NOT NULL,
   metadata TEXT, PRIMARY KEY (vector_index, id));
+CREATE TABLE IF NOT EXISTS data_points (dataset TEXT NOT NULL, timestamp INTEGER NOT NULL,
+  index1 TEXT NOT NULL DEFAULT '', blob1 TEXT NOT NULL DEFAULT '',
+  blob2 TEXT NOT NULL DEFAULT '', blob3 TEXT NOT NULL DEFAULT '', blob4 TEXT NOT NULL DEFAULT '',
+  blob5 TEXT NOT NULL DEFAULT '', blob6 TEXT NOT NULL DEFAULT '', blob7 TEXT NOT NULL DEFAULT '',
+  blob8 TEXT NOT NULL DEFAULT '', blob9 TEXT NOT NULL DEFAULT '',
+  blob10 TEXT NOT NULL DEFAULT '', blob11 TEXT NOT NULL DEFAULT '',
+  blob12 TEXT NOT NULL DEFAULT '', blob13 TEXT NOT NULL DEFAULT '',
+  blob14 TEXT NOT NULL DEFAULT '', blob15 TEXT NOT NULL DEFAULT '',
+  blob16 TEXT NOT NULL DEFAULT '', blob17 TEXT NOT NULL DEFAULT '',
+  blob18 TEXT NOT NULL DEFAULT '', blob19 TEXT NOT NULL DEFAULT '',
+  blob20 TEXT NOT NULL DEFAULT '', double1 REAL NOT NULL DEFAULT 0,
+  double2 REAL NOT NULL DEFAULT 0, double3 REAL NOT NULL DEFAULT 0,
+  double4 REAL NOT NULL DEFAULT 0, double5 REAL NOT NULL DEFAULT 0,
+  double6 REAL NOT NULL DEFAULT 0, double7 REAL NOT NULL DEFAULT 0,
+  double8 REAL NOT NULL DEFAULT 0, double9 REAL NOT NULL DEFAULT 0,
+  double10 REAL NOT NULL DEFAULT 0, double11 REAL NOT NULL DEFAULT 0,
+  double12 REAL NOT NULL DEFAULT 0, double13 REAL NOT NULL DEFAULT 0,
+  double14 REAL NOT NULL DEFAULT 0, double15 REAL NOT NULL DEFAULT 0,
+  double16 REAL NOT NULL DEFAULT 0, double17 REAL NOT NULL DEFAULT 0,
+  double18 REAL NOT NULL DEFAULT 0, double19 REAL NOT NULL DEFAULT 0,
+  double20 REAL NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS data_points_time ON data_points (dataset, timestamp);
+CREATE INDEX IF NOT EXISTS data_points_index ON data_points (dataset, index1, timestamp);
 `
 
 // state is the runtime's store of buckets, KV and queues: one SQLite database, in memory or in

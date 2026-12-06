@@ -95,7 +95,8 @@ public final class DevRuntime implements AutoCloseable {
           Map.entry("workflow", Kind.WORKFLOW),
           Map.entry("email", Kind.EMAIL),
           Map.entry("vectorize", Kind.VECTORIZE),
-          Map.entry("images", Kind.IMAGES));
+          Map.entry("images", Kind.IMAGES),
+          Map.entry("analytics_engine", Kind.ANALYTICS_ENGINE));
 
   private static final Set<String> SERVED =
       Set.of(
@@ -112,7 +113,8 @@ public final class DevRuntime implements AutoCloseable {
           Kind.BROWSER,
           Kind.STREAM,
           Kind.MEDIA,
-          Kind.REALTIME);
+          Kind.REALTIME,
+          Kind.ANALYTICS_ENGINE);
 
   private static final Set<String> HOP_BY_HOP =
       Set.of("host", "connection", "transfer-encoding", "content-length", "expect", "upgrade");
@@ -327,6 +329,9 @@ public final class DevRuntime implements AutoCloseable {
         fields.put("dimensions", d == null ? JsonNull.INSTANCE : JsonNumber.of(d.longValue()));
         fields.put(
             "metric", new JsonString(b.config().metric() != null ? b.config().metric() : "cosine"));
+      }
+      if (b.config().kind().equals(Kind.ANALYTICS_ENGINE)) {
+        fields.put("dataset", new JsonString(AnalyticsEngine.dataset(b.name(), b.config())));
       }
       out.put(b.name(), new JsonObject(fields));
     }
@@ -969,6 +974,9 @@ public final class DevRuntime implements AutoCloseable {
       case Kind.EMAIL -> b.mail().serve(method, tail, headers, body);
       case Kind.VECTORIZE -> json(200, b.vectors().serve(method, tail == null ? "" : tail, body));
       case Kind.IMAGES -> images(method, tail, headers, body);
+      case Kind.ANALYTICS_ENGINE ->
+          AnalyticsEngine.serve(
+              state, AnalyticsEngine.dataset(b.name(), b.config()), method, tail, body);
       default ->
           throw new Fail(
               501,

@@ -85,7 +85,7 @@ final class State implements AutoCloseable {
     this.db = Util.open(dir == null ? null : Path.of(dir, "state.sqlite").toString());
     this.clock = clock;
     try (Statement s = db.createStatement()) {
-      for (String sql : SCHEMA.split(";")) {
+      for (String sql : (SCHEMA + ";" + AnalyticsEngine.SCHEMA).split(";")) {
         if (!sql.isBlank()) {
           s.execute(sql);
         }

@@ -127,7 +127,7 @@ pub(crate) fn json_answer(status: u16, value: &Json) -> Answer {
     )
 }
 
-fn empty(status: u16, headers: Vec<(HeaderName, String)>) -> Answer {
+pub(crate) fn empty(status: u16, headers: Vec<(HeaderName, String)>) -> Answer {
     respond(status, headers, Bytes::new())
 }
 
@@ -282,6 +282,7 @@ impl Runtime {
             "email" => "email",
             "vectorize" => "vectorize",
             "images" => "images",
+            "analytics_engine" => "analytics_engine",
             _ => return Err(unknown_call()),
         };
         let b = self.lookup(&name, kind)?;
@@ -296,6 +297,7 @@ impl Runtime {
             "email" => self.serve_email(parts, b, tail, &body),
             "vectorize" => self.serve_vectorize(parts, b, tail, &body),
             "images" => self.serve_images(parts, tail, &body),
+            "analytics_engine" => self.serve_analytics_engine(parts, b, tail, &body),
             _ => self.serve_workflow(parts, b, tail, &body),
         }
     }

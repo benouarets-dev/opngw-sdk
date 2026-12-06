@@ -47,7 +47,7 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
     {
         BindingKind.Sqlite, BindingKind.Bucket, BindingKind.Kv, BindingKind.Queue, BindingKind.Service, BindingKind.Postgres,
         BindingKind.Workflow, BindingKind.Email, BindingKind.Vectorize, BindingKind.Images, BindingKind.Browser,
-        BindingKind.Stream, BindingKind.Media, BindingKind.Realtime,
+        BindingKind.Stream, BindingKind.Media, BindingKind.Realtime, BindingKind.AnalyticsEngine,
     };
 
     /// <summary>A binding with what the runtime keeps for it.</summary>
@@ -263,6 +263,10 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
         {
             // Sorted keys, like the other SDKs' discovery.
             var entry = new JsonObject();
+            if (b.Config.Kind == BindingKind.AnalyticsEngine)
+            {
+                entry["dataset"] = b.Config.Dataset ?? b.Name;
+            }
             if (b.Config.Kind == BindingKind.Vectorize)
             {
                 entry["dimensions"] = b.Config.Dimensions;
@@ -306,6 +310,7 @@ public sealed partial class DevRuntime : IAsyncDisposable, IDisposable
                 Kind = b.Config.Kind,
                 ConnectionString = b.Config.Kind == BindingKind.Postgres ? b.Config.ConnectionString : null,
                 Workflow = b.Config.Kind == BindingKind.Workflow ? b.Config.Workflow ?? b.Name : null,
+                Dataset = b.Config.Kind == BindingKind.AnalyticsEngine ? b.Config.Dataset ?? b.Name : null,
             };
         }
         return global::Opngw.Sdk.Env.Create(new EnvOptions { Url = Url, Bindings = bindings });

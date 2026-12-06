@@ -105,6 +105,10 @@ public sealed record DevBinding
     /// <see langword="null"/>), <c>euclidean</c> or <c>dot-product</c>.</summary>
     public string? Metric { get; init; }
 
+    /// <summary>An Analytics Engine binding's dataset (opngw ADR-0140); <see langword="null"/> is
+    /// the binding's name.</summary>
+    public string? Dataset { get; init; }
+
     /// <summary>A vector index's metadata indexes, property (a dot path) to type (<c>string</c>,
     /// <c>number</c> or <c>boolean</c>): what <c>returnMetadata: "indexed"</c> returns;
     /// <see langword="null"/> for none.</summary>

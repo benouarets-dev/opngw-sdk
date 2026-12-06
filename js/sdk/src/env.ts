@@ -26,6 +26,7 @@ import { Browser } from "./browser.js"
 import { StreamBinding } from "./stream.js"
 import { MediaBinding } from "./media.js"
 import { RealtimeBinding } from "./realtime.js"
+import { AnalyticsEngineDataset } from "./analytics-engine.js"
 
 /**
  * How one binding is reached. `{ kind }` alone uses the bindings RPC (what the runner injects);
@@ -88,6 +89,11 @@ export type BindingConfig =
   /** Realtime over the bindings RPC (ADR-0156 §4): TURN credentials, SFU calls and meetings. */
   | { kind: "realtime"; url?: string }
   /**
+   * An Analytics Engine dataset over the bindings RPC (ADR-0140), like Cloudflare's
+   * `analytics_engine_datasets`; `dataset` defaults to the binding's name.
+   */
+  | { kind: "analytics_engine"; url?: string; dataset?: string }
+  /**
    * A Durable Object namespace (ADR-0091, ADR-0121): in isolates workerd's own binding for its
    * classes, handed out unchanged; elsewhere a {@link DurableObjectClient} over the bindings RPC.
    */
@@ -115,6 +121,7 @@ export type Binding =
   | StreamBinding
   | MediaBinding
   | RealtimeBinding
+  | AnalyticsEngineDataset
   | DurableObjectNamespace
 
 /**
@@ -161,6 +168,7 @@ const KINDS = new Set([
   "stream",
   "media",
   "realtime",
+  "analytics_engine",
   "durable_object",
 ])
 
@@ -429,6 +437,12 @@ class EnvState {
           call: (method, path, body) => rpcFor().realtimeCall(name, method, path, body),
         })
       }
+      case "analytics_engine": {
+        const rpcFor = () => this.rpc(name, config.url)
+        return new AnalyticsEngineDataset(name, {
+          write: (points) => rpcFor().analyticsEngineWrite(name, points),
+        })
+      }
       case "durable_object":
         return new DurableObjectClient(name, config, () => this.rpc(name, config.url))
       case "service": {
@@ -628,6 +642,14 @@ export function media(name: string, e: Env = env): MediaBinding {
  */
 export function realtime(name: string, e: Env = env): RealtimeBinding {
   return typed<RealtimeBinding>(e, name, "realtime")
+}
+
+/**
+ * The Analytics Engine dataset of that name (ADR-0140): `writeDataPoint` sends in the background;
+ * throws when it is missing or of another kind.
+ */
+export function analyticsEngine(name: string, e: Env = env): AnalyticsEngineDataset {
+  return typed<AnalyticsEngineDataset>(e, name, "analytics_engine")
 }
 
 /** The queue of that name (ADR-0090); throws when it is missing or of another kind. */

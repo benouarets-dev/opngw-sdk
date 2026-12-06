@@ -60,6 +60,7 @@ from ._errors import (
 from ._http import Body, Headers
 from ._rpcvalue import UNDEFINED, Undefined, decode_value, encode_value
 from ._websocket import forward_websocket
+from .analytics_engine import AnalyticsEngineDataset, DataPoint
 from .browser import (
     Browser,
     BrowserHistoryEntry,
@@ -218,6 +219,7 @@ __all__ = [
     "TOKEN_VARIABLE",
     "UNDEFINED",
     "WORKFLOW_PATH",
+    "AnalyticsEngineDataset",
     "AsyncStep",
     "Attachment",
     "BindingConfig",
@@ -231,6 +233,7 @@ __all__ = [
     "BusyError",
     "ConfigurationError",
     "ConnInfo",
+    "DataPoint",
     "DatabaseChange",
     "DurableObjectId",
     "DurableObjectNamespace",

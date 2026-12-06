@@ -52,6 +52,9 @@ public final class Kind {
   /** TURN credentials, SFU calls and meetings (opngw ADR-0156 §4). */
   public static final String REALTIME = "realtime";
 
+  /** Data points into a dataset like Workers Analytics Engine (opngw ADR-0140). */
+  public static final String ANALYTICS_ENGINE = "analytics_engine";
+
   /** Every kind this SDK knows, in the order of the other SDKs. */
   public static final List<String> ALL =
       List.of(
@@ -69,7 +72,8 @@ public final class Kind {
           BROWSER,
           STREAM,
           MEDIA,
-          REALTIME);
+          REALTIME,
+          ANALYTICS_ENGINE);
 
   private Kind() {}
 }

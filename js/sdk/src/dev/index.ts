@@ -41,6 +41,7 @@ import {
 import { Cron } from "./cron.js"
 import { checkEmailPolicy, DevMailbox } from "./email.js"
 import { DevVectorIndex } from "./vectorize.js"
+import { writeDataPoints } from "./analytics-engine.js"
 import { devImagesInfo, devImagesTransform } from "./images.js"
 import {
   httpDate,
@@ -103,6 +104,7 @@ export interface DevBinding {
     | "stream"
     | "media"
     | "realtime"
+    | "analytics_engine"
   /** SQLite: the database file; default `<dir>/<name>.sqlite`, or memory without `dir`. */
   file?: string
   /** Bucket: keep every version of the objects (opngw ADR-0107). */
@@ -136,6 +138,8 @@ export interface DevBinding {
   metric?: string
   /** Vector index: properties with a metadata index and their types. */
   metadataIndexes?: Record<string, string>
+  /** Analytics Engine (opngw ADR-0140): the dataset; default the binding's name. */
+  dataset?: string
 }
 
 export interface DevRuntimeOptions<E = unknown> {
@@ -187,6 +191,7 @@ const KINDS: Record<string, string> = {
   email: "email",
   vectorize: "vectorize",
   images: "images",
+  analytics_engine: "analytics_engine",
 }
 
 function parseExact(text: string): unknown {
@@ -281,6 +286,7 @@ export class DevRuntime<E = unknown> {
         "stream",
         "media",
         "realtime",
+        "analytics_engine",
       ].includes(config.kind)
     ) {
       throw new Error(
@@ -330,6 +336,7 @@ export class DevRuntime<E = unknown> {
         out[name].dimensions = b.config.dimensions ?? null
         out[name].metric = b.config.metric ?? "cosine"
       }
+      if (b.config.kind === "analytics_engine") out[name].dataset = b.config.dataset || name
     }
     return out
   }
@@ -856,6 +863,12 @@ export class DevRuntime<E = unknown> {
           default:
             throw unknown()
         }
+      }
+      case "analytics_engine": {
+        if (tail !== "write") throw unknown()
+        allow("POST")
+        writeDataPoints(this.state.db, b.config.dataset || b.name, this.clock.now(), await body())
+        return { status: 204 }
       }
       case "images": {
         // Low fidelity (ADR-0131 §2): headers read, images passed through.

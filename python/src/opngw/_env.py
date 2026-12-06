@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from ._errors import BindingNotFoundError, ConfigurationError, WrongKindError
 from ._http import Call, HTTPClient, decode_json, response_error
+from .analytics_engine import AnalyticsEngineDataset
 from .browser import Browser
 from .bucket import Bucket
 from .durable_object import DurableObjectNamespace
@@ -56,6 +57,7 @@ Kind = Literal[
     "stream",
     "media",
     "realtime",
+    "analytics_engine",
 ]
 """The kind of a binding. Other strings may come from a newer runner."""
 
@@ -75,6 +77,7 @@ KINDS: tuple[str, ...] = (
     "stream",
     "media",
     "realtime",
+    "analytics_engine",
 )
 
 _B = TypeVar("_B")
@@ -114,6 +117,8 @@ class BindingConfig:
     unique_key: str | None = None
     #: The workflow component a workflow binding starts instances of.
     workflow: str | None = None
+    #: An Analytics Engine binding's dataset (ADR-0140).
+    dataset: str | None = None
     # Local targets for development and tests: a SQLite file (":memory:" for an in-memory
     # database), an in-memory bucket, KV namespace or queue; served by opngw.dev.
     file: str | None = None
@@ -151,6 +156,7 @@ class BindingConfig:
             runtime=text("runtime"),
             unique_key=text("unique_key"),
             workflow=text("workflow"),
+            dataset=text("dataset"),
             file=text("file"),
             memory=v.get("memory") is True,
         )
@@ -350,6 +356,13 @@ class Env:
     def realtime(self, name: str) -> RealtimeBinding:
         """The realtime binding of that name (ADR-0156 §4): TURN, SFU calls and meetings."""
         return self._binding(name, "realtime", lambda c: RealtimeBinding(self, name, c))
+
+    def analytics_engine(self, name: str) -> AnalyticsEngineDataset:
+        """The Analytics Engine dataset binding of that name (ADR-0140), like Cloudflare's
+        ``analytics_engine_datasets``."""
+        return self._binding(
+            name, "analytics_engine", lambda c: AnalyticsEngineDataset(self, name, c)
+        )
 
     def media(self, name: str) -> MediaBinding:
         """The media binding of that name (like Cloudflare's ``media`` binding, ADR-0131 §7)."""

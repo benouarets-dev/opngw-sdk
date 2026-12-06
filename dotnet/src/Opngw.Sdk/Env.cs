@@ -53,9 +53,12 @@ public static class BindingKind
     /// <summary>TURN credentials, SFU calls and meetings (opngw ADR-0156 §4).</summary>
     public const string Realtime = "realtime";
 
+    /// <summary>Data points like Workers Analytics Engine (opngw ADR-0140).</summary>
+    public const string AnalyticsEngine = "analytics_engine";
+
     /// <summary>Every kind this SDK knows.</summary>
     public static IReadOnlyList<string> All { get; } = new ReadOnlyCollection<string>(
-        [Sqlite, Bucket, Postgres, Service, Kv, Queue, Workflow, DurableObject, Email, Vectorize, Images, Browser, Stream, Media, Realtime]);
+        [Sqlite, Bucket, Postgres, Service, Kv, Queue, Workflow, DurableObject, Email, Vectorize, Images, Browser, Stream, Media, Realtime, AnalyticsEngine]);
 }
 
 /// <summary>How one binding is reached: an entry of <c>OPNGW_BINDINGS</c> (or of
@@ -124,6 +127,9 @@ public sealed record BindingConfig
     /// <summary>A vector index: its metric (<c>cosine</c>, <c>euclidean</c> or <c>dot-product</c>).</summary>
     public string? Metric { get; init; }
 
+    /// <summary>An Analytics Engine dataset: the dataset its points go to.</summary>
+    public string? Dataset { get; init; }
+
     /// <summary>A local target served by the dev runtime: a SQLite file (<c>:memory:</c> for an
     /// in-memory database).</summary>
     public string? File { get; init; }
@@ -162,6 +168,7 @@ public sealed record BindingConfig
             Workflow = Json.Text(entry, "workflow"),
             Dimensions = SmallInt(entry, "dimensions"),
             Metric = Json.Text(entry, "metric"),
+            Dataset = Json.Text(entry, "dataset"),
             File = Json.Text(entry, "file"),
             Memory = Json.TryGet(entry, "memory", out var memory) && memory.ValueKind == JsonValueKind.True,
         };
@@ -540,6 +547,11 @@ public sealed class Env : IDisposable
     /// <summary>The realtime binding of that name (opngw ADR-0156 §4): TURN credentials, SFU
     /// calls and meetings.</summary>
     public RealtimeBinding Realtime(string name) => Binding(name, BindingKind.Realtime, config => new RealtimeBinding(this, name, config));
+
+    /// <summary>The Analytics Engine dataset of that name (opngw ADR-0140); throws
+    /// <see cref="BindingNotFoundException"/> or <see cref="WrongKindException"/>.</summary>
+    public AnalyticsEngineDataset AnalyticsEngine(string name) =>
+        Binding(name, BindingKind.AnalyticsEngine, config => new AnalyticsEngineDataset(this, name, config));
 
     /// <summary>Closes the environment's connections. Bindings taken from it stop working.</summary>
     public void Dispose() => Transport.Dispose();

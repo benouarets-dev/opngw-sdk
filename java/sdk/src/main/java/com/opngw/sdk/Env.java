@@ -381,6 +381,21 @@ public final class Env implements AutoCloseable {
   }
 
   /**
+   * The Analytics Engine dataset of that name (opngw ADR-0140): {@code writeDataPoint} and {@code
+   * flush}.
+   *
+   * @throws BindingNotFoundException when there is none
+   * @throws WrongKindException when it is not an Analytics Engine binding
+   */
+  public AnalyticsEngineDataset analyticsEngine(String name) {
+    return binding(
+        name,
+        Kind.ANALYTICS_ENGINE,
+        AnalyticsEngineDataset.class,
+        c -> new AnalyticsEngineDataset(this, name, c));
+  }
+
+  /**
    * The Durable Object namespace of that name (opngw ADR-0121 §6): ids and stubs whose calls go
    * through the bindings proxy.
    *

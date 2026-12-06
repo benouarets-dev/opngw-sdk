@@ -17,7 +17,8 @@ are not part of it.
 - Components receive `OPNGW_BINDINGS_URL` (`http://opngw-bindings`) and
   `OPNGW_BINDINGS` (`{"<name>": {"kind": "sqlite" | "bucket" | "postgres" | "service" | "kv" |
   "queue" | "workflow" | "email" | "vectorize" | "images" |
-  "browser" | "stream" | "media" | "realtime"}}`; a workflow entry also names its component:
+  "browser" | "stream" | "media" | "realtime" | "analytics_engine"}}`; a workflow entry also
+  names its component:
   `{"kind": "workflow", "workflow": "<component>"}`; a vector index carries its settings:
   `{"kind": "vectorize", "dimensions": <int> | null, "metric": "cosine" | "euclidean" |
   "dot-product"}`; a Durable Object namespace is `{"kind": "durable_object", "class_name",
@@ -639,3 +640,49 @@ and answers are JSON objects, errors the usual `{"error": {"code", "message"}}`.
 - SDK shape: `realtime(name)` (TypeScript, `env.<NAME>` in isolates), `Env.Realtime` (Go, .NET),
   `env.realtime` (Python, Java), `Env::realtime` (Rust); flat methods as listed in parity.toml.
 - Dev runtimes accept the kind and answer `501 unsupported_in_dev`.
+
+## Analytics Engine (ADR-0140)
+
+A `kind: analytics_engine` binding writes data points into a dataset of the tenant, like
+Cloudflare Workers Analytics Engine's `analytics_engine_datasets`. Its OPNGW_BINDINGS entry (and
+discovery) is `{"kind": "analytics_engine", "dataset": "<dataset>"}`. Data is read with the
+control plane's SQL API (`POST /client/v4/accounts/<tenant>/analytics_engine/sql`), never through
+the binding.
+
+- `POST /v1/analytics_engine/{name}/write` with `{"data_points": [{"blobs"?, "doubles"?,
+  "indexes"?}, …]}` (1–250 points) → `204`. Blobs and indexes are strings, `{"base64": "…"}`
+  (bytes; stored as their UTF-8 decoding with replacement characters) or `null` (stored as
+  `""`); doubles are finite numbers. A point that breaks a limit answers `400 invalid` with
+  Cloudflare's message, and nothing of the request is written.
+- Limits and messages (Cloudflare's, also thrown by the SDKs before any request):
+
+  | Limit | Message |
+  |---|---|
+  | 20 blobs | `writeDataPoint(): Maximum of 20 blobs supported.` |
+  | 16,000 bytes of blobs together | `writeDataPoint(): Cumulative size of blobs exceeds 16000 bytes).` |
+  | 20 doubles | `writeDataPoint(): Maximum of 20 doubles supported.` |
+  | 1 index | `writeDataPoint(): Maximum of 1 indexes supported.` |
+  | 96 bytes per index | `writeDataPoint(): Size of indexes[0] exceeds 96 bytes).` |
+
+  Sizes count UTF-8 bytes of strings and the bytes of binary values; `null` counts 0. Doubles
+  that are not finite numbers: `writeDataPoint(): doubles are finite numbers`.
+- `writeDataPoint` is fire-and-forget in every SDK: it checks the point synchronously (TypeScript
+  throws a `TypeError` as workerd does; the other languages raise their invalid-request error
+  with the same message), then sends it without waiting. Points written in the same turn are sent
+  together (at most 250 per request). Failed sends are logged, never raised. `flush()` waits for
+  everything sent so far (opngw's; Cloudflare has none). In isolates every invocation has its
+  own dataset object whose sends go to `ctx.waitUntil`; points beyond 250 in one invocation are
+  dropped with a logged warning, as Cloudflare drops them. Isolate datasets carry
+  `[Symbol.for("opngw.analytics_engine")] = true` and `withContext(ctx)`, which the isolate's
+  entry module uses.
+- Stored rows: `data_points (dataset, timestamp` (Unix milliseconds, set by the proxy)`, index1,
+  blob1…blob20, double1…double20)`; missing blobs are `""`, missing doubles `0`. Sampling is
+  never applied: `_sample_interval` is always 1.
+- SDK shape: `analyticsEngine(name)` (TypeScript, `env.<NAME>` in isolates), `Env.AnalyticsEngine`
+  (Go, .NET), `env.analytics_engine` (Python), `Env::analytics_engine` (Rust),
+  `env.analyticsEngine` (Java); methods `writeDataPoint` / `WriteDataPoint` /
+  `write_data_point` and `flush` / `Flush` / `FlushAsync`.
+- Dev runtimes accept the kind (`dataset` defaults to the binding's name), answer the write call
+  with the same checks and keep the rows in `state.sqlite`, table `data_points` as above, so a
+  local query can read them; they do not serve the SQL API.
+

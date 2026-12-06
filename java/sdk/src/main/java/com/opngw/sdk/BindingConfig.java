@@ -40,6 +40,7 @@ import java.util.StringJoiner;
  * @param workflow the workflow component a workflow binding starts instances of
  * @param dimensions a vector index's dimensions, {@code null} when the runner did not say
  * @param metric a vector index's metric: {@code cosine}, {@code euclidean} or {@code dot-product}
+ * @param dataset the dataset an Analytics Engine binding writes into (opngw ADR-0140)
  * @param file a local SQLite file ({@code :memory:} for an in-memory database), served by the dev
  *     runtime
  * @param memory an in-memory bucket, KV namespace or queue, served by the dev runtime
@@ -63,6 +64,7 @@ public record BindingConfig(
     String workflow,
     Integer dimensions,
     String metric,
+    String dataset,
     String file,
     boolean memory) {
 
@@ -101,6 +103,7 @@ public record BindingConfig(
     b.workflow = workflow;
     b.dimensions = dimensions;
     b.metric = metric;
+    b.dataset = dataset;
     b.file = file;
     b.memory = memory;
     return b;
@@ -159,6 +162,7 @@ public record BindingConfig(
     b.workflow = text(v, "workflow");
     b.dimensions = integer(v.getNumber("dimensions"));
     b.metric = text(v, "metric");
+    b.dataset = text(v, "dataset");
     b.file = text(v, "file");
     b.memory = Boolean.TRUE.equals(v.getBoolean("memory"));
     return b.build();
@@ -187,6 +191,7 @@ public record BindingConfig(
       o.put("dimensions", dimensions.longValue());
     }
     o.putIfNotNull("metric", metric);
+    o.putIfNotNull("dataset", dataset);
     o.putIfNotNull("file", file);
     if (memory) {
       o.put("memory", true);
@@ -238,6 +243,7 @@ public record BindingConfig(
       {"uniqueKey", uniqueKey},
       {"workflow", workflow},
       {"metric", metric},
+      {"dataset", dataset},
       {"file", file},
     };
     for (String[] f : fields) {
@@ -285,6 +291,7 @@ public record BindingConfig(
     private String workflow;
     private Integer dimensions;
     private String metric;
+    private String dataset;
     private String file;
     private boolean memory;
 
@@ -394,6 +401,12 @@ public record BindingConfig(
       return this;
     }
 
+    /** See {@link BindingConfig#dataset()}. */
+    public Builder dataset(String value) {
+      this.dataset = value;
+      return this;
+    }
+
     /** See {@link BindingConfig#file()}. */
     public Builder file(String value) {
       this.file = value;
@@ -427,6 +440,7 @@ public record BindingConfig(
           workflow,
           dimensions,
           metric,
+          dataset,
           file,
           memory);
     }

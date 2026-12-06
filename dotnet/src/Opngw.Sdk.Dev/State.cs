@@ -43,7 +43,7 @@ internal sealed record LeaseRetry(string LeaseId, long? DelaySeconds);
 /// queues: one SQLite database, in memory or in <c>&lt;dir&gt;/state.sqlite</c>, with the same
 /// tables as every other SDK's dev runtime, so one state file serves them all. Calls are
 /// serialized.</summary>
-internal sealed class State : IDisposable
+internal sealed partial class State : IDisposable
 {
     public const string Schema = """
         CREATE TABLE IF NOT EXISTS objects (
@@ -67,6 +67,9 @@ internal sealed class State : IDisposable
         CREATE TABLE IF NOT EXISTS vectors (
           vector_index TEXT NOT NULL, id TEXT NOT NULL, namespace TEXT, vector BLOB NOT NULL,
           metadata TEXT, PRIMARY KEY (vector_index, id));
+        CREATE TABLE IF NOT EXISTS data_points (dataset TEXT NOT NULL, timestamp INTEGER NOT NULL, index1 TEXT NOT NULL DEFAULT '', blob1 TEXT NOT NULL DEFAULT '', blob2 TEXT NOT NULL DEFAULT '', blob3 TEXT NOT NULL DEFAULT '', blob4 TEXT NOT NULL DEFAULT '', blob5 TEXT NOT NULL DEFAULT '', blob6 TEXT NOT NULL DEFAULT '', blob7 TEXT NOT NULL DEFAULT '', blob8 TEXT NOT NULL DEFAULT '', blob9 TEXT NOT NULL DEFAULT '', blob10 TEXT NOT NULL DEFAULT '', blob11 TEXT NOT NULL DEFAULT '', blob12 TEXT NOT NULL DEFAULT '', blob13 TEXT NOT NULL DEFAULT '', blob14 TEXT NOT NULL DEFAULT '', blob15 TEXT NOT NULL DEFAULT '', blob16 TEXT NOT NULL DEFAULT '', blob17 TEXT NOT NULL DEFAULT '', blob18 TEXT NOT NULL DEFAULT '', blob19 TEXT NOT NULL DEFAULT '', blob20 TEXT NOT NULL DEFAULT '', double1 REAL NOT NULL DEFAULT 0, double2 REAL NOT NULL DEFAULT 0, double3 REAL NOT NULL DEFAULT 0, double4 REAL NOT NULL DEFAULT 0, double5 REAL NOT NULL DEFAULT 0, double6 REAL NOT NULL DEFAULT 0, double7 REAL NOT NULL DEFAULT 0, double8 REAL NOT NULL DEFAULT 0, double9 REAL NOT NULL DEFAULT 0, double10 REAL NOT NULL DEFAULT 0, double11 REAL NOT NULL DEFAULT 0, double12 REAL NOT NULL DEFAULT 0, double13 REAL NOT NULL DEFAULT 0, double14 REAL NOT NULL DEFAULT 0, double15 REAL NOT NULL DEFAULT 0, double16 REAL NOT NULL DEFAULT 0, double17 REAL NOT NULL DEFAULT 0, double18 REAL NOT NULL DEFAULT 0, double19 REAL NOT NULL DEFAULT 0, double20 REAL NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS data_points_time ON data_points (dataset, timestamp);
+        CREATE INDEX IF NOT EXISTS data_points_index ON data_points (dataset, index1, timestamp);
         """;
 
     /// <summary>The object headers stored with an object and returned as they were.</summary>

@@ -20,6 +20,7 @@ import asyncio
 import datetime as dt
 import functools
 import json as jsonlib
+import logging
 from collections.abc import (
     AsyncIterable,
     AsyncIterator,
@@ -34,6 +35,12 @@ from typing import Any, NoReturn, ParamSpec, TypeVar
 from . import _env
 from ._errors import KeyNotFoundError, invalid
 from ._http import Body, Headers
+from .analytics_engine import (
+    MAX_POINTS,
+    AnalyticsEngineDataset,
+    DataPoint,
+    encode_data_point,
+)
 from .browser import (
     Browser,
     BrowserHistoryEntry,
@@ -95,6 +102,7 @@ from .vectorize import (
 from .workflow_binding import _NO_PARAMS, InstanceStatus, WorkflowBinding, WorkflowInstance
 
 __all__ = [
+    "AsyncAnalyticsEngineDataset",
     "AsyncBody",
     "AsyncBrowser",
     "AsyncBucket",
@@ -128,6 +136,7 @@ __all__ = [
     "from_env",
 ]
 
+_log = logging.getLogger("opngw")
 P = ParamSpec("P")
 R = TypeVar("R")
 
@@ -839,6 +848,64 @@ class AsyncRealtimeBinding:
         return await _thread(self.sync.refresh_participant_token, meeting_id, participant_id)
 
 
+class AsyncAnalyticsEngineDataset:
+    """An Analytics Engine binding with ``async`` sends; see :class:`opngw.AnalyticsEngineDataset`.
+
+    :meth:`write_data_point` is synchronous like Cloudflare's: it checks the point and schedules
+    a send on the running loop; points written in the same turn go together (at most 250 per
+    request). Failed sends are logged, never raised; ``await flush()`` waits for them.
+    """
+
+    def __init__(self, dataset: AnalyticsEngineDataset) -> None:
+        self.sync = dataset
+        self.name = dataset.name
+        self._pending: list[dict[str, Any]] = []
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._scheduled = False
+
+    @classmethod
+    def of(cls, dataset: AnalyticsEngineDataset) -> AsyncAnalyticsEngineDataset:
+        """The one async view of a dataset, so every caller shares its batches."""
+        if dataset._aio is None:
+            dataset._aio = cls(dataset)
+        return dataset._aio  # type: ignore[no-any-return]
+
+    def write_data_point(self, point: DataPoint | Mapping[str, Any] | None = None) -> None:
+        """Checks the point and sends it in the background, like Cloudflare's writeDataPoint."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.sync.write_data_point(point)
+            return
+        self._pending.append(encode_data_point(self.name, point))
+        if not self._scheduled:
+            self._scheduled = True
+            task = loop.create_task(self._drain())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+    async def _drain(self) -> None:
+        self._scheduled = False
+        points, self._pending = self._pending, []
+        for start in range(0, len(points), MAX_POINTS):
+            batch = points[start : start + MAX_POINTS]
+            try:
+                await _thread(self.sync.send, batch)
+            except Exception as error:  # logged, never raised
+                _log.warning(
+                    "analytics engine %s: %d data points not written: %s",
+                    self.name,
+                    len(batch),
+                    error,
+                )
+
+    async def flush(self) -> None:
+        """Waits until every point written so far is sent (or its failure logged)."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks))
+        await _thread(self.sync.flush)
+
+
 class AsyncBrowser:
     """A browser binding with ``async`` methods; see :class:`opngw.Browser`."""
 
@@ -1089,6 +1156,9 @@ class AsyncEnv:
 
     def media(self, name: str) -> AsyncMediaBinding:
         return AsyncMediaBinding(self.sync.media(name))
+
+    def analytics_engine(self, name: str) -> AsyncAnalyticsEngineDataset:
+        return AsyncAnalyticsEngineDataset.of(self.sync.analytics_engine(name))
 
     def realtime(self, name: str) -> AsyncRealtimeBinding:
         return AsyncRealtimeBinding(self.sync.realtime(name))
