@@ -200,6 +200,23 @@ async with pool.acquire() as conn, conn.transaction():  # asyncpg
 The setting (`opngw.CLAIMS_SETTING`, `request.jwt.claims`) is local to the transaction, so the
 pool stays safe; other sign-ins pass any mapping (only `sub`, `role` and `scopes` matter).
 
+## Components
+
+The runner gives each container `OPNGW_COMPONENTS` (opngw ADR-0162 §1): the environment's other
+components by name, with host, port, protocol (`http`, `http2`, `grpc` or `tcp`) and, except for
+`tcp`, a base URL. A missing or empty variable means no components; a newer version of the
+format or malformed JSON is a configuration error. The names resolve only inside the
+environment's private network, from one component to another, never from browsers.
+
+```python
+import opngw
+
+api = opngw.component("api")  # ConfigurationError if unknown
+httpx.get(f"{api.url}/health")  # http://api:8080/health
+channel = grpc.insecure_channel(opngw.component("rpc").address)  # rpc:9090
+names = list(opngw.components())
+```
+
 ## Errors
 
 Every error is an `opngw.OpngwError` with `code`, `message`, `status` and `binding`; its class

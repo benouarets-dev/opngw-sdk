@@ -365,6 +365,26 @@ err = tx.Commit(ctx)
 
 The claims are local to the transaction, so the bindings proxy's pool stays safe.
 
+## Components
+
+The runner gives each container `OPNGW_COMPONENTS` (opngw ADR-0162 §1): the environment's other
+components by name, with host, port, protocol (`http`, `http2`, `grpc` or `tcp`) and, except for
+`tcp`, a base URL. A missing or empty variable means no components; a newer version of the
+format or malformed JSON is a configuration error. The names resolve only inside the
+environment's private network, from one component to another, never from browsers.
+
+TypeScript `component("api").url`, Python `opngw.component("api").url`, Rust
+`opngw::component("api")?.url`, C# `Components.Get("api").Url`, Java `Components.get("api").url()`.
+In Go:
+
+```go
+api, err := opngw.LookupComponent("api") // errors.Is(err, opngw.ErrConfiguration) if unknown
+res, err := http.Get(api.URL + "/health") // http://api:8080/health
+rpc, err := opngw.LookupComponent("rpc")
+conn, err := grpc.NewClient(rpc.Address(), opts...) // host:port, e.g. rpc:9090
+all, err := opngw.Components() // map[string]opngw.Component
+```
+
 ## Layout
 
 ```

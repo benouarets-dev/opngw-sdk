@@ -21,6 +21,15 @@ rs = { file = "rust/src/env.rs", symbols = ["Env.from_env", "Env.builder", "EnvB
 cs = { file = "dotnet/src/Opngw.Sdk/Env.cs", symbols = ["Env", "Env.FromEnvironment", "Env.Create", "EnvOptions", "EnvOptions.Handler", "Env.Dispose"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Env.java"], symbols = ["Env", "Env.fromEnv", "Env.builder", "Env.Builder", "Env.close"] }
 
+[features.components]
+description = "The environment's components from OPNGW_COMPONENTS (opngw ADR-0162 §1): host, port, protocol, url and the host:port address, by name"
+ts = { file = "js/sdk/src/components.ts", symbols = ["parseComponents", "components", "component", "ComponentInfo", "ComponentInfo.address"] }
+go = { file = "components.go", symbols = ["ParseComponents", "Components", "LookupComponent", "Component", "Component.Address", "Component.URL"] }
+py = { file = "python/src/opngw/_components.py", symbols = ["parse_components", "components", "component", "Component", "Component.address"] }
+rs = { file = "rust/src/components.rs", symbols = ["parse_components", "components", "component", "Component", "Component.address"] }
+cs = { file = "dotnet/src/Opngw.Sdk/Components.cs", symbols = ["Components", "Components.Parse", "Components.FromEnvironment", "Components.Get", "ComponentInfo", "ComponentInfo.Address", "ComponentInfo.Url"] }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Components.java", "java/sdk/src/main/java/com/opngw/sdk/Component.java"], symbols = ["Components", "Components.parse", "Components.fromEnv", "Components.get", "Component", "Component.address", "Component.url"] }
+
 [features.parse-bindings]
 description = "OPNGW_BINDINGS parsed into binding configurations; names and kinds"
 ts = { file = "js/sdk/src/env.ts", symbols = ["parseBindings", "bindingNames", "BindingConfig"] }

@@ -576,6 +576,21 @@ DevWorkflowInstance i = engine.create("order-1", Map.of("id", 1)).run(); // virt
 assert i.status().equals("complete") && i.outputAs(Integer.class) == 42;
 ```
 
+## Components
+
+The runner gives each container `OPNGW_COMPONENTS` (opngw ADR-0162 §1): the environment's other
+components by name, with host, port, protocol (`http`, `http2`, `grpc` or `tcp`) and, except for
+`tcp`, a base URL. A missing or empty variable means no components; a newer version of the
+format or malformed JSON is a configuration error. The names resolve only inside the
+environment's private network, from one component to another, never from browsers.
+
+```java
+Component api = Components.get("api"); // ConfigurationException if unknown
+HttpRequest health = HttpRequest.newBuilder(URI.create(api.url() + "/health")).build();
+ManagedChannel rpc = ManagedChannelBuilder.forTarget(Components.get("rpc").address()).build();
+Set<String> names = Components.fromEnv().keySet();
+```
+
 ## Errors
 
 Every error of a call is an unchecked `OpngwException` with `code()`, `message()`, `status()`

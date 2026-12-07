@@ -830,6 +830,23 @@ self-contained build of `src/workerd.ts`) as workerd's internal module `opngw:bi
 **workerd elsewhere:** variables arrive with each request, so build the env from them:
 `const e = createEnv({ vars: workerEnv })`.
 
+## Components
+
+The runner gives each container `OPNGW_COMPONENTS` (opngw ADR-0162 §1): the environment's other
+components by name, with host, port, protocol (`http`, `http2`, `grpc` or `tcp`) and, except for
+`tcp`, a base URL. A missing or empty variable means no components; a newer version of the
+format or malformed JSON is a configuration error. The names resolve only inside the
+environment's private network, from one component to another, never from browsers.
+
+```ts
+import { component, components } from "@opngw/sdk"
+
+const api = component("api") // ConfigurationError if unknown
+await fetch(`${api.url}/health`) // http://api:8080/health
+const target = component("rpc").address // "rpc:9090", for a gRPC client
+Object.keys(components()) // every name
+```
+
 ## Errors
 
 Every error is an `OpngwError` with `code` and `status`. The subclasses are

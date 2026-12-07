@@ -25,6 +25,7 @@ ASGI and WSGI applications; :mod:`opngw.workflows` runs durable workflows.
 from __future__ import annotations
 
 from . import aio, workflows
+from ._components import Component, component, components, parse_components
 from ._env import KINDS, BindingConfig, Env, Kind, from_env, parse_bindings, password_variable
 from ._errors import (
     BindingNotFoundError,
@@ -231,6 +232,7 @@ __all__ = [
     "BrowserSession",
     "Bucket",
     "BusyError",
+    "Component",
     "ConfigurationError",
     "ConnInfo",
     "DataPoint",
@@ -373,6 +375,8 @@ __all__ = [
     "__version__",
     "aio",
     "claims_statement",
+    "component",
+    "components",
     "decode_value",
     "encode_value",
     "forward_websocket",
@@ -381,6 +385,7 @@ __all__ = [
     "is_invocation",
     "objects",
     "parse_bindings",
+    "parse_components",
     "parse_connection_string",
     "parse_database_change",
     "password_variable",

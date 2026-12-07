@@ -32,6 +32,7 @@ pub mod analytics_engine;
 pub mod body;
 pub mod browser;
 pub mod bucket;
+mod components;
 pub mod database_change;
 #[cfg(feature = "dev")]
 pub mod dev;
@@ -68,6 +69,7 @@ pub use crate::browser::{
     Browser, BrowserHistoryEntry, BrowserLimits, BrowserSession, LiveView, LiveViewOptions,
     QuickActionResponse, ScrapeResult, ScrapedAttribute, ScrapedElement,
 };
+pub use crate::components::{Component, component, components, parse_components};
 pub use crate::database_change::{DatabaseChange, DatabaseChangeType, DatabaseEngine};
 pub use crate::durable_object::{DurableObjectId, DurableObjectNamespace, DurableObjectStub};
 pub use crate::email::{EmailAttachment, EmailAuth, EmailMessage, EmailReply};

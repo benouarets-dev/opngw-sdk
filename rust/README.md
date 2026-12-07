@@ -201,6 +201,21 @@ let orders = sqlx::query("select * from orders").persistent(false).fetch_all(&mu
 tx.commit().await?;
 ```
 
+## Components
+
+The runner gives each container `OPNGW_COMPONENTS` (opngw ADR-0162 §1): the environment's other
+components by name, with host, port, protocol (`http`, `http2`, `grpc` or `tcp`) and, except for
+`tcp`, a base URL. A missing or empty variable means no components; a newer version of the
+format or malformed JSON is a configuration error. The names resolve only inside the
+environment's private network, from one component to another, never from browsers.
+
+```rust
+let api = opngw::component("api")?; // ErrorKind::Configuration if unknown
+let health = format!("{}/health", api.url.as_deref().unwrap_or_default());
+let target = opngw::component("rpc")?.address(); // "rpc:9090", for tonic
+let names: Vec<String> = opngw::components()?.into_keys().collect();
+```
+
 ## Notes
 
 - **Errors** are `opngw::Error` with `kind()` (`ErrorKind::ObjectNotFound`, `KeyNotFound`,

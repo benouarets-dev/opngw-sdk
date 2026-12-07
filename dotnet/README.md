@@ -439,6 +439,21 @@ app.UseOpngwInvocations(new Invocations { Objects = objects });
   `GetWebSocketAutoResponseTimestampAsync(ws)`; the handle `ObjectWebSocket` has `SendAsync`,
   `CloseAsync`, `SerializeAttachmentAsync` and `DeserializeAttachment` (2 KiB).
 
+## Components
+
+The runner gives each container `OPNGW_COMPONENTS` (opngw ADR-0162 §1): the environment's other
+components by name, with host, port, protocol (`http`, `http2`, `grpc` or `tcp`) and, except for
+`tcp`, a base URL. A missing or empty variable means no components; a newer version of the
+format or malformed JSON is a configuration error. The names resolve only inside the
+environment's private network, from one component to another, never from browsers.
+
+```csharp
+var api = Components.Get("api"); // ConfigurationException if unknown
+var res = await http.GetAsync($"{api.Url}/health"); // http://api:8080/health
+using var channel = GrpcChannel.ForAddress($"http://{Components.Get("rpc").Address}");
+var names = Components.FromEnvironment().Keys;
+```
+
 ## Errors
 
 Every error of a call is an `OpngwException` with `Code`, `Status` (0 without an answer),

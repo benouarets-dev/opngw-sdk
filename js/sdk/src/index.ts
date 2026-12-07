@@ -1,5 +1,6 @@
 export const VERSION = "0.1.0"
 
+export { components, component, parseComponents, type ComponentInfo } from "./components.js"
 export {
   env,
   createEnv,
