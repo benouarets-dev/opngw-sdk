@@ -55,9 +55,15 @@ func main() {
 		}
 	}
 
+	vcsRoot, cleanup, err := plainRepo(root, &revision)
+	if err != nil {
+		fail(err)
+	}
+	defer cleanup()
+
 	var buf bytes.Buffer
 	version := module.Version{Path: modulePath, Version: "v0.0.0"}
-	if err := modzip.CreateFromVCS(&buf, version, root, revision, ""); err != nil {
+	if err := modzip.CreateFromVCS(&buf, version, vcsRoot, revision, ""); err != nil {
 		fail(err)
 	}
 	reader, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
@@ -156,6 +162,56 @@ func workingTree(root string) (string, error) {
 		return "", err
 	}
 	return run("write-tree")
+}
+
+// plainRepo returns a directory whose .git holds root's objects. x/mod only accepts a repository
+// whose git dir is <dir>/.git, which a linked worktree's is not (its .git is a file); for one it
+// makes a throwaway repository that borrows the objects (alternates) and resolves revision to an
+// object id there, so the archive is the same.
+func plainRepo(root string, revision *string) (string, func(), error) {
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, stderr.String())
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	gitDir, err := git("rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", nil, err
+	}
+	if gitDir == filepath.Join(root, ".git") {
+		return root, func() {}, nil
+	}
+	common, err := git("rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", nil, err
+	}
+	id, err := git("rev-parse", "--verify", *revision+"^{object}")
+	if err != nil {
+		return "", nil, err
+	}
+	tmp, err := os.MkdirTemp("", "modzip-repo-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { os.RemoveAll(tmp) }
+	init := exec.Command("git", "init", "-q", tmp)
+	if out, err := init.CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("git init: %w: %s", err, out)
+	}
+	alternates := filepath.Join(tmp, ".git", "objects", "info", "alternates")
+	if err := os.WriteFile(alternates, []byte(filepath.Join(common, "objects")+"\n"), 0o644); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	*revision = id
+	return tmp, cleanup, nil
 }
 
 func fail(err error) {
