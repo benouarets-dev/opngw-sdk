@@ -86,7 +86,7 @@ func TestRealtimeCallsBelowTheBinding(t *testing.T) {
 	if !reflect.DeepEqual(seen, want) {
 		t.Fatalf("calls: %v", seen)
 	}
-	if bodies[0]["ttl"] != float64(60) || bodies[9]["preset_name"] != "group_call_participant" {
-		t.Fatalf("bodies: %v %v", bodies[0], bodies[9])
+	if bodies[0]["ttl"] != float64(60) || bodies[10]["preset_name"] != "group_call_participant" {
+		t.Fatalf("bodies: %v %v", bodies[0], bodies[10])
 	}
 }

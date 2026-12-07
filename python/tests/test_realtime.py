@@ -54,6 +54,6 @@ def test_calls(proxy: FakeProxy) -> None:
         "POST /v1/realtime/rtc/meetings/m1/participants/p1/token",
     ]
     assert proxy.requests[0].json() == {"ttl": 60}
-    assert proxy.requests[9].json()["preset_name"] == "group_call_participant"
+    assert proxy.requests[10].json()["preset_name"] == "group_call_participant"
     async_rtc = AsyncRealtimeBinding(rtc)
     assert asyncio.run(async_rtc.get_meeting("m1"))["ok"] is True

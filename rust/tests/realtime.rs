@@ -83,5 +83,5 @@ async fn realtime_calls_below_the_binding() {
         ]
     );
     assert_eq!(seen[0].2, json!({ "ttl": 60 }));
-    assert_eq!(seen[9].2["preset_name"], "group_call_participant");
+    assert_eq!(seen[10].2["preset_name"], "group_call_participant");
 }

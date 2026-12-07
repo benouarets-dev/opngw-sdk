@@ -66,7 +66,7 @@ describe("realtime binding", () => {
     ])
     expect(seen[0]!.body).toEqual({ ttl: 60 })
     expect(seen[3]!.body).toEqual({ sessionDescription: { type: "answer", sdp: "v=0" } })
-    expect(seen[9]!.body).toEqual({
+    expect(seen[10]!.body).toEqual({
       name: "Ada",
       preset_name: "group_call_participant",
       custom_participant_id: "u1",
