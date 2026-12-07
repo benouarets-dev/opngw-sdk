@@ -2,6 +2,7 @@
  * The bindings RPC, version 1 (ADR-0083, "SDK endpoint"). Every path, header, body and error
  * shape of the contract lives in this file, so a change of the contract is a change here.
  */
+import type { AnalyticsEngineWirePoint } from "./analytics-engine.js"
 import {
   BindingNotFoundError,
   EmailSendError,
@@ -979,6 +980,19 @@ export class BindingsRpc {
    * `method /v1/stream/{name}/{path}`: the successful answer; a failure throws Cloudflare's
    * stream error for its code (see {@link streamError}).
    */
+  /** `POST /v1/analytics_engine/{name}/write` with up to 250 data points (ADR-0140); `204`. */
+  async analyticsEngineWrite(name: string, points: AnalyticsEngineWirePoint[]): Promise<void> {
+    const ctx = `analytics engine ${name}`
+    const init: RequestInit = {
+      method: "POST",
+      body: JSON.stringify({ data_points: points }),
+      headers: { "content-type": "application/json" },
+    }
+    const url = `${this.baseUrl}/v1/analytics_engine/${encodeURIComponent(name)}/write`
+    const res = await this.expectOk(await this.call(url, init, ctx), ctx)
+    await res.body?.cancel()
+  }
+
   /** `{method} /v1/realtime/{name}/{path}` with the call's JSON; the answer's JSON (ADR-0156). */
   async realtimeCall(name: string, method: string, path: string, body?: unknown): Promise<unknown> {
     const ctx = `realtime ${name}`

@@ -41,12 +41,12 @@ java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Env.java"], symbols = ["
 
 [features.binding-accessors]
 description = "One accessor per kind; a missing binding is binding_not_found, another kind wrong_kind"
-ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service", "email", "vectorize", "images", "browser", "stream", "media", "realtime"] }
-go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go", "vectorize.go", "images.go", "browser.go", "stream.go", "media.go", "realtime.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize", "Env.Images", "Env.Browser", "Env.Stream", "Env.Media", "Env.Realtime"] }
-py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser", "Env.stream", "Env.media", "Env.realtime"] }
-rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser", "Env.stream", "Env.media", "Env.realtime"] }
-cs = { file = "dotnet/src/Opngw.Sdk/Env.cs", symbols = ["Env.Sqlite", "Env.Bucket", "Env.Postgres", "Env.Kv", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize", "Env.Images", "Env.Browser", "Env.Stream", "Env.Media", "Env.Realtime"] }
-java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Env.java"], symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser", "Env.stream", "Env.media", "Env.realtime"] }
+ts = { file = "js/sdk/src/env.ts", symbols = ["sqlite", "bucket", "postgres", "kv", "queue", "workflow", "service", "email", "vectorize", "images", "browser", "stream", "media", "realtime", "analyticsEngine"] }
+go = { files = ["env.go", "sqlite.go", "bucket.go", "postgres.go", "kv.go", "queue.go", "workflow_binding.go", "service.go", "email_binding.go", "vectorize.go", "images.go", "browser.go", "stream.go", "media.go", "realtime.go", "analytics_engine.go"], symbols = ["Env.SQLite", "Env.Bucket", "Env.Postgres", "Env.KV", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize", "Env.Images", "Env.Browser", "Env.Stream", "Env.Media", "Env.Realtime", "Env.AnalyticsEngine"] }
+py = { file = "python/src/opngw/_env.py", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser", "Env.stream", "Env.media", "Env.realtime", "Env.analytics_engine"] }
+rs = { file = "rust/src/env.rs", symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser", "Env.stream", "Env.media", "Env.realtime", "Env.analytics_engine"] }
+cs = { file = "dotnet/src/Opngw.Sdk/Env.cs", symbols = ["Env.Sqlite", "Env.Bucket", "Env.Postgres", "Env.Kv", "Env.Queue", "Env.Workflow", "Env.Service", "Env.Email", "Env.Vectorize", "Env.Images", "Env.Browser", "Env.Stream", "Env.Media", "Env.Realtime", "Env.AnalyticsEngine"] }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/Env.java"], symbols = ["Env.sqlite", "Env.bucket", "Env.postgres", "Env.kv", "Env.queue", "Env.workflow", "Env.service", "Env.email", "Env.vectorize", "Env.images", "Env.browser", "Env.stream", "Env.media", "Env.realtime", "Env.analyticsEngine"] }
 
 [features.version]
 description = "The SDK's version, the same in every language (one tag releases all)"
@@ -308,6 +308,26 @@ py = { files = ["python/src/opngw/vectorize.py", "python/src/opngw/aio.py"], sym
 rs = { file = "rust/src/vectorize.rs", symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.query_by_id", "VectorizeIndex.get_by_ids", "VectorizeIndex.delete_by_ids", "VectorizeIndex.describe", "Vector", "VectorQuery", "ReturnMetadata", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 cs = { file = "dotnet/src/Opngw.Sdk/Vectorize.cs", symbols = ["VectorizeIndex.InsertAsync", "VectorizeIndex.UpsertAsync", "VectorizeIndex.QueryAsync", "VectorizeIndex.QueryByIdAsync", "VectorizeIndex.GetByIdsAsync", "VectorizeIndex.DeleteByIdsAsync", "VectorizeIndex.DescribeAsync", "Vector", "Vector.WithMetadata", "VectorQuery", "ReturnMetadata", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/VectorizeIndex.java", "java/sdk/src/main/java/com/opngw/sdk/Vector.java", "java/sdk/src/main/java/com/opngw/sdk/VectorQuery.java", "java/sdk/src/main/java/com/opngw/sdk/VectorMatch.java", "java/sdk/src/main/java/com/opngw/sdk/VectorMatches.java", "java/sdk/src/main/java/com/opngw/sdk/VectorMutation.java", "java/sdk/src/main/java/com/opngw/sdk/VectorIndexInfo.java"], symbols = ["VectorizeIndex.insert", "VectorizeIndex.upsert", "VectorizeIndex.query", "VectorizeIndex.queryById", "VectorizeIndex.getByIds", "VectorizeIndex.deleteByIds", "VectorizeIndex.describe", "Vector", "VectorQuery", "VectorQuery.ReturnMetadata", "VectorMatch", "VectorMatches", "VectorMutation", "VectorIndexInfo"] }
+
+# --- analytics engine ---------------------------------------------------------------------------
+
+[features.analytics-engine]
+description = "Analytics Engine datasets like Cloudflare's (opngw ADR-0140): writeDataPoint with up to 20 blobs, 20 doubles and one index, fire-and-forget and batched, Cloudflare's limits checked before a call, flush for the points still buffered"
+ts = { file = "js/sdk/src/analytics-engine.ts", symbols = ["AnalyticsEngineDataset.writeDataPoint", "AnalyticsEngineDataset.flush", "AnalyticsEngineDataset.withContext", "AnalyticsEngineDataPoint", "AnalyticsEngineValue"] }
+go = { file = "analytics_engine.go", symbols = ["AnalyticsEngineDataset.WriteDataPoint", "AnalyticsEngineDataset.Flush", "AnalyticsEngineDataset.Name", "DataPoint"] }
+py = { file = "python/src/opngw/analytics_engine.py", symbols = ["AnalyticsEngineDataset.write_data_point", "AnalyticsEngineDataset.flush", "DataPoint"] }
+rs = { file = "rust/src/analytics_engine.rs", symbols = ["AnalyticsEngineDataset.write_data_point", "AnalyticsEngineDataset.flush", "AnalyticsEngineDataset.name", "DataPoint", "DataPoint.blob", "DataPoint.double", "DataPoint.index", "Blob"] }
+cs = { file = "dotnet/src/Opngw.Sdk/AnalyticsEngine.cs", symbols = ["AnalyticsEngineDataset.WriteDataPoint", "AnalyticsEngineDataset.FlushAsync", "AnalyticsEngineDataset.Name", "DataPoint"] }
+java = { files = ["java/sdk/src/main/java/com/opngw/sdk/AnalyticsEngineDataset.java", "java/sdk/src/main/java/com/opngw/sdk/DataPoint.java"], symbols = ["AnalyticsEngineDataset.writeDataPoint", "AnalyticsEngineDataset.flush", "AnalyticsEngineDataset.name", "DataPoint"] }
+
+[features.analytics-engine-dev]
+description = "The dev runtime's Analytics Engine (opngw ADR-0140): the binding's dataset (default its name), points checked like the proxy and kept in the state database"
+ts = { file = "js/sdk/src/dev/analytics-engine.ts", symbols = ["checkPoint", "writeDataPoints"] }
+go = { files = ["dev/runtime.go", "dev/state.go", "dev/analytics_engine.go"], symbols = ["Runtime.serveAnalyticsEngine", "aeCheck", "state.dataPointsInsert"] }
+py = { file = "python/src/opngw/dev.py", symbols = ["Runtime._rpc_analytics_engine", "_ae_check"] }
+rs = { files = ["rust/src/dev/runtime.rs", "rust/src/dev/analytics_engine.rs"], symbols = ["Runtime.serve_analytics_engine", "check", "dataset"] }
+cs = { file = "dotnet/src/Opngw.Sdk.Dev/AnalyticsEngine.cs", symbols = ["DevRuntime.CheckPoint", "State.AnalyticsWrite"] }
+java = { file = "java/sdk-dev/src/main/java/com/opngw/sdk/dev/AnalyticsEngine.java", symbols = ["AnalyticsEngine.check", "AnalyticsEngine.dataset"] }
 
 # --- images ------------------------------------------------------------------------------------
 

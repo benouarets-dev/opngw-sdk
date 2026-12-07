@@ -33,6 +33,7 @@
 //! With the feature on, bindings configured with `file` (SQLite) or `memory` (bucket, KV,
 //! queue) are served on a runtime of their own for the life of the process.
 
+mod analytics_engine;
 mod bucket;
 mod cron;
 mod email;

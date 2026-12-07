@@ -42,6 +42,9 @@ const (
 	// KindRealtime is a realtime binding: TURN credentials, SFU calls and meetings (opngw
 	// ADR-0156).
 	KindRealtime Kind = "realtime"
+	// KindAnalyticsEngine is an Analytics Engine dataset like Cloudflare's
+	// analytics_engine_datasets (opngw ADR-0140): [Env.AnalyticsEngine].
+	KindAnalyticsEngine Kind = "analytics_engine"
 	// KindDurableObject is a Durable Object namespace (opngw ADR-0091, ADR-0121):
 	// [Env.DurableObject].
 	KindDurableObject Kind = "durable_object"
@@ -92,6 +95,10 @@ type BindingConfig struct {
 	// itself with RegisterLocalTargets); without it they fail with ErrConfiguration.
 	File   string `json:"file,omitempty"`
 	Memory bool   `json:"memory,omitempty"`
+
+	// Dataset is an Analytics Engine binding's dataset (KindAnalyticsEngine); the dev runtime
+	// defaults it to the binding's name.
+	Dataset string `json:"dataset,omitempty"`
 }
 
 // Options configure [New].

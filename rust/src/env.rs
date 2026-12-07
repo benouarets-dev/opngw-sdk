@@ -26,7 +26,7 @@ use crate::vectorize::VectorizeIndex;
 use crate::workflow_binding::WorkflowBinding;
 
 /// The kinds of bindings this SDK knows; a newer runner may send others.
-pub const KINDS: [&str; 15] = [
+pub const KINDS: [&str; 16] = [
     "sqlite",
     "bucket",
     "postgres",
@@ -42,6 +42,7 @@ pub const KINDS: [&str; 15] = [
     "stream",
     "media",
     "realtime",
+    "analytics_engine",
 ];
 
 /// How one binding is reached: an entry of `OPNGW_BINDINGS`.
@@ -84,6 +85,8 @@ pub struct BindingConfig {
     pub unique_key: Option<String>,
     /// The workflow component a workflow binding starts instances of.
     pub workflow: Option<String>,
+    /// The dataset an Analytics Engine binding writes into (opngw ADR-0140).
+    pub dataset: Option<String>,
     /// A SQLite binding on a local file (`:memory:` for an in-memory database), for development
     /// and tests. Served by the dev runtime (feature `dev`); refused without it.
     pub file: Option<String>,
@@ -139,6 +142,7 @@ impl BindingConfig {
             runtime: text("runtime"),
             unique_key: text("unique_key"),
             workflow: text("workflow"),
+            dataset: text("dataset"),
             file: text("file"),
             memory: v.get("memory") == Some(&Json::Bool(true)),
         })
@@ -161,6 +165,7 @@ impl fmt::Debug for BindingConfig {
             ("runtime", &self.runtime),
             ("unique_key", &self.unique_key),
             ("workflow", &self.workflow),
+            ("dataset", &self.dataset),
             ("file", &self.file),
         ] {
             if let Some(v) = v {
@@ -573,6 +578,19 @@ impl Env {
             self.clone(),
             name,
             self.binding(name, "realtime")?,
+        ))
+    }
+
+    /// The Analytics Engine dataset of that name (opngw ADR-0140): `write_data_point` and
+    /// `flush`. Each call returns a dataset with its own points not yet sent; keep one.
+    pub fn analytics_engine(
+        &self,
+        name: &str,
+    ) -> Result<crate::analytics_engine::AnalyticsEngineDataset> {
+        Ok(crate::analytics_engine::AnalyticsEngineDataset::new(
+            self.clone(),
+            name,
+            self.binding(name, "analytics_engine")?,
         ))
     }
 

@@ -72,6 +72,10 @@ type Binding struct {
 	Dimensions      int
 	Metric          string
 	MetadataIndexes map[string]string
+
+	// Dataset is an Analytics Engine binding's dataset (kind analytics_engine, opngw ADR-0140);
+	// default the binding's name. Data points are kept in the state database's data_points.
+	Dataset string
 }
 
 // Consumer is a queue's consumer (the manifest's triggers.queues entry).
@@ -251,6 +255,10 @@ func (r *Runtime) add(name string, b Binding) error {
 			return err
 		}
 		nb.vectors = ix
+	case opngw.KindAnalyticsEngine:
+		if nb.config.Dataset == "" {
+			nb.config.Dataset = name
+		}
 	case opngw.KindBucket, opngw.KindKV, opngw.KindQueue, opngw.KindService, opngw.KindPostgres, opngw.KindImages:
 	case opngw.KindBrowser, opngw.KindStream, opngw.KindMedia, opngw.KindRealtime:
 		// Listed for discovery; their calls answer 501 unsupported_in_dev (ADR-0130, ADR-0131).
@@ -313,6 +321,9 @@ func (r *Runtime) discovery() map[string]any {
 			if b.vectors.dimensions != 0 {
 				entry["dimensions"] = b.vectors.dimensions
 			}
+		}
+		if b.config.Kind == opngw.KindAnalyticsEngine {
+			entry["dataset"] = b.config.Dataset
 		}
 		out[name] = entry
 	}

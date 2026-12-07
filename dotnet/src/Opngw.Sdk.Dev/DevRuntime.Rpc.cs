@@ -25,6 +25,7 @@ public sealed partial class DevRuntime
         ["email"] = BindingKind.Email,
         ["vectorize"] = BindingKind.Vectorize,
         ["images"] = BindingKind.Images,
+        ["analytics_engine"] = BindingKind.AnalyticsEngine,
     };
 
     private static readonly HashSet<string> HopByHop = new(StringComparer.Ordinal)
@@ -240,6 +241,7 @@ public sealed partial class DevRuntime
             BindingKind.Email => b.Mail!.Serve(method, tail, headers, body),
             BindingKind.Vectorize => Json(200, b.Vectors!.Serve(method, tail ?? "", body)),
             BindingKind.Images => Images(method, tail, headers, body),
+            BindingKind.AnalyticsEngine => AnalyticsEngineWrite(method, b, tail, body),
             _ => throw new DevFailure(501, "unsupported_in_dev", $"the .NET dev runtime does not serve {kind} bindings"),
         };
     }

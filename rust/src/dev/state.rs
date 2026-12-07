@@ -105,9 +105,13 @@ impl State {
     pub fn open(dir: Option<&Path>, clock: Clock) -> rusqlite::Result<Self> {
         let file: Option<PathBuf> = dir.map(|d| d.join("state.sqlite"));
         let db = Db::open(file.as_deref())?;
-        db.lock()
-            .map_err(|f| rusqlite::Error::InvalidParameterName(f.message))?
-            .execute_batch(STATE_SCHEMA)?;
+        {
+            let conn = db
+                .lock()
+                .map_err(|f| rusqlite::Error::InvalidParameterName(f.message))?;
+            conn.execute_batch(STATE_SCHEMA)?;
+            conn.execute_batch(super::analytics_engine::SCHEMA)?;
+        }
         Ok(Self { db, clock })
     }
 

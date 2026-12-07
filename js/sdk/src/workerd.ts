@@ -16,6 +16,7 @@ import { ImagesBinding } from "./images.js"
 import { StreamBinding } from "./stream.js"
 import { MediaBinding } from "./media.js"
 import { RealtimeBinding } from "./realtime.js"
+import { AnalyticsEngineDataset } from "./analytics-engine.js"
 import { PostgresBinding, type PostgresConnectionInfo } from "./postgres.js"
 import { QueueBinding } from "./queue.js"
 import { ServiceBinding } from "./service.js"
@@ -241,6 +242,18 @@ export function realtime(env: WrappedEnv): RealtimeBinding {
   const rpc = rpcOf(env)
   return new RealtimeBinding(env.name, {
     call: (method, path, body) => rpc.realtimeCall(env.name, method, path, body),
+  })
+}
+
+/**
+ * `kind: analytics_engine` (opngw ADR-0140): `env.<name>.writeDataPoint({blobs, doubles,
+ * indexes})` like Workers Analytics Engine. The isolate's entry module hands every invocation
+ * `withContext(ctx)`, whose sends go to `ctx.waitUntil`.
+ */
+export function analytics_engine(env: WrappedEnv): AnalyticsEngineDataset {
+  const rpc = rpcOf(env)
+  return new AnalyticsEngineDataset(env.name, {
+    write: (points) => rpc.analyticsEngineWrite(env.name, points),
   })
 }
 

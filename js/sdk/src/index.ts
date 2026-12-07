@@ -20,6 +20,7 @@ export {
   stream,
   media,
   realtime,
+  analyticsEngine,
   durableObject,
   type Env,
   type EnvOptions,
@@ -372,3 +373,12 @@ export {
   type RealtimeBackend,
   type SessionDescription,
 } from "./realtime.js"
+export {
+  AnalyticsEngineDataset,
+  type AnalyticsEngineBackend,
+  type AnalyticsEngineContext,
+  type AnalyticsEngineDataPoint,
+  type AnalyticsEngineValue,
+  type AnalyticsEngineWirePoint,
+  type AnalyticsEngineWireValue,
+} from "./analytics-engine.js"
