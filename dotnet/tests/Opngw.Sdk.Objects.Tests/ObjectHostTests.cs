@@ -620,7 +620,8 @@ public sealed class ObjectHostTests : IDisposable
         });
         await started.Task;
         var held = DoAsync("POST", $"/.opngw/v1/objects/Counter/{Lobby}/rpc/increment", """{"args":[1]}""", Ns);
-        Assert.NotSame(held, await Task.WhenAny(held, Task.Delay(100)));
+        await Task.Delay(100);
+        Assert.False(held.IsCompleted);
         release.SetResult();
         await blocked;
         Assert.Equal(200, (await held).Status);
@@ -634,7 +635,8 @@ public sealed class ObjectHostTests : IDisposable
         var path = $"/.opngw/v1/objects/Counter/{Lobby}/rpc/";
         var holding = DoAsync("POST", path + "hold", """{"args":[]}""", Ns, ("x-opngw-object-chain", $"{UniqueKey}/{Lobby}"));
         var queued = DoAsync("POST", path + "increment", """{"args":[1]}""", Ns, ("x-opngw-object-chain", $"{UniqueKey}/{Lobby}"));
-        Assert.NotSame(queued, await Task.WhenAny(queued, Task.Delay(100)));
+        await Task.Delay(100);
+        Assert.False(queued.IsCompleted);
         // A call back through the object's own chain (A → B → A) is delivered at once.
         var reentrant = await DoAsync("POST", path + "increment", """{"args":[10]}""", Ns, ("x-opngw-object-chain", $"{UniqueKey}/{Lobby},other/x,{UniqueKey}/{Lobby}"));
         Assert.Equal("""{"result":10}""", Text(reentrant));
