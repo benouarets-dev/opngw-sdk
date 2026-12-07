@@ -91,9 +91,9 @@ public final class RealtimeBinding {
   }
 
   /**
-   * Cloudflare's {@code datachannels/new}: publish ({@code location: "local"}) or subscribe
-   * ({@code location: "remote"}, {@code sessionId}); clients open each with {@code negotiated} and
-   * the answer's {@code id}.
+   * Cloudflare's {@code datachannels/new}: publish ({@code location: "local"}) or subscribe ({@code
+   * location: "remote"}, {@code sessionId}); clients open each with {@code negotiated} and the
+   * answer's {@code id}.
    */
   public JsonObject newDataChannels(String sessionId, Map<String, ?> body) {
     return call("POST", "sfu/sessions/" + seg(sessionId) + "/datachannels/new", body);
