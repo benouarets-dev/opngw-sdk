@@ -42,7 +42,9 @@ describe("realtime binding", () => {
     await rtc.newTracks("s/1", { tracks: [] })
     await rtc.renegotiate("s1", { type: "answer", sdp: "v=0" })
     await rtc.closeTracks("s1", { tracks: [{ mid: "0" }] })
-    await rtc.newDataChannels("s1", { dataChannels: [{ location: "local", dataChannelName: "chat" }] })
+    await rtc.newDataChannels("s1", {
+      dataChannels: [{ location: "local", dataChannelName: "chat" }],
+    })
     await rtc.updateTracks("s1", { tracks: [] })
     await rtc.getSession("s1")
     await rtc.createMeeting({ title: "Standup" })
