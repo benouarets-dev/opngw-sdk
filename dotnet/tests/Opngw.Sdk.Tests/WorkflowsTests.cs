@@ -215,13 +215,15 @@ public class WorkflowsTests
     public async Task Parallel_steps_keep_finished_outputs()
     {
         var order = new List<string>();
+        // a finishes only after b has failed, however the machine schedules them.
+        var bFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var flow = new WorkflowFunc(async (e, step) =>
         {
             var first = await step.DoAsync("same", () => 1);
             var same = await step.DoAsync("same", () => 2);
             var a = step.DoAsync("a", async () =>
             {
-                await Task.Delay(50);
+                await bFailed.Task;
                 lock (order)
                 {
                     order.Add("a");
@@ -235,6 +237,7 @@ public class WorkflowsTests
                 {
                     order.Add("b");
                 }
+                bFailed.SetResult();
                 throw new InvalidOperationException("b failed");
             });
             var both = await Task.WhenAll(a, b);
