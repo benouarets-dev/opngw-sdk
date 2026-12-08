@@ -205,6 +205,7 @@ _OID_P384 = bytes.fromhex("2b81040022")
 _OID_CN = bytes.fromhex("550403")
 _OID_SAN = bytes.fromhex("551d11")
 _OID_BASIC_CONSTRAINTS = bytes.fromhex("551d13")
+_OID_EXT_KEY_USAGE = bytes.fromhex("551d25")
 
 
 def _time(data: bytes, item: tuple[int, int, int, int]) -> float:
@@ -251,6 +252,7 @@ class _Cert:
     point: bytes
     uris: list[str]
     is_ca: bool
+    ext_key_usage: list[bytes]
 
 
 def _parse_cert(der: bytes) -> _Cert:
@@ -289,6 +291,7 @@ def _parse_cert(der: bytes) -> _Cert:
         raise _DerError("bad key")
     uris: list[str] = []
     is_ca = False
+    ext_key_usage: list[bytes] = []
     for tag, _, xs, _ in fields[i + 6 :]:
         if tag != 0xA3:
             continue
@@ -310,6 +313,11 @@ def _parse_cert(der: bytes) -> _Cert:
                 is_ca = bool(
                     inner and inner[0][0] == 0x01 and der[inner[0][2] : inner[0][3]] != b"\x00"
                 )
+            elif ext_oid == _OID_EXT_KEY_USAGE:
+                seq = _expect(_tlv_item(der, value[2]), 0x30)
+                for usage in _children(der, seq[2], seq[3]):
+                    if usage[0] == 0x06:
+                        ext_key_usage.append(der[usage[2] : usage[3]])
     return _Cert(
         der=der,
         tbs=der[tbs_item[1] : tbs_item[3]],
@@ -324,6 +332,7 @@ def _parse_cert(der: bytes) -> _Cert:
         point=der[key_bits[2] + 1 : key_bits[3]],
         uris=uris,
         is_ca=is_ca,
+        ext_key_usage=ext_key_usage,
     )
 
 

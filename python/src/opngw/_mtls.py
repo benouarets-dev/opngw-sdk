@@ -13,7 +13,10 @@ certificate::
     httpx.get(f"{opngw.component('pay').url}/charge", verify=opngw.mtls_client_context("pay"))
 
 The contexts re-read the files for every new connection when they change, so a renewed
-certificate never drops an established connection. gRPC (grpcio) takes PEM bytes instead of a
+certificate never drops an established connection. A server accepts a client certificate only
+with clientAuth in its extended key usage, a client a server certificate only with serverAuth;
+where OpenSSL lets such a certificate through, the handshake is refused right after it, before
+any data. gRPC (grpcio) takes PEM bytes instead of a
 context: ``grpc.ssl_channel_credentials(ca.pem, tls.key, tls.crt)`` with the channel option
 ``grpc.ssl_target_name_override`` set to the component's name.
 """
@@ -37,6 +40,8 @@ without one."""
 _MTLS = "OPNGW_MTLS"
 _TENANT_CA = "opngw tenant mtls"
 _GATEWAY_PREFIXES = ("spiffe://opngw/gateway/", "spiffe://opngw/edge/")
+_SERVER_AUTH = bytes.fromhex("2b06010505070301")  # 1.3.6.1.5.5.7.3.1
+_CLIENT_AUTH = bytes.fromhex("2b06010505070302")  # 1.3.6.1.5.5.7.3.2
 
 
 def _refused(reason: str) -> RejectedError:
@@ -72,11 +77,17 @@ def _gateway(cert: ci._Cert) -> str | None:
 
 def classify(identity: ci.CallerIdentity, der: bytes, client: bool) -> ci.Caller:
     """Who a peer certificate names, once OpenSSL checked its chain to ``ca.pem``: a component
-    when the workload CA issued it, with ``client`` also a gateway of the tenant mTLS CA."""
+    when the workload CA issued it, with ``client`` also a gateway of the tenant mTLS CA. The
+    extended key usage must contain clientAuth (a client) or serverAuth (a server); gateway
+    certificates carry clientAuth only, those of the internal ACME server serverAuth only."""
     try:
         leaf = ci._parse_cert(der)
     except (ci._DerError, ValueError):
         raise _refused("the peer's certificate is not valid") from None
+    if client and _CLIENT_AUTH not in leaf.ext_key_usage:
+        raise _refused("the client's certificate does not allow clientAuth")
+    if not client and _SERVER_AUTH not in leaf.ext_key_usage:
+        raise _refused("the server's certificate does not allow serverAuth")
     now = identity._now()
     if not leaf.not_before <= now <= leaf.not_after:
         raise _refused("the certificate is not valid now")

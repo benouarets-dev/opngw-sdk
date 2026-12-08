@@ -136,6 +136,27 @@ def copy_identity(src: Path, dst: Path, mtime: float) -> None:
         os.utime(dst / name, (mtime, mtime))
 
 
+def test_extended_key_usage_is_checked_by_the_sdk() -> None:
+    """OpenSSL refuses these through its purpose check already; the SDK checks on its own too."""
+    from opngw import _mtls
+
+    identity = CallerIdentity(dir=str(dir_of("pay")), environ={})
+    with pytest.raises(RejectedError, match="clientAuth"):
+        _mtls.classify(identity, leaf_of(dir_of("api-serveronly")), client=True)
+    with pytest.raises(RejectedError, match="serverAuth"):
+        _mtls.classify(identity, leaf_of(dir_of("pay-clientonly")), client=False)
+    assert (
+        _mtls.classify(identity, leaf_of(dir_of("api-serveronly")), client=False).component == "api"
+    )
+    assert (
+        _mtls.classify(identity, leaf_of(dir_of("pay-clientonly")), client=True).component == "pay"
+    )
+    gateway = _mtls.classify(identity, leaf_of(dir_of("gateway")), client=True)
+    assert gateway.is_gateway
+    with pytest.raises(RejectedError, match="serverAuth"):
+        _mtls.classify(identity, leaf_of(dir_of("gateway")), client=False)
+
+
 def test_rotation(tmp_path: Path) -> None:
     r = VECTORS["rotation"]
     copy_identity(dir_of(r["server"]), tmp_path, time.time() - 3600)

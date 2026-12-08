@@ -244,9 +244,13 @@ A component with `components.<c>.mtls` gets `OPNGW_MTLS=optional|required` (opng
 its siblings see `"tls": true` and an `https://` URL (`Component.tls`). `mtls_server_context()`
 is an `ssl.SSLContext` that presents the identity and accepts a client certificate only with a
 chain to `ca.pem` through the workload CA (a component) or through the tenant mTLS CA with
-`spiffe://opngw/gateway|edge/<node>` (the tenant's gateways); other peers are disconnected right
-after the handshake. `mtls_client_context("pay")` presents the caller's certificate and accepts
-only the component `pay`. Both re-read the files for new connections when they change, so a
+`spiffe://opngw/gateway|edge/<node>` (the tenant's gateways), and only with `clientAuth` in its
+extended key usage; other peers are disconnected right after the handshake, before any data
+(Python's `ssl` has no verification hook, OpenSSL's purpose check usually refuses them in the
+handshake already). `mtls_client_context("pay")` presents the caller's certificate and accepts
+only the component `pay` with `serverAuth` in its extended key usage (component certificates
+carry both, gateway certificates only `clientAuth`, those of the internal ACME server only
+`serverAuth`). Both re-read the files for new connections when they change, so a
 renewal keeps established connections.
 
 ```python
