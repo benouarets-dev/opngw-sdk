@@ -1,0 +1,196 @@
+{
+  "name": "lifecycle-vsn2",
+  "description": "vsn 2.0.0: connect, join (the frames @supabase/realtime-js sends, recorded against the server), reply with binding ids, system subscribed, heartbeat and its reply, a change, setAuth (access_token), unsubscribe (phx_leave) and its reply. Server frames are given as the exact wire text.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "2.0.0",
+    "access_token": "tok-static"
+  },
+  "channels": [
+    {
+      "name": "any",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "subscribe",
+      "channel": "any"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_timer",
+      "timer": "heartbeat",
+      "delay_ms": 25000
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:any",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          },
+          "access_token": "tok-static"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "text": "[\"1\",\"1\",\"realtime:any\",\"phx_reply\",{\"status\":\"ok\",\"response\":{\"postgres_changes\":[{\"event\":\"*\",\"schema\":\"public\",\"table\":\"posts\",\"id\":1}]}}]"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "any",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "text": "[\"1\",null,\"realtime:any\",\"system\",{\"status\":\"ok\",\"extension\":\"postgres_changes\",\"channel\":\"any\",\"code\":\"subscribed\",\"message\":\"Subscribed to PostgreSQL\"}]"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "any",
+        "payload": {
+          "status": "ok",
+          "code": "subscribed",
+          "extension": "postgres_changes"
+        }
+      }
+    },
+    {
+      "op": "fire",
+      "timer": "heartbeat"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": null,
+        "ref": "2",
+        "topic": "phoenix",
+        "event": "heartbeat",
+        "payload": {}
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "heartbeat",
+      "delay_ms": 25000
+    },
+    {
+      "op": "receive",
+      "text": "[null,\"2\",\"phoenix\",\"phx_reply\",{\"status\":\"ok\",\"response\":{}}]"
+    },
+    {
+      "op": "receive",
+      "text": "[\"1\",null,\"realtime:any\",\"postgres_changes\",{\"ids\":[1],\"data\":{\"schema\":\"main\",\"table\":\"posts\",\"commit_timestamp\":\"2026-12-08T10:00:00Z\",\"type\":\"INSERT\",\"record\":{\"id\":10},\"old_record\":null,\"columns\":[{\"name\":\"id\",\"type\":null}],\"errors\":null,\"cursor\":\"000000000000000a\"}}]"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "any",
+        "binding": 0,
+        "change": {
+          "id": "000000000000000a",
+          "cursor": "000000000000000a",
+          "database": "",
+          "engine": "sqlite",
+          "type": "INSERT",
+          "schema": "main",
+          "table": "posts",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": {
+            "id": 10
+          },
+          "old_record": null
+        }
+      }
+    },
+    {
+      "op": "expect_cursor",
+      "channel": "any",
+      "cursor": "000000000000000a"
+    },
+    {
+      "op": "set_auth",
+      "token": "tok-2"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "3",
+        "topic": "realtime:any",
+        "event": "access_token",
+        "payload": {
+          "access_token": "tok-2"
+        }
+      }
+    },
+    {
+      "op": "set_auth",
+      "token": "tok-2"
+    },
+    {
+      "op": "expect_idle"
+    },
+    {
+      "op": "unsubscribe",
+      "channel": "any"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "4",
+        "topic": "realtime:any",
+        "event": "phx_leave",
+        "payload": {}
+      }
+    },
+    {
+      "op": "receive",
+      "text": "[\"1\",\"4\",\"realtime:any\",\"phx_reply\",{\"status\":\"ok\",\"response\":{}}]"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "any",
+        "status": "CLOSED"
+      }
+    },
+    {
+      "op": "expect_idle"
+    }
+  ]
+}

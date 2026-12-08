@@ -1,0 +1,505 @@
+{
+  "name": "channel-close",
+  "description": "phx_close after a system notice: identity_changed, checks_behind and unavailable (and token_expired when the client has getAccessToken) rejoin after the channel's backoff; token_revoked, invalid_token and a close without a notice (kind closed) do not. A rejoin resumes from the cursor.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "2.0.0",
+    "access_token": "tok"
+  },
+  "channels": [
+    {
+      "name": "x",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    },
+    {
+      "name": "y",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "subscribe",
+      "channel": "x"
+    },
+    {
+      "op": "subscribe",
+      "channel": "y"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:x",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "2",
+        "ref": "2",
+        "topic": "realtime:y",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:x",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "x",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "2",
+        "ref": "2",
+        "topic": "realtime:y",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "y",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "2",
+        "ref": null,
+        "topic": "realtime:y",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            1
+          ],
+          "data": {
+            "schema": "main",
+            "table": "posts",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 7
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000000000007"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "y",
+        "binding": 0,
+        "change": {
+          "id": "0000000000000007",
+          "cursor": "0000000000000007",
+          "database": "",
+          "engine": "sqlite",
+          "type": "INSERT",
+          "schema": "main",
+          "table": "posts",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": {
+            "id": 7
+          },
+          "old_record": null
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:x",
+        "event": "system",
+        "payload": {
+          "status": "error",
+          "extension": "postgres_changes",
+          "channel": "x",
+          "code": "token_revoked",
+          "message": "the access token was revoked"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "x",
+        "payload": {
+          "code": "token_revoked"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:x",
+        "event": "phx_close",
+        "payload": {}
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "x",
+        "status": "CLOSED",
+        "error": {
+          "kind": "token_revoked"
+        }
+      }
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "rejoin:x"
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "2",
+        "ref": null,
+        "topic": "realtime:y",
+        "event": "system",
+        "payload": {
+          "status": "error",
+          "extension": "postgres_changes",
+          "channel": "y",
+          "code": "identity_changed",
+          "message": "an access token of another identity; join again"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "y",
+        "payload": {
+          "code": "identity_changed"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "2",
+        "ref": null,
+        "topic": "realtime:y",
+        "event": "phx_close",
+        "payload": {}
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "y",
+        "status": "CLOSED",
+        "error": {
+          "kind": "identity_changed"
+        }
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "rejoin:y",
+      "delay_ms": 1000
+    },
+    {
+      "op": "fire",
+      "timer": "rejoin:y"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:y",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ],
+            "opngw": {
+              "after": "0000000000000007"
+            }
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:y",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "y",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "3",
+        "ref": null,
+        "topic": "realtime:y",
+        "event": "system",
+        "payload": {
+          "status": "error",
+          "extension": "postgres_changes",
+          "channel": "y",
+          "code": "checks_behind",
+          "message": "the checks fell behind; join again and reload"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "y",
+        "payload": {
+          "code": "checks_behind"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "3",
+        "ref": null,
+        "topic": "realtime:y",
+        "event": "phx_close",
+        "payload": {}
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "y",
+        "status": "CLOSED",
+        "error": {
+          "kind": "checks_behind"
+        }
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "rejoin:y",
+      "delay_ms": 1000
+    },
+    {
+      "op": "fire",
+      "timer": "rejoin:y"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "4",
+        "ref": "4",
+        "topic": "realtime:y",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ],
+            "opngw": {
+              "after": "0000000000000007"
+            }
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "4",
+        "ref": "4",
+        "topic": "realtime:y",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "y",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "4",
+        "ref": null,
+        "topic": "realtime:y",
+        "event": "phx_close",
+        "payload": {}
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "y",
+        "status": "CLOSED",
+        "error": {
+          "kind": "closed"
+        }
+      }
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "rejoin:y"
+    },
+    {
+      "op": "expect_idle"
+    }
+  ]
+}

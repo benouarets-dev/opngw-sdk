@@ -1,0 +1,187 @@
+{
+  "name": "heartbeat-timeout",
+  "description": "A heartbeat still unanswered when the next one is due closes the socket (1000, reason heartbeat_timeout): an error that is not fatal, then a reconnect and a rejoin.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "1.0.0"
+  },
+  "channels": [
+    {
+      "name": "any",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "subscribe",
+      "channel": "any"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=1.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:any",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:any",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "any",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "fire",
+      "timer": "heartbeat"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": null,
+        "ref": "2",
+        "topic": "phoenix",
+        "event": "heartbeat",
+        "payload": {}
+      }
+    },
+    {
+      "op": "fire",
+      "timer": "heartbeat"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "heartbeat_timeout",
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_closed",
+      "code": 1000
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "heartbeat"
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 1000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=1.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:any",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:any",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "any",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "expect_idle"
+    }
+  ]
+}

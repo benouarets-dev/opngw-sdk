@@ -1,0 +1,452 @@
+{
+  "name": "token-refresh",
+  "description": "getAccessToken is asked before every connect, by the refresh timer (60 s before the JWT's exp; the clock is fixed at client.now_ms) and on system token_expired; a new token goes to every joined channel as access_token, the same one is not sent again. A token_expired phx_close rejoins when the client has getAccessToken.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "2.0.0",
+    "token_source": [
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI1OTAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln",
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2MjAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln",
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2NTAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln",
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2NTAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln",
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2ODAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln"
+    ],
+    "now_ms": 1767225600000
+  },
+  "channels": [
+    {
+      "name": "live",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "subscribe",
+      "channel": "live"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "token_request"
+      }
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "expect_timer",
+      "timer": "refresh",
+      "delay_ms": 240000
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:live",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          },
+          "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI1OTAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:live",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "live",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:live",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            1
+          ],
+          "data": {
+            "schema": "main",
+            "table": "posts",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 9
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000000000009"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "live",
+        "binding": 0,
+        "change": {
+          "id": "0000000000000009",
+          "cursor": "0000000000000009",
+          "database": "",
+          "engine": "sqlite",
+          "type": "INSERT",
+          "schema": "main",
+          "table": "posts",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": {
+            "id": 9
+          },
+          "old_record": null
+        }
+      }
+    },
+    {
+      "op": "fire",
+      "timer": "refresh"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "token_request"
+      }
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "2",
+        "topic": "realtime:live",
+        "event": "access_token",
+        "payload": {
+          "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2MjAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln"
+        }
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "refresh",
+      "delay_ms": 540000
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:live",
+        "event": "system",
+        "payload": {
+          "status": "error",
+          "extension": "postgres_changes",
+          "channel": "live",
+          "code": "token_expired",
+          "message": "the access token expired; send a new one with access_token"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "live",
+        "payload": {
+          "code": "token_expired"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "token_request"
+      }
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "3",
+        "topic": "realtime:live",
+        "event": "access_token",
+        "payload": {
+          "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2NTAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln"
+        }
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "refresh",
+      "delay_ms": 840000
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:live",
+        "event": "system",
+        "payload": {
+          "status": "error",
+          "extension": "postgres_changes",
+          "channel": "live",
+          "code": "token_expired",
+          "message": "the access token expired; send a new one with access_token"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "live",
+        "payload": {
+          "code": "token_expired"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "token_request"
+      }
+    },
+    {
+      "op": "expect_idle"
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:live",
+        "event": "phx_close",
+        "payload": {}
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "live",
+        "status": "CLOSED",
+        "error": {
+          "kind": "token_expired"
+        }
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "rejoin:live",
+      "delay_ms": 1000
+    },
+    {
+      "op": "fire",
+      "timer": "rejoin:live"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "4",
+        "ref": "4",
+        "topic": "realtime:live",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ],
+            "opngw": {
+              "after": "0000000000000009"
+            }
+          },
+          "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2NTAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "4",
+        "ref": "4",
+        "topic": "realtime:live",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "live",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "close",
+      "code": 1006,
+      "reason": ""
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "connection_lost",
+        "code": 1006,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 1000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "token_request"
+      }
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "expect_timer",
+      "timer": "refresh",
+      "delay_ms": 1140000
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "5",
+        "ref": "5",
+        "topic": "realtime:live",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ],
+            "opngw": {
+              "after": "0000000000000009"
+            }
+          },
+          "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2ODAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "5",
+        "ref": "5",
+        "topic": "realtime:live",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "live",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "expect_idle"
+    }
+  ]
+}

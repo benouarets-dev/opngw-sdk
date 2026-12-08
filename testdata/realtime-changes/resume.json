@@ -1,0 +1,595 @@
+{
+  "name": "resume",
+  "description": "A socket closed by the server (4008 slow_consumer, 4009 join_timeout) or failing to connect (1006) is an error that is not fatal: the client reconnects after 1, 2, 5, 10, 10, … s (the count restarts when a socket opens) and rejoins with config.opngw.after = the last cursor. Refs keep counting across sockets. Frames of an earlier join_ref are ignored.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "2.0.0",
+    "access_token": "tok"
+  },
+  "channels": [
+    {
+      "name": "feed",
+      "database": "app",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "subscribe",
+      "channel": "feed"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:feed",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ],
+            "opngw": {
+              "database": "app"
+            }
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:feed",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "feed",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:feed",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            1
+          ],
+          "data": {
+            "schema": "main",
+            "table": "posts",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 7
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000000000007"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "feed",
+        "binding": 0,
+        "change": {
+          "id": "app:0000000000000007",
+          "cursor": "0000000000000007",
+          "database": "app",
+          "engine": "sqlite",
+          "type": "INSERT",
+          "schema": "main",
+          "table": "posts",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": {
+            "id": 7
+          },
+          "old_record": null
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:feed",
+        "event": "system",
+        "payload": {
+          "status": "error",
+          "extension": "postgres_changes",
+          "channel": "feed",
+          "code": "slow_consumer",
+          "message": "the connection did not read its frames in time"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "feed",
+        "payload": {
+          "code": "slow_consumer",
+          "status": "error"
+        }
+      }
+    },
+    {
+      "op": "close",
+      "code": 4008,
+      "reason": "slow_consumer"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "slow_consumer",
+        "code": 4008,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "heartbeat"
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 1000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "close",
+      "code": 1006,
+      "reason": ""
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "connection_lost",
+        "code": 1006,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 2000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_timer",
+      "timer": "heartbeat",
+      "delay_ms": 25000
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "2",
+        "ref": "2",
+        "topic": "realtime:feed",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ],
+            "opngw": {
+              "database": "app",
+              "after": "0000000000000007"
+            }
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "2",
+        "ref": "2",
+        "topic": "realtime:feed",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "feed",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:feed",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            1
+          ],
+          "data": {
+            "schema": "main",
+            "table": "posts",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 8
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000000000008"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect_idle"
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "2",
+        "ref": null,
+        "topic": "realtime:feed",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            1
+          ],
+          "data": {
+            "schema": "main",
+            "table": "posts",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 8
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000000000008"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "feed",
+        "binding": 0,
+        "change": {
+          "id": "app:0000000000000008",
+          "cursor": "0000000000000008",
+          "database": "app",
+          "engine": "sqlite",
+          "type": "INSERT",
+          "schema": "main",
+          "table": "posts",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": {
+            "id": 8
+          },
+          "old_record": null
+        }
+      }
+    },
+    {
+      "op": "close",
+      "code": 4009,
+      "reason": "join_timeout"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "join_timeout",
+        "code": 4009,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 1000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:feed",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ],
+            "opngw": {
+              "database": "app",
+              "after": "0000000000000008"
+            }
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:feed",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "feed",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "close",
+      "code": 4000,
+      "reason": "heartbeat_timeout"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "heartbeat_timeout",
+        "code": 4000,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 1000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "close",
+      "code": 1006,
+      "reason": ""
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "connection_lost",
+        "code": 1006,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 2000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "close",
+      "code": 1006,
+      "reason": ""
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "connection_lost",
+        "code": 1006,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 5000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "close",
+      "code": 1006,
+      "reason": ""
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "connection_lost",
+        "code": 1006,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 10000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "close",
+      "code": 1001,
+      "reason": "going away"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "connection_lost",
+        "code": 1001,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 10000
+    }
+  ]
+}

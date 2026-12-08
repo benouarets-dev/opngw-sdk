@@ -1,0 +1,212 @@
+{
+  "name": "disconnect",
+  "description": "unsubscribe before the socket opened closes the channel at once; disconnect closes the socket (1000), every channel gets CLOSED, and nothing reconnects; a later subscribe connects again.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "2.0.0"
+  },
+  "channels": [
+    {
+      "name": "a",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    },
+    {
+      "name": "b",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    },
+    {
+      "name": "c",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "subscribe",
+      "channel": "a"
+    },
+    {
+      "op": "subscribe",
+      "channel": "c"
+    },
+    {
+      "op": "unsubscribe",
+      "channel": "c"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "c",
+        "status": "CLOSED"
+      }
+    },
+    {
+      "op": "subscribe",
+      "channel": "b"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:a",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "2",
+        "ref": "2",
+        "topic": "realtime:b",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:a",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "a",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "disconnect"
+    },
+    {
+      "op": "expect_closed",
+      "code": 1000
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "a",
+        "status": "CLOSED"
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "b",
+        "status": "CLOSED"
+      }
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "heartbeat"
+    },
+    {
+      "op": "expect_idle"
+    },
+    {
+      "op": "subscribe",
+      "channel": "a"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:a",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect_idle"
+    }
+  ]
+}

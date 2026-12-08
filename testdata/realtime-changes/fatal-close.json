@@ -1,0 +1,368 @@
+{
+  "name": "fatal-close",
+  "description": "4001 kicked and 4003 key_rotated are fatal: no reconnect; the server's system notice and phx_close close a channel (status CLOSED with the notice's code as error kind, no rejoin); channels still open when the socket closes get CLOSED with the close's kind.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "1.0.0",
+    "access_token": "tok"
+  },
+  "channels": [
+    {
+      "name": "a",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    },
+    {
+      "name": "b",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "subscribe",
+      "channel": "a"
+    },
+    {
+      "op": "subscribe",
+      "channel": "b"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=1.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:a",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "2",
+        "ref": "2",
+        "topic": "realtime:b",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:a",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "a",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "2",
+        "ref": "2",
+        "topic": "realtime:b",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "b",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:a",
+        "event": "system",
+        "payload": {
+          "status": "error",
+          "extension": "postgres_changes",
+          "channel": "a",
+          "code": "key_rotated",
+          "message": "the environment's realtime public key was rotated"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "a",
+        "payload": {
+          "code": "key_rotated"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:a",
+        "event": "phx_close",
+        "payload": {}
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "a",
+        "status": "CLOSED",
+        "error": {
+          "kind": "key_rotated"
+        }
+      }
+    },
+    {
+      "op": "close",
+      "code": 4003,
+      "reason": "key_rotated"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "key_rotated",
+        "code": 4003,
+        "fatal": true
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "b",
+        "status": "CLOSED",
+        "error": {
+          "kind": "key_rotated"
+        }
+      }
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "rejoin:a"
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "heartbeat"
+    },
+    {
+      "op": "expect_idle"
+    },
+    {
+      "op": "subscribe",
+      "channel": "a"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=1.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:a",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:a",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "a",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "3",
+        "ref": null,
+        "topic": "realtime:a",
+        "event": "system",
+        "payload": {
+          "status": "error",
+          "extension": "postgres_changes",
+          "channel": "a",
+          "code": "kicked",
+          "message": "the connection was closed by an operator"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "a",
+        "payload": {
+          "code": "kicked"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "3",
+        "ref": null,
+        "topic": "realtime:a",
+        "event": "phx_close",
+        "payload": {}
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "a",
+        "status": "CLOSED",
+        "error": {
+          "kind": "kicked"
+        }
+      }
+    },
+    {
+      "op": "close",
+      "code": 4001,
+      "reason": "kicked"
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "kicked",
+        "code": 4001,
+        "fatal": true
+      }
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_idle"
+    }
+  ]
+}

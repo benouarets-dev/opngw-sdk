@@ -1,0 +1,277 @@
+{
+  "name": "refetch",
+  "description": "config.opngw {database, after} in the join; system notices reach the system callbacks with their details; refetch with reason truncate keeps the cursor, every other refetch reason (cursor_expired, reset, claims_changed, unavailable) forgets it, so a resume does not ask for the lost cursor again.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "2.0.0",
+    "access_token": "tok"
+  },
+  "channels": [
+    {
+      "name": "feed",
+      "database": "app",
+      "after": "0000000000000005",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "expect_cursor",
+      "channel": "feed",
+      "cursor": "0000000000000005"
+    },
+    {
+      "op": "subscribe",
+      "channel": "feed"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:feed",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ],
+            "opngw": {
+              "database": "app",
+              "after": "0000000000000005"
+            }
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:feed",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "feed",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:feed",
+        "event": "system",
+        "payload": {
+          "status": "ok",
+          "extension": "postgres_changes",
+          "channel": "feed",
+          "code": "subscribed",
+          "message": "Subscribed to PostgreSQL"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "feed",
+        "payload": {
+          "code": "subscribed"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:feed",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            1
+          ],
+          "data": {
+            "schema": "main",
+            "table": "posts",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 6
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000000000006"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "feed",
+        "binding": 0,
+        "change": {
+          "id": "app:0000000000000006",
+          "cursor": "0000000000000006",
+          "database": "app",
+          "engine": "sqlite",
+          "type": "INSERT",
+          "schema": "main",
+          "table": "posts",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": {
+            "id": 6
+          },
+          "old_record": null
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:feed",
+        "event": "system",
+        "payload": {
+          "status": "ok",
+          "extension": "postgres_changes",
+          "channel": "feed",
+          "code": "refetch",
+          "message": "events were missed; reload the data",
+          "reason": "truncate"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "feed",
+        "payload": {
+          "code": "refetch",
+          "reason": "truncate",
+          "status": "ok"
+        }
+      }
+    },
+    {
+      "op": "expect_cursor",
+      "channel": "feed",
+      "cursor": "0000000000000006"
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:feed",
+        "event": "system",
+        "payload": {
+          "status": "error",
+          "extension": "postgres_changes",
+          "channel": "feed",
+          "code": "rate_limited",
+          "message": "events were dropped: more than 100 per second",
+          "dropped": 3
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "feed",
+        "payload": {
+          "code": "rate_limited",
+          "dropped": 3,
+          "status": "error"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:feed",
+        "event": "system",
+        "payload": {
+          "status": "ok",
+          "extension": "postgres_changes",
+          "channel": "feed",
+          "code": "refetch",
+          "message": "events were missed; reload the data",
+          "reason": "cursor_expired"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "system",
+        "channel": "feed",
+        "payload": {
+          "code": "refetch",
+          "reason": "cursor_expired"
+        }
+      }
+    },
+    {
+      "op": "expect_cursor",
+      "channel": "feed",
+      "cursor": null
+    },
+    {
+      "op": "expect_idle"
+    }
+  ]
+}

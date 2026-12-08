@@ -3,5 +3,5 @@
 useDefault = true
 
 [allowlist]
-description = "Identity test vectors: X-Opngw-Identity tokens signed with the public RFC 8032 test seed for a made-up audience; caller tokens, keys and certificates of a test-only hierarchy (scripts/identity-vectors.sh)"
-paths = ['''testdata/identity\.json$''', '''testdata/identity/(api|pay|foreign)/tls\.key$''', '''testdata/identity/mtls/[a-z][a-z-]*/tls\.key$''', '''testdata/identity/vectors\.json$''']
+description = "Identity test vectors: X-Opngw-Identity tokens signed with the public RFC 8032 test seed for a made-up audience; caller tokens, keys and certificates of a test-only hierarchy (scripts/identity-vectors.sh); realtime changes vectors with unsigned JWT-shaped tokens (signature \"sig\") that only carry an exp for the refresh timer"
+paths = ['''testdata/identity\.json$''', '''testdata/identity/(api|pay|foreign)/tls\.key$''', '''testdata/identity/mtls/[a-z][a-z-]*/tls\.key$''', '''testdata/identity/vectors\.json$''', '''testdata/realtime-changes/[a-z0-9-]+\.json$''']

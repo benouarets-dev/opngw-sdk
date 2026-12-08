@@ -1,0 +1,109 @@
+{
+  "name": "changes-token",
+  "description": "createChangesToken on the realtime binding: the bindings RPC call (opngw ADR-0170 \u00a71, crates/opngw-control/src/api/realtime_bindings.rs) and its answer. ttl is left out of the body when not given (the server's default is 600 s, 10 to 3600 allowed).",
+  "binding": "rtc",
+  "cases": [
+    {
+      "input": {
+        "claims": {
+          "sub": "user-1",
+          "role": "authenticated",
+          "scopes": [
+            "notes:read"
+          ]
+        },
+        "ttl": 900
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/realtime/rtc/changes/tokens",
+        "body": {
+          "claims": {
+            "sub": "user-1",
+            "role": "authenticated",
+            "scopes": [
+              "notes:read"
+            ]
+          },
+          "ttl": 900
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI1OTAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln",
+          "expires_at": "2026-12-31T00:05:00Z",
+          "public_key": "rtpk_0123456789abcdef0123456789abcdef"
+        }
+      },
+      "result": {
+        "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI1OTAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln",
+        "expires_at": "2026-12-31T00:05:00Z",
+        "public_key": "rtpk_0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "input": {
+        "claims": {
+          "sub": "user-2"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/realtime/rtc/changes/tokens",
+        "body": {
+          "claims": {
+            "sub": "user-2"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2MjAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln",
+          "expires_at": "2026-12-31T00:10:00Z",
+          "public_key": "rtpk_0123456789abcdef0123456789abcdef"
+        }
+      },
+      "result": {
+        "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJyZWFsdGltZS1jaGFuZ2VzIiwiZXhwIjoxNzY3MjI2MjAwLCJjbGFpbXMiOnsic3ViIjoidTEifX0.c2ln",
+        "expires_at": "2026-12-31T00:10:00Z",
+        "public_key": "rtpk_0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "input": {
+        "claims": {
+          "sub": "user-3"
+        },
+        "ttl": 5
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/realtime/rtc/changes/tokens",
+        "body": {
+          "claims": {
+            "sub": "user-3"
+          },
+          "ttl": 5
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "x-opngw-error": "invalid"
+        },
+        "body": {
+          "error": {
+            "code": "invalid",
+            "message": "ttl is 10 to 3600 seconds"
+          }
+        }
+      },
+      "error": {
+        "code": "invalid",
+        "status": 400
+      }
+    }
+  ]
+}

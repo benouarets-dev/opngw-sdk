@@ -1,0 +1,262 @@
+{
+  "name": "join-errors",
+  "description": "A join error reply is status CHANNEL_ERROR with the reason's prefix as kind and the reason as message; rate_limited and unavailable rejoin after the channel's backoff (1, 2, 5, 10 s), others do not. Two channels subscribed before the socket opens share one connection.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "2.0.0"
+  },
+  "channels": [
+    {
+      "name": "bad",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "secret"
+        }
+      ]
+    },
+    {
+      "name": "busy",
+      "bindings": [
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "subscribe",
+      "channel": "bad"
+    },
+    {
+      "op": "subscribe",
+      "channel": "busy"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:bad",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "secret"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "2",
+        "ref": "2",
+        "topic": "realtime:busy",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:bad",
+        "event": "phx_reply",
+        "payload": {
+          "status": "error",
+          "response": {
+            "reason": "unknown_table: public.secret is not a realtime table"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "bad",
+        "status": "CHANNEL_ERROR",
+        "error": {
+          "kind": "unknown_table",
+          "message": "unknown_table: public.secret is not a realtime table"
+        }
+      }
+    },
+    {
+      "op": "expect_no_timer",
+      "timer": "rejoin:bad"
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "2",
+        "ref": "2",
+        "topic": "realtime:busy",
+        "event": "phx_reply",
+        "payload": {
+          "status": "error",
+          "response": {
+            "reason": "rate_limited: at most 10 joins per second"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "busy",
+        "status": "CHANNEL_ERROR",
+        "error": {
+          "kind": "rate_limited"
+        }
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "rejoin:busy",
+      "delay_ms": 1000
+    },
+    {
+      "op": "fire",
+      "timer": "rejoin:busy"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:busy",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "3",
+        "ref": "3",
+        "topic": "realtime:busy",
+        "event": "phx_reply",
+        "payload": {
+          "status": "error",
+          "response": {
+            "reason": "unavailable: the environment has no live deployment"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "busy",
+        "status": "CHANNEL_ERROR",
+        "error": {
+          "kind": "unavailable"
+        }
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "rejoin:busy",
+      "delay_ms": 2000
+    },
+    {
+      "op": "fire",
+      "timer": "rejoin:busy"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "4",
+        "ref": "4",
+        "topic": "realtime:busy",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "4",
+        "ref": "4",
+        "topic": "realtime:busy",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "id": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "busy",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "expect_idle"
+    }
+  ]
+}

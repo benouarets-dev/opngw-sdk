@@ -1,0 +1,474 @@
+{
+  "name": "routing",
+  "description": "Binding ids from the join reply (not the binding's position) route postgres_changes to callbacks; a frame matching several bindings calls them in binding order; unknown ids call nothing; a frame of another join_ref is ignored. data maps to DatabaseChange: id <database>:<cursor>, engine from the cursor (postgres has a '-'), primary_key null, too_large kept.",
+  "client": {
+    "url": "wss://api.example.com/realtime/v1",
+    "api_key": "rtpk_0123456789abcdef0123456789abcdef",
+    "vsn": "2.0.0",
+    "access_token": "tok"
+  },
+  "channels": [
+    {
+      "name": "mine",
+      "database": "app",
+      "bindings": [
+        {
+          "event": "INSERT",
+          "schema": "public",
+          "table": "notes"
+        },
+        {
+          "event": "*",
+          "schema": "public",
+          "table": "posts",
+          "filter": "id=eq.2"
+        },
+        {
+          "event": "DELETE",
+          "schema": "public",
+          "table": "notes"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "subscribe",
+      "channel": "mine"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:mine",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "INSERT",
+                "schema": "public",
+                "table": "notes"
+              },
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "filter": "id=eq.2"
+              },
+              {
+                "event": "DELETE",
+                "schema": "public",
+                "table": "notes"
+              }
+            ],
+            "opngw": {
+              "database": "app"
+            }
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": "1",
+        "topic": "realtime:mine",
+        "event": "phx_reply",
+        "payload": {
+          "status": "ok",
+          "response": {
+            "postgres_changes": [
+              {
+                "event": "INSERT",
+                "schema": "public",
+                "table": "notes",
+                "id": 7
+              },
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts",
+                "filter": "id=eq.2",
+                "id": 9
+              },
+              {
+                "event": "DELETE",
+                "schema": "public",
+                "table": "notes",
+                "id": 11
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "status",
+        "channel": "mine",
+        "status": "SUBSCRIBED"
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:mine",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            9
+          ],
+          "data": {
+            "schema": "public",
+            "table": "posts",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "UPDATE",
+            "record": {
+              "id": 2,
+              "title": "b"
+            },
+            "old_record": {
+              "id": 2
+            },
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              },
+              {
+                "name": "title",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000001c19238-00000001"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "mine",
+        "binding": 1,
+        "change": {
+          "id": "app:0000000001c19238-00000001",
+          "cursor": "0000000001c19238-00000001",
+          "database": "app",
+          "engine": "postgres",
+          "type": "UPDATE",
+          "schema": "public",
+          "table": "posts",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": {
+            "id": 2,
+            "title": "b"
+          },
+          "old_record": {
+            "id": 2
+          }
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:mine",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            7
+          ],
+          "data": {
+            "schema": "public",
+            "table": "notes",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 7,
+              "user_id": "alice",
+              "body": "hi"
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              },
+              {
+                "name": "user_id",
+                "type": null
+              },
+              {
+                "name": "body",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000001c193b8-00000000"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "mine",
+        "binding": 0,
+        "change": {
+          "id": "app:0000000001c193b8-00000000",
+          "cursor": "0000000001c193b8-00000000",
+          "database": "app",
+          "engine": "postgres",
+          "type": "INSERT",
+          "schema": "public",
+          "table": "notes",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": {
+            "id": 7,
+            "user_id": "alice",
+            "body": "hi"
+          },
+          "old_record": null
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:mine",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            11,
+            7
+          ],
+          "data": {
+            "schema": "public",
+            "table": "notes",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "DELETE",
+            "record": null,
+            "old_record": {
+              "id": 7
+            },
+            "columns": [
+              {
+                "name": "id",
+                "type": "int8"
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000001c193b8-00000001"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "mine",
+        "binding": 0,
+        "change": {
+          "id": "app:0000000001c193b8-00000001",
+          "cursor": "0000000001c193b8-00000001",
+          "database": "app",
+          "engine": "postgres",
+          "type": "DELETE",
+          "schema": "public",
+          "table": "notes",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": null,
+          "old_record": {
+            "id": 7
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "mine",
+        "binding": 2,
+        "change": {
+          "id": "app:0000000001c193b8-00000001",
+          "cursor": "0000000001c193b8-00000001",
+          "database": "app",
+          "engine": "postgres",
+          "type": "DELETE",
+          "schema": "public",
+          "table": "notes",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": null,
+          "old_record": {
+            "id": 7
+          }
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:mine",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            99
+          ],
+          "data": {
+            "schema": "public",
+            "table": "notes",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 8
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000001c193b8-00000002",
+            "too_large": true
+          }
+        }
+      }
+    },
+    {
+      "op": "expect_idle"
+    },
+    {
+      "op": "expect_cursor",
+      "channel": "mine",
+      "cursor": "0000000001c193b8-00000002"
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "1",
+        "ref": null,
+        "topic": "realtime:mine",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            7
+          ],
+          "data": {
+            "schema": "public",
+            "table": "notes",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 8
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000001c193b8-00000002",
+            "too_large": true
+          }
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "change",
+        "channel": "mine",
+        "binding": 0,
+        "change": {
+          "id": "app:0000000001c193b8-00000002",
+          "cursor": "0000000001c193b8-00000002",
+          "database": "app",
+          "engine": "postgres",
+          "type": "INSERT",
+          "schema": "public",
+          "table": "notes",
+          "commit_timestamp": "2026-12-08T10:00:00Z",
+          "primary_key": null,
+          "record": {
+            "id": 8
+          },
+          "old_record": null,
+          "too_large": true
+        }
+      }
+    },
+    {
+      "op": "receive",
+      "frame": {
+        "join_ref": "99",
+        "ref": null,
+        "topic": "realtime:mine",
+        "event": "postgres_changes",
+        "payload": {
+          "ids": [
+            7
+          ],
+          "data": {
+            "schema": "public",
+            "table": "notes",
+            "commit_timestamp": "2026-12-08T10:00:00Z",
+            "type": "INSERT",
+            "record": {
+              "id": 9
+            },
+            "old_record": null,
+            "columns": [
+              {
+                "name": "id",
+                "type": null
+              }
+            ],
+            "errors": null,
+            "cursor": "0000000001c193b8-00000003"
+          }
+        }
+      }
+    },
+    {
+      "op": "expect_idle"
+    },
+    {
+      "op": "expect_cursor",
+      "channel": "mine",
+      "cursor": "0000000001c193b8-00000002"
+    }
+  ]
+}
