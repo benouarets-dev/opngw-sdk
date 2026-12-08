@@ -574,6 +574,61 @@
     },
     {
       "op": "close",
+      "code": 1006,
+      "reason": ""
+    },
+    {
+      "op": "expect",
+      "output": {
+        "type": "error",
+        "kind": "connection_lost",
+        "code": 1006,
+        "fatal": false
+      }
+    },
+    {
+      "op": "expect_timer",
+      "timer": "reconnect",
+      "delay_ms": 10000
+    },
+    {
+      "op": "fire",
+      "timer": "reconnect"
+    },
+    {
+      "op": "expect_connect",
+      "url": "wss://api.example.com/realtime/v1/websocket?apikey=rtpk_0123456789abcdef0123456789abcdef&vsn=2.0.0"
+    },
+    {
+      "op": "open"
+    },
+    {
+      "op": "expect_send",
+      "frame": {
+        "join_ref": "4",
+        "ref": "4",
+        "topic": "realtime:feed",
+        "event": "phx_join",
+        "payload": {
+          "config": {
+            "postgres_changes": [
+              {
+                "event": "*",
+                "schema": "public",
+                "table": "posts"
+              }
+            ],
+            "opngw": {
+              "database": "app",
+              "after": "0000000000000008"
+            }
+          },
+          "access_token": "tok"
+        }
+      }
+    },
+    {
+      "op": "close",
       "code": 1001,
       "reason": "going away"
     },
@@ -589,7 +644,7 @@
     {
       "op": "expect_timer",
       "timer": "reconnect",
-      "delay_ms": 10000
+      "delay_ms": 1000
     }
   ]
 }
