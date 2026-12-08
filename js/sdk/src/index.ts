@@ -389,6 +389,7 @@ export {
 } from "./identity.js"
 export {
   RealtimeBinding,
+  type ChangesToken,
   type IceServer,
   type Meeting,
   type ParticipantInput,
@@ -396,6 +397,20 @@ export {
   type RealtimeBackend,
   type SessionDescription,
 } from "./realtime.js"
+export {
+  RealtimeChangesError,
+  RealtimeChannel,
+  RealtimeClient,
+  type AccessTokenSource,
+  type PostgresChangesFilter,
+  type RealtimeChannelOptions,
+  type RealtimeChannelStatus,
+  type RealtimeClientOptions,
+  type RealtimeSocket,
+  type RealtimeSystemNotice,
+  type RealtimeTimers,
+  type RealtimeVsn,
+} from "./realtime-changes.js"
 export {
   AnalyticsEngineDataset,
   type AnalyticsEngineBackend,

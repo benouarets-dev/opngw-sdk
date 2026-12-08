@@ -11,6 +11,7 @@
  * const { token } = await env.REALTIME.addParticipant(meeting.id, {
  *   name: "Ada", presetName: "group_call_host", customParticipantId: "user-1",
  * })
+ * const { token, public_key } = await env.REALTIME.createChangesToken({ claims: { sub: "u1" } })
  * ```
  */
 
@@ -57,6 +58,16 @@ export interface ParticipantInput {
   presetName?: string
   customParticipantId: string
   picture?: string
+}
+
+/** A changes token for a browser subscriber of realtime database changes (opngw ADR-0170). */
+export interface ChangesToken {
+  /** HS256 JWT (`aud: "realtime-changes"`) the browser passes as `accessToken`. */
+  token: string
+  /** RFC 3339 time it expires. */
+  expires_at: string
+  /** The environment's realtime public key (`rtpk_…`), the `apiKey` of `RealtimeClient`. */
+  public_key: string
 }
 
 /** How the binding reaches opngw. */
@@ -158,6 +169,21 @@ export class RealtimeBinding {
       string,
       unknown
     >
+  }
+
+  /**
+   * A changes token (opngw ADR-0170 §1) for `claims` (what the subscriber's row-level security
+   * checks run with: `sub`, `role`, `scopes`, …), valid `ttl` seconds (10–3600, default 600),
+   * and the public key a `RealtimeClient` connects with. Revoked for every holder by
+   * `POST …/realtime/changes/tokens/revoke`.
+   */
+  async createChangesToken(options: {
+    claims: Record<string, unknown>
+    ttl?: number
+  }): Promise<ChangesToken> {
+    const body: Record<string, unknown> = { claims: options.claims }
+    if (options.ttl !== undefined) body.ttl = options.ttl
+    return (await this.backend.call("POST", "changes/tokens", body)) as ChangesToken
   }
 
   /** A new meeting. */

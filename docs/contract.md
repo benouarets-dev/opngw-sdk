@@ -636,10 +636,31 @@ and answers are JSON objects, errors the usual `{"error": {"code", "message"}}`.
 | `GET meetings/{id}` | – | the meeting |
 | `POST meetings/{id}/participants` | `{name, preset_name, custom_participant_id, picture?}` | the participant with `token` |
 | `POST meetings/{id}/participants/{pid}/token` | – | the participant with a new `token` |
+| `POST changes/tokens` (ADR-0170) | `{claims, ttl?}` (10–3600 s, default 600) | `{token, expires_at, public_key}` |
 
 - SDK shape: `realtime(name)` (TypeScript, `env.<NAME>` in isolates), `Env.Realtime` (Go, .NET),
   `env.realtime` (Python, Java), `Env::realtime` (Rust); flat methods as listed in parity.toml.
 - Dev runtimes accept the kind and answer `501 unsupported_in_dev`.
+
+### Realtime database changes (ADR-0170)
+
+Not a bindings RPC call: browsers, apps and services subscribe to table changes over a WebSocket
+of the control plane, `wss://<api host>/realtime/v1/websocket?apikey=<rtpk_…>&vsn=1.0.0|2.0.0`,
+in Phoenix channels as `@supabase/realtime-js` speaks them (which works unchanged:
+`new RealtimeClient("wss://<api host>/realtime/v1", {params: {apikey}})`). The token is a
+directory access token or a changes token from `createChangesToken` above; the public key comes
+with it.
+
+- SDK client (parity feature `realtime-changes`): `RealtimeClient(url, apiKey, {accessToken |
+  getAccessToken})` → `channel(name, {database?, after?})` → `on("postgres_changes", {event,
+  schema, table, filter}, callback)` / `on("system", callback)` → `subscribe(statusCallback)`;
+  `setAuth(token)`, `unsubscribe()`, `disconnect()`. Changes arrive as `DatabaseChange`
+  (ADR-0128); the client remembers the last cursor and rejoins after it (`config.opngw.after`)
+  when it reconnects (backoff 1, 2, 5, 10 s), refreshes tokens 60 s before `exp`, and forgets the
+  cursor on `system refetch` (reload the data then).
+- The behaviour is pinned by `testdata/realtime-changes/` (its README describes the protocol the
+  client speaks and the vector format); every SDK runs those vectors.
+- Dev runtimes have no realtime listener: connect to a deployed environment.
 
 ## Analytics Engine (ADR-0140)
 
