@@ -621,11 +621,14 @@ variables, e.g. in tests.
 A component with `components.<c>.mtls` gets `OPNGW_MTLS=optional|required`
 (`CallerIdentity.mtls()`, empty when unset); its siblings see `tls()` set. The server presents its
 `tls.crt` and accepts a client certificate only when the chain leads to `ca.pem` through the
-workload CA (a component) or the tenant mTLS CA (a gateway, `spiffe://opngw/gateway|edge/<node>`).
-`optional` asks for a certificate, `required` refuses a handshake without one. The files are read
+workload CA (a component) or the tenant mTLS CA (a gateway, `spiffe://opngw/gateway|edge/<node>`),
+and only with `clientAuth` in its extended key usage. `optional` asks for a certificate, `required` refuses a handshake without one. The files are read
 again for each new handshake when they change, so a renewed certificate never drops a connection.
 The client presents its own certificate and accepts the server only with a chain through the
-workload CA and the component's name among its DNS names.
+workload CA, the component's name among its DNS names and `serverAuth` in its extended key usage
+(component certificates carry both, gateway certificates only `clientAuth`, those of the internal
+ACME server only `serverAuth`). The SDK's trust manager checks the extended key usage itself, so
+the handshake fails.
 
 ```java
 // In pay (server): SSLContext plus the parameters of the mode, e.g. for the JDK's HttpsServer.

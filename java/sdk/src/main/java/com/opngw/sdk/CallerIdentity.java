@@ -22,6 +22,7 @@ import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.cert.CertificateFactory;
+import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
@@ -558,12 +559,13 @@ public final class CallerIdentity {
    * A server context that presents {@code tls.crt} and {@code tls.key} and accepts a client
    * certificate only when its chain leads to {@code ca.pem} through the workload CA (a component,
    * with its SPIFFE ID) or through the tenant mTLS CA (a gateway, with {@code
-   * spiffe://opngw/gateway|edge/<node>}). Every new handshake uses the files as they are then, so a
-   * renewed certificate takes effect without touching established connections. Whether a client
-   * certificate is asked for or required is set by {@link #configureServer(SSLParameters,
-   * MtlsMode)}; {@link #peerCaller(SSLSession)} tells who called. gRPC (grpc-java): pass the
-   * context to Netty through {@code GrpcSslContexts}' {@code JdkSslContext} or to an OkHttp/Netty
-   * server builder that takes an {@code SSLContext}; no gRPC dependency is needed here.
+   * spiffe://opngw/gateway|edge/<node>}), and only with clientAuth in its extended key usage. Every
+   * new handshake uses the files as they are then, so a renewed certificate takes effect without
+   * touching established connections. Whether a client certificate is asked for or required is set
+   * by {@link #configureServer(SSLParameters, MtlsMode)}; {@link #peerCaller(SSLSession)} tells who
+   * called. gRPC (grpc-java): pass the context to Netty through {@code GrpcSslContexts}' {@code
+   * JdkSslContext} or to an OkHttp/Netty server builder that takes an {@code SSLContext}; no gRPC
+   * dependency is needed here.
    *
    * @return the server context
    * @throws ConfigurationException (code {@code identity_unavailable}) when the identity cannot be
@@ -576,9 +578,9 @@ public final class CallerIdentity {
   /**
    * A client context for the sibling component of that name: presents {@code tls.crt} and {@code
    * tls.key} (re-read for new connections when they change), trusts only {@code ca.pem} and accepts
-   * the server only with a chain through the workload CA and the component's name among its DNS
-   * names. For gRPC (grpc-java), hand it to the channel builder's TLS settings (for Netty wrap it
-   * in a {@code JdkSslContext}).
+   * the server only with a chain through the workload CA, the component's name among its DNS names
+   * and serverAuth in its extended key usage. For gRPC (grpc-java), hand it to the channel
+   * builder's TLS settings (for Netty wrap it in a {@code JdkSslContext}).
    *
    * @param component the sibling component's name
    * @return the client context
@@ -664,7 +666,8 @@ public final class CallerIdentity {
   /**
    * Checks a presented chain (leaf first, then its intermediate) against {@code ca.pem}: a
    * component through the workload CA; with {@code client}, also a gateway through the tenant mTLS
-   * CA; with a server name, the leaf must carry it as a DNS name.
+   * CA; with a server name, the leaf must carry it as a DNS name. The leaf's extended key usage
+   * must contain clientAuth ({@code client}) or serverAuth (a server).
    */
   Caller checkPeer(X509Certificate[] chain, boolean client, String serverName) {
     if (chain == null || chain.length < 2) {
@@ -691,6 +694,13 @@ public final class CallerIdentity {
     }
     if (!sameName(leaf, inter) || !signedBy(leaf, inter.getPublicKey())) {
       throw mtlsRefused("the certificate is not signed by the intermediate");
+    }
+    // Gateway leaves carry clientAuth only, server-profile leaves (internal ACME) serverAuth only.
+    if (!hasUsage(leaf, client ? CLIENT_AUTH : SERVER_AUTH)) {
+      throw mtlsRefused(
+          client
+              ? "the client's certificate does not allow clientAuth"
+              : "the server's certificate does not allow serverAuth");
     }
     Instant now = clock.instant();
     for (X509Certificate cert : new X509Certificate[] {leaf, inter}) {
@@ -725,6 +735,18 @@ public final class CallerIdentity {
       throw mtlsRefused("the tenant certificate names no gateway");
     }
     throw mtlsRefused("the intermediate is neither the workload CA nor the tenant mTLS CA");
+  }
+
+  private static final String SERVER_AUTH = "1.3.6.1.5.5.7.3.1";
+  private static final String CLIENT_AUTH = "1.3.6.1.5.5.7.3.2";
+
+  private static boolean hasUsage(X509Certificate cert, String oid) {
+    try {
+      List<String> usages = cert.getExtendedKeyUsage();
+      return usages != null && usages.contains(oid);
+    } catch (CertificateParsingException e) {
+      return false;
+    }
   }
 
   private static List<String> sanNames(X509Certificate cert, int type) {
