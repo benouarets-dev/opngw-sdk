@@ -244,7 +244,11 @@ With the feature `mtls` (rustls with ring), a component with `components.<c>.mtl
 with its identity and checks client certificates (opngw ADR-0162 §3). `OPNGW_MTLS` is `optional`
 or `required`; its siblings see `"tls": true` and an `https://` URL in `OPNGW_COMPONENTS`
 (`Component::tls`). A client certificate is accepted only with a chain to `ca.pem` through the
-workload CA (a component) or the tenant mTLS CA (the tenant's gateways). The files are read again
+workload CA (a component) or the tenant mTLS CA (the tenant's gateways), and only with
+`clientAuth` in its extended key usage; the client accepts a server only with `serverAuth`
+(component certificates carry both, gateway certificates only `clientAuth`, those of the internal
+ACME server only `serverAuth`). The SDK's verifier checks this in the handshake (it does not use
+webpki, so nothing else would). The files are read again
 for every new handshake when they change, so renewals keep established connections.
 
 ```rust

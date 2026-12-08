@@ -4,7 +4,9 @@
 //! the identity of `OPNGW_IDENTITY_DIR` (`tls.crt`, `tls.key`) and checks client certificates
 //! against `ca.pem`. Its siblings see `"tls": true` and an `https://` URL in `OPNGW_COMPONENTS` and
 //! call it with their own certificate. The files are re-read for every new handshake when they
-//! change, so a renewed certificate never drops an established connection.
+//! change, so a renewed certificate never drops an established connection. The server accepts a
+//! client certificate only with clientAuth in its extended key usage, the client a server
+//! certificate only with serverAuth; both are checked by this module's verifier in the handshake.
 //!
 //! ```no_run
 //! # fn demo(certs: &[rustls::pki_types::CertificateDer<'_>]) -> opngw::Result<()> {

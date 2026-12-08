@@ -517,7 +517,8 @@ fn mtls_refused(reason: &str) -> Error {
 impl CallerIdentity {
     /// Checks a presented chain (leaf first, then its intermediate) against `ca.pem`: a component
     /// through the workload CA; with `client`, also a gateway through the tenant mTLS CA; with a
-    /// server name, the leaf must carry it as a DNS name.
+    /// server name, the leaf must carry it as a DNS name. The leaf's extended key usage must
+    /// contain clientAuth (`client`) or serverAuth (a server).
     pub(crate) fn check_peer(
         &self,
         chain: &[&[u8]],
@@ -550,6 +551,22 @@ impl CallerIdentity {
             return Err(mtls_refused(
                 "the certificate is not signed by the intermediate",
             ));
+        }
+        // Extended key usage: clientAuth for a client, serverAuth for a server (gateway leaves
+        // carry clientAuth only, server-profile leaves of the internal ACME server serverAuth only).
+        let (usage, missing) = if client {
+            (
+                OID_CLIENT_AUTH,
+                "the client's certificate does not allow clientAuth",
+            )
+        } else {
+            (
+                OID_SERVER_AUTH,
+                "the server's certificate does not allow serverAuth",
+            )
+        };
+        if !leaf.ext_key_usage.iter().any(|u| u == usage) {
+            return Err(mtls_refused(missing));
         }
         let now = unix_secs((self.now)());
         if [&leaf, &inter]
@@ -744,6 +761,11 @@ const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02
 const OID_ECDSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
 const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
 const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+const OID_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+#[cfg(feature = "mtls")]
+const OID_SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+#[cfg(feature = "mtls")]
+const OID_CLIENT_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
 const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
 
 struct Der<'a>(&'a [u8]);
@@ -799,6 +821,9 @@ struct Cert {
     #[cfg_attr(not(feature = "mtls"), allow(dead_code))]
     dns: Vec<String>,
     is_ca: bool,
+    /// The OIDs of the extended key usage extension (empty without one).
+    #[cfg_attr(not(feature = "mtls"), allow(dead_code))]
+    ext_key_usage: Vec<Vec<u8>>,
 }
 
 impl Cert {
@@ -843,6 +868,7 @@ impl Cert {
         let mut uris = Vec::new();
         let mut dns = Vec::new();
         let mut is_ca = false;
+        let mut ext_key_usage = Vec::new();
         while let Some((tag, content, _)) = t.next() {
             if tag != 0xa3 {
                 continue;
@@ -872,6 +898,13 @@ impl Cert {
                     if bc.peek() == Some(0x01) {
                         is_ca = bc.expect(0x01)?.first().is_some_and(|b| *b != 0);
                     }
+                } else if oid == OID_EXT_KEY_USAGE {
+                    let mut usages = Der(Der(value).expect(0x30)?);
+                    while let Some((tag, usage, _)) = usages.next() {
+                        if tag == 0x06 {
+                            ext_key_usage.push(usage.to_vec());
+                        }
+                    }
                 }
             }
         }
@@ -890,6 +923,7 @@ impl Cert {
             uris,
             dns,
             is_ca,
+            ext_key_usage,
         })
     }
 
