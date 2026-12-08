@@ -344,7 +344,8 @@ export class CallerIdentity {
    * (`optional`) or require one (`required`), and pick the files as they are now for every
    * handshake that names a server. Pass the server to {@link secureServer}, which refuses client
    * certificates that lead to `ca.pem` neither through the workload CA (a component) nor through
-   * the tenant mTLS CA (a gateway) and serves a renewed certificate to clients without SNI too.
+   * the tenant mTLS CA (a gateway) or whose extended key usage lacks clientAuth, and serves a
+   * renewed certificate to clients without SNI too.
    */
   serverTlsOptions(mode: MtlsMode): TlsOptions {
     return serverTlsOptions(this, mode)
@@ -372,8 +373,9 @@ export class CallerIdentity {
   /**
    * Options for `tls.connect`, `https.request` or `http2.connect` to the sibling component of
    * that name: they present `tls.crt`, trust only `ca.pem` and accept the server only with a chain
-   * through the workload CA and the component's name among its DNS names. The files are read
-   * when they are made; make new options (or use {@link httpsAgent}) for new connections.
+   * through the workload CA, the component's name among its DNS names and serverAuth in its
+   * extended key usage. The files are read when they are made; make new options (or use
+   * {@link httpsAgent}, which does) for new connections.
    */
   clientTlsOptions(component: string): ConnectionOptions {
     return clientTlsOptions(this, component)
@@ -382,7 +384,8 @@ export class CallerIdentity {
   /**
    * An `https.Agent` for the sibling component of that name, e.g.
    * `https.get(`${component("pay").url}/v1`, { agent })`; every new connection uses
-   * {@link clientTlsOptions} as the files are then.
+   * {@link clientTlsOptions} as the files are then, so it follows a renewal (pooled connections
+   * keep the certificate they were made with).
    */
   httpsAgent(component: string): HttpsAgent {
     return httpsAgent(this, component)

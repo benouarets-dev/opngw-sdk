@@ -188,6 +188,57 @@ describe("mTLS rotation", () => {
     second.destroy()
     listener.close()
   })
+
+  it("presents the renewed certificate on the agent's next connection", async () => {
+    const r = vectors.rotation
+    // The client rotates: pay calls api, then pay's files are replaced by pay-renewed.
+    const dir = mkdtempSync(join(tmpdir(), "opngw-mtls-"))
+    copyIdentity(dirOf(r.server), dir, new Date(Date.now() - 3600_000))
+    const server = new CallerIdentity({
+      dir: dirOf(r.client),
+      env: { OPNGW_CALLERS: vectors.callers },
+    })
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const https = server.secureServer(
+      createHttpsServer(server.serverTlsOptions("required"), (req, res) => {
+        const socket = req.socket
+        let fingerprint = "none"
+        if (socket instanceof tls.TLSSocket) {
+          server.peerCaller(socket) // refuses a certificate the server would not accept
+          fingerprint = socket.getPeerX509Certificate()?.fingerprint256 ?? "none"
+        }
+        if (req.url === "/hold") void held.then(() => res.end(fingerprint))
+        else res.end(fingerprint)
+      }),
+    )
+    const port = await listen(https)
+    const agent = new CallerIdentity({ dir, env: {} }).httpsAgent(r.client)
+    const get = (path: string) =>
+      new Promise<string>((resolve, reject) => {
+        request({ host: "127.0.0.1", port, path, agent }, (res) => {
+          let text = ""
+          res.on("data", (d: Buffer) => (text += d.toString()))
+          res.on("end", () => resolve(text))
+        })
+          .on("error", reject)
+          .end()
+      })
+    const fingerprintOf = (name: string) =>
+      new X509Certificate(readFileSync(join(dirOf(name), "tls.crt"))).fingerprint256
+    try {
+      expect(await get("/")).toBe(fingerprintOf(r.server))
+      const first = get("/hold") // keeps the pooled connection busy
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      copyIdentity(dirOf(r.renewed), dir, new Date())
+      expect(await get("/")).toBe(fingerprintOf(r.renewed)) // a new connection
+      release()
+      expect(await first).toBe(fingerprintOf(r.server)) // the old connection still works
+    } finally {
+      agent.destroy()
+      https.close()
+    }
+  })
 })
 
 describe("mTLS helpers", () => {

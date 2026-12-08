@@ -883,8 +883,16 @@ A component with `components.<c>.mtls` gets `OPNGW_MTLS=optional|required` (opng
 its siblings see `tls: true` and an `https://` URL in `component(name)`. The server presents its
 identity and accepts a client certificate only with a chain to `ca.pem` through the workload CA
 (a component) or through the tenant mTLS CA with `spiffe://opngw/gateway|edge/<node>` (the
-tenant's gateways); other peers are disconnected before any request is read. The client accepts
-only the named component. New handshakes use renewed files; established connections stay.
+tenant's gateways), and only with `clientAuth` in its extended key usage; the client accepts only
+the named component with `serverAuth` in its extended key usage (component certificates carry
+both, gateway certificates only `clientAuth`, certificates of the internal ACME server only
+`serverAuth`). Node.js has no verification hook in the handshake: `secureMtlsServer` disconnects
+a refused client right after the handshake, before any request is read.
+
+New handshakes use renewed files; established connections stay. The server of
+`secureMtlsServer` serves the renewed certificate, and `mtlsAgent` builds every new connection
+from the files as they are then (pooled keep-alive connections keep their certificate, TLS
+sessions are not cached), so a long-lived agent follows a renewal.
 
 ```ts
 import * as https from "node:https"
