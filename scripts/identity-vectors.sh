@@ -12,7 +12,10 @@
 # it has the workload CA with the components api, pay and pay-renewed (pay's next certificate, for
 # the rotation tests) and api-staging (another environment), and the tenant mTLS CA ("opngw tenant
 # mTLS CA") with a gateway, an edge node (URI spiffe://opngw/gateway|edge/<node id>, clientAuth) and
-# an API consumer without a URI. mtls/foreign/ is an api leaf of a second hierarchy. Every
+# an API consumer without a URI. Component leaves carry serverAuth and clientAuth, gateway and edge
+# leaves clientAuth only; api-serveronly (serverAuth only, like a certificate of the internal ACME
+# server) and pay-clientonly (clientAuth only) test the extended key usage checks of the helpers.
+# mtls/foreign/ is an api leaf of a second hierarchy. Every
 # directory is laid out like OPNGW_IDENTITY_DIR (tls.crt with the intermediate, tls.key, ca.pem).
 #
 # Regenerating replaces every key, so the tokens in vectors.json must be made again afterwards:
@@ -60,6 +63,13 @@ extendedKeyUsage = clientAuth
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid
 subjectAltName = \${ENV::SAN}
+[server]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+subjectAltName = \${ENV::SAN}
 CNF
 
 # hierarchy <dir>: root.pem, workload-ca.pem and their keys in $WORK/<dir>
@@ -96,10 +106,10 @@ issue() {
   cp "$d/root.pem" "$out/ca.pem"
 }
 
-# leaf <hierarchy> <component> <out dir> [environment]
+# leaf <hierarchy> <component> <out dir> [environment] [extensions]
 leaf() {
   local env="${4:-$ENVIRONMENT}"
-  issue "$1" workload leaf "$2" "URI:spiffe://opngw/component/$APP/$env/$2, DNS:$2, DNS:$2.$env.$APP.internal" "$3"
+  issue "$1" workload "${5:-leaf}" "$2" "URI:spiffe://opngw/component/$APP/$env/$2, DNS:$2, DNS:$2.$env.$APP.internal" "$3"
 }
 
 mtls() {
@@ -112,6 +122,8 @@ mtls() {
   leaf mtls pay "$m/pay"
   leaf mtls pay "$m/pay-renewed"
   leaf mtls api "$m/api-staging" staging
+  leaf mtls api "$m/api-serveronly" "$ENVIRONMENT" server
+  leaf mtls pay "$m/pay-clientonly" "$ENVIRONMENT" client
   issue mtls tenant client gateway "URI:spiffe://opngw/gateway/00000000-0000-0000-0000-00000000000a" "$m/gateway"
   issue mtls tenant client edge "URI:spiffe://opngw/edge/00000000-0000-0000-0000-00000000000b" "$m/edge"
   issue mtls tenant client consumer "DNS:consumer.example" "$m/consumer"

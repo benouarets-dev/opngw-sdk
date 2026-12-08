@@ -1,5 +1,5 @@
 {
-  "comment": "mTLS handshake cases (opngw ADR-0162 addendum 2026-12-08, §3 in detail), run by every SDK over loopback with real TLS. Directories are under testdata/identity/mtls/ (scripts/identity-vectors.sh mtls). server: the SDK's server helper with OPNGW_IDENTITY_DIR = server, OPNGW_MTLS = mode and OPNGW_CALLERS = callers; a plain test client presents client's tls.crt/tls.key (none when client is null) and does not check the server. expect: ok (the handshake succeeds and peerCaller returns peer: kind component|gateway with that id, or none), refused (the server fails the handshake, or closes the connection right after it before any data where the TLS stack has no verification hook: Node.js, Python) or unauthorized (the handshake succeeds, peerCaller refuses with the code unauthorized). client: the SDK's client helper with OPNGW_IDENTITY_DIR = client for the component name; a plain test server presents server's tls.crt/tls.key and asks for no client certificate. expect: ok or refused (the client fails the handshake). rotation: start the server helper on a copy of server, connect, replace the copy's files with renewed, connect again: the new connection sees renewed's certificate and the first connection still works.",
+  "comment": "mTLS handshake cases (opngw ADR-0162 addendum 2026-12-08, §3 in detail), run by every SDK over loopback with real TLS. Directories are under testdata/identity/mtls/ (scripts/identity-vectors.sh mtls). server: the SDK's server helper with OPNGW_IDENTITY_DIR = server, OPNGW_MTLS = mode and OPNGW_CALLERS = callers; a plain test client presents client's tls.crt/tls.key (none when client is null) and does not check the server. expect: ok (the handshake succeeds and peerCaller returns peer: kind component|gateway with that id, or none), refused (the server fails the handshake, or closes the connection right after it before any data where the TLS stack has no verification hook: Node.js, Python) or unauthorized (the handshake succeeds, peerCaller refuses with the code unauthorized). client: the SDK's client helper with OPNGW_IDENTITY_DIR = client for the component name; a plain test server presents server's tls.crt/tls.key and asks for no client certificate. expect: ok or refused (the client fails the handshake). Extended key usage: the server helper accepts a client certificate only if its leaf carries clientAuth, the client helper a server certificate only if its leaf carries serverAuth (component leaves carry both, gateway and edge leaves clientAuth only, server-profile leaves such as those of the internal ACME server serverAuth only). rotation: start the server helper on a copy of server, connect, replace the copy's files with renewed, connect again: the new connection sees renewed's certificate and the first connection still works.",
   "application": "00000000-0000-0000-0000-000000000001",
   "environment": "production",
   "callers": "{\"version\": 1, \"callers\": [\"spiffe://opngw/component/00000000-0000-0000-0000-000000000001/production/\"]}",
@@ -14,13 +14,18 @@
     {"name": "API consumer of the tenant CA, required", "server": "pay", "client": "consumer", "mode": "required", "expect": "refused"},
     {"name": "foreign hierarchy, optional", "server": "pay", "client": "foreign", "mode": "optional", "expect": "refused"},
     {"name": "foreign hierarchy, required", "server": "pay", "client": "foreign", "mode": "required", "expect": "refused"},
-    {"name": "another environment is not among the callers", "server": "pay", "client": "api-staging", "mode": "required", "expect": "unauthorized"}
+    {"name": "another environment is not among the callers", "server": "pay", "client": "api-staging", "mode": "required", "expect": "unauthorized"},
+    {"name": "component certificate without clientAuth, optional", "server": "pay", "client": "api-serveronly", "mode": "optional", "expect": "refused"},
+    {"name": "component certificate without clientAuth, required", "server": "pay", "client": "api-serveronly", "mode": "required", "expect": "refused"},
+    {"name": "component certificate with clientAuth only, required", "server": "pay", "client": "pay-clientonly", "mode": "required", "expect": "ok", "peer": {"kind": "component", "id": "spiffe://opngw/component/00000000-0000-0000-0000-000000000001/production/pay"}}
   ],
   "client": [
     {"name": "server is the component", "server": "pay", "client": "api", "component": "pay", "expect": "ok"},
     {"name": "server is another component", "server": "pay", "client": "api", "component": "api", "expect": "refused"},
     {"name": "server of a foreign hierarchy", "server": "foreign", "client": "api", "component": "api", "expect": "refused"},
-    {"name": "server with a tenant CA certificate", "server": "consumer", "client": "api", "component": "consumer.example", "expect": "refused"}
+    {"name": "server with a tenant CA certificate", "server": "consumer", "client": "api", "component": "consumer.example", "expect": "refused"},
+    {"name": "server certificate with serverAuth only", "server": "api-serveronly", "client": "pay", "component": "api", "expect": "ok"},
+    {"name": "server certificate without serverAuth", "server": "pay-clientonly", "client": "api", "component": "pay", "expect": "refused"}
   ],
   "rotation": {"server": "pay", "renewed": "pay-renewed", "client": "api", "component": "pay"}
 }

@@ -90,7 +90,8 @@ func (c *CallerIdentity) MTLSMode() (MTLSMode, error) {
 // tls.key, asks for a client certificate ([MTLSOptional]) or requires one ([MTLSRequired]), and
 // accepts a client certificate only when its chain leads to ca.pem through the workload CA (a
 // component, with its SPIFFE ID) or through the tenant mTLS CA (a gateway, with
-// spiffe://opngw/gateway|edge/<node>). Every new handshake uses the files as they are then, so a
+// spiffe://opngw/gateway|edge/<node>), and only when its extended key usage contains clientAuth.
+// Every new handshake uses the files as they are then, so a
 // renewed certificate takes effect without touching established connections. Use it with
 // [http.Server.TLSConfig], [tls.Listen] or gRPC's credentials.NewTLS, and [CallerIdentity.PeerCaller]
 // to learn who called.
@@ -124,8 +125,8 @@ func (c *CallerIdentity) ServerTLSConfig(mode MTLSMode) (*tls.Config, error) {
 
 // ClientTLSConfig returns a client configuration for the sibling component of that name: it
 // presents tls.crt and tls.key (re-read for new connections when they change), trusts only
-// ca.pem and accepts the server only with a chain through the workload CA and the component's
-// name among its DNS names. Pass it to an [http.Transport], [tls.Dial] or gRPC's
+// ca.pem and accepts the server only with a chain through the workload CA, the component's
+// name among its DNS names and serverAuth in its extended key usage. Pass it to an [http.Transport], [tls.Dial] or gRPC's
 // credentials.NewTLS.
 func (c *CallerIdentity) ClientTLSConfig(component string) (*tls.Config, error) {
 	if component == "" {
@@ -225,7 +226,8 @@ func (c *CallerIdentity) tlsCertificate() (*tls.Certificate, error) {
 
 // checkPeer checks a presented chain (leaf first, then its intermediate) against ca.pem: a
 // component through the workload CA; with client, also a gateway through the tenant mTLS CA;
-// with a server name, the leaf must carry it as a DNS name.
+// with a server name, the leaf must carry it as a DNS name. The leaf's extended key usage must
+// contain clientAuth (client) or serverAuth (a server).
 func (c *CallerIdentity) checkPeer(raw [][]byte, client bool, serverName string) (Caller, error) {
 	if len(raw) < 2 {
 		return Caller{}, mtlsRefused("the peer must present its certificate and the intermediate")
@@ -259,6 +261,15 @@ func (c *CallerIdentity) checkPeer(raw [][]byte, client bool, serverName string)
 	}
 	if !bytes.Equal(leaf.RawIssuer, inter.RawSubject) || checkCertSignature(leaf, inter) != nil {
 		return Caller{}, mtlsRefused("the certificate is not signed by the intermediate")
+	}
+	// Extended key usage: a client certificate must name clientAuth, a server certificate
+	// serverAuth (gateway leaves carry clientAuth only, server-profile leaves serverAuth only).
+	usage, role := x509.ExtKeyUsageServerAuth, "server's certificate does not allow serverAuth"
+	if client {
+		usage, role = x509.ExtKeyUsageClientAuth, "client's certificate does not allow clientAuth"
+	}
+	if !slices.Contains(leaf.ExtKeyUsage, usage) {
+		return Caller{}, mtlsRefused("the " + role)
 	}
 	now := c.now()
 	for _, cert := range []*x509.Certificate{leaf, inter} {

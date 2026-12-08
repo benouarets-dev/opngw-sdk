@@ -421,8 +421,11 @@ A component with `components.<c>.mtls` gets `OPNGW_MTLS=optional|required` (opng
 its siblings see `"tls": true` and an `https://` URL in `OPNGW_COMPONENTS` (`Component.TLS`).
 The server presents its identity and accepts a client certificate only with a chain to `ca.pem`
 through the workload CA (a component) or through the tenant mTLS CA with
-`spiffe://opngw/gateway|edge/<node>` (the tenant's gateways); `required` refuses a handshake
-without one. The client checks the server's chain through the workload CA and its name. Both
+`spiffe://opngw/gateway|edge/<node>` (the tenant's gateways), and only with `clientAuth` in its
+extended key usage; `required` refuses a handshake without one. The client checks the server's
+chain through the workload CA, its name and `serverAuth` in its extended key usage (component
+certificates carry both, gateway certificates only `clientAuth`, certificates of the internal
+ACME server only `serverAuth`). Both
 re-read the files for every new handshake when they change, so a renewal keeps established
 connections.
 
