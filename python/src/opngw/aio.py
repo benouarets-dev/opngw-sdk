@@ -74,7 +74,7 @@ from .kv import KV, KVList, KVValue, Seconds
 from .media import MediaBinding, MediaInput, MediaResult, MediaTransformer
 from .postgres import ConnInfo, Postgres, Role
 from .queue import ContentType, Message, Queue, QueueMessage, Retry
-from .realtime import RealtimeBinding
+from .realtime import ChangesToken, RealtimeBinding
 from .service import RequestContent, Service, ServiceResponse
 from .sqlite import ExecResult, Result, Session, SQLite, SQLiteValue, Statement
 from .stream import (
@@ -809,6 +809,11 @@ class AsyncRealtimeBinding:
 
     async def generate_ice_servers(self, ttl: int | None = None) -> dict[str, Any]:
         return await _thread(self.sync.generate_ice_servers, ttl)
+
+    async def create_changes_token(
+        self, claims: dict[str, Any], ttl: int | None = None
+    ) -> ChangesToken:
+        return await _thread(self.sync.create_changes_token, claims, ttl)
 
     async def new_session(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
         return await _thread(self.sync.new_session, body)

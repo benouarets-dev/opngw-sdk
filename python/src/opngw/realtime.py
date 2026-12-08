@@ -9,11 +9,13 @@ environment's realtime token::
     ice = rtc.generate_ice_servers(ttl=3600)["iceServers"]
     meeting = rtc.create_meeting(title="Standup")
     token = rtc.add_participant(meeting["id"], name="Ada", custom_participant_id="u1")["token"]
+    changes = rtc.create_changes_token({"sub": "u1"})  # for a RealtimeClient (ADR-0170)
 """
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -21,6 +23,18 @@ from ._http import Call, decode_json, response_error
 
 if TYPE_CHECKING:
     from ._env import BindingConfig, Env
+
+
+@dataclass(frozen=True)
+class ChangesToken:
+    """A changes token for a subscriber of realtime database changes (opngw ADR-0170)."""
+
+    #: HS256 JWT (``aud: realtime-changes``) the subscriber passes as its access token.
+    token: str
+    #: RFC 3339 time it expires.
+    expires_at: str
+    #: The environment's realtime public key (``rtpk_…``), the ``api_key`` of a RealtimeClient.
+    public_key: str
 
 
 def _seg(value: str) -> str:
@@ -117,3 +131,19 @@ class RealtimeBinding:
         return self.call(
             "POST", f"meetings/{_seg(meeting_id)}/participants/{_seg(participant_id)}/token"
         )
+
+    def create_changes_token(self, claims: dict[str, Any], ttl: int | None = None) -> ChangesToken:
+        """A changes token (opngw ADR-0170 §1) for ``claims`` (what the subscriber's row-level
+        security checks run with: ``sub``, ``role``, ``scopes``, …), valid ``ttl`` seconds
+        (10–3600, default 600), and the public key a :class:`opngw.RealtimeClient` connects with.
+        Every holder's token stops working with ``POST …/realtime/changes/tokens/revoke``."""
+        body: dict[str, Any] = {"claims": claims}
+        if ttl is not None:
+            body["ttl"] = ttl
+        answer = self.call("POST", "changes/tokens", body)
+
+        def text(key: str) -> str:
+            value = answer.get(key)
+            return value if isinstance(value, str) else ""
+
+        return ChangesToken(text("token"), text("expires_at"), text("public_key"))

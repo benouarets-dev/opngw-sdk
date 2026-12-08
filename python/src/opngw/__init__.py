@@ -71,6 +71,13 @@ from ._errors import (
 )
 from ._http import Body, Headers
 from ._mtls import MtlsMode, mtls_client_context, mtls_mode, mtls_server_context, peer_caller
+from ._realtime_changes import (
+    PostgresChangesFilter,
+    RealtimeChangesError,
+    RealtimeChannel,
+    RealtimeClient,
+    RealtimeSocket,
+)
 from ._rpcvalue import UNDEFINED, Undefined, decode_value, encode_value
 from ._websocket import forward_websocket
 from .analytics_engine import AnalyticsEngineDataset, DataPoint
@@ -145,7 +152,7 @@ from .postgres import (
     parse_connection_string,
 )
 from .queue import Message, MessageBatch, Queue, QueueMessage, Retry
-from .realtime import RealtimeBinding
+from .realtime import ChangesToken, RealtimeBinding
 from .service import Service, ServiceResponse
 from .sqlite import (
     FIRST_PRIMARY,
@@ -248,6 +255,7 @@ __all__ = [
     "BusyError",
     "Caller",
     "CallerIdentity",
+    "ChangesToken",
     "Component",
     "ConfigurationError",
     "ConnInfo",
@@ -317,6 +325,7 @@ __all__ = [
     "OutgoingAttachment",
     "OutgoingEmail",
     "Postgres",
+    "PostgresChangesFilter",
     "PreconditionFailedError",
     "Queue",
     "QueueMessage",
@@ -326,6 +335,10 @@ __all__ = [
     "RateLimitedError",
     "RawEmail",
     "RealtimeBinding",
+    "RealtimeChangesError",
+    "RealtimeChannel",
+    "RealtimeClient",
+    "RealtimeSocket",
     "RejectedError",
     "RemoteIdentityKeys",
     "Result",
