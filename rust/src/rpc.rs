@@ -31,9 +31,9 @@ const MAX_ERROR_BODY: usize = 64 << 10;
 const EXPECT_CONTINUE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[cfg(not(feature = "rustls"))]
-type Connector = HttpConnector;
+pub(crate) type Connector = HttpConnector;
 #[cfg(feature = "rustls")]
-type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
+pub(crate) type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
 
 /// One request of the bindings RPC (or a direct call of a local target).
 pub(crate) struct Call {
@@ -109,6 +109,25 @@ pub(crate) struct CallInfo {
     pub key: bool,
 }
 
+/// The connector of every HTTP client of the crate: plain HTTP, and HTTPS with the feature
+/// `rustls`.
+pub(crate) fn connector() -> Connector {
+    let mut http = HttpConnector::new();
+    http.set_nodelay(true);
+    #[cfg(feature = "rustls")]
+    let connector = {
+        http.enforce_http(false);
+        hyper_rustls::HttpsConnectorBuilder::new()
+            .with_webpki_roots()
+            .https_or_http()
+            .enable_http1()
+            .wrap_connector(http)
+    };
+    #[cfg(not(feature = "rustls"))]
+    let connector = http;
+    connector
+}
+
 /// The shared HTTP client of an [`Env`](crate::Env): safe for concurrent use.
 #[derive(Clone)]
 pub(crate) struct Transport {
@@ -118,19 +137,7 @@ pub(crate) struct Transport {
 
 impl Transport {
     pub fn new(timeout: Option<Duration>) -> Self {
-        let mut http = HttpConnector::new();
-        http.set_nodelay(true);
-        #[cfg(feature = "rustls")]
-        let connector = {
-            http.enforce_http(false);
-            hyper_rustls::HttpsConnectorBuilder::new()
-                .with_webpki_roots()
-                .https_or_http()
-                .enable_http1()
-                .wrap_connector(http)
-        };
-        #[cfg(not(feature = "rustls"))]
-        let connector = http;
+        let connector = connector();
         let client = Client::builder(TokioExecutor::new())
             .pool_max_idle_per_host(64)
             .pool_idle_timeout(Duration::from_secs(30))

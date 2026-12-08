@@ -85,3 +85,73 @@ async fn realtime_calls_below_the_binding() {
     assert_eq!(seen[0].2, json!({ "ttl": 60 }));
     assert_eq!(seen[10].2["preset_name"], "group_call_participant");
 }
+
+/// testdata/realtime-changes/changes-token.json: create_changes_token's bindings RPC call and its
+/// answer, against a proxy that answers each case's response.
+#[tokio::test]
+async fn create_changes_token_vectors() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../testdata/realtime-changes/changes-token.json"
+    );
+    let vector: Json = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    type Seen = Vec<(String, String, Json)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let answer: Arc<Mutex<Json>> = Arc::default();
+    let (log, next) = (Arc::clone(&seen), Arc::clone(&answer));
+    let app =
+        axum::Router::new().fallback(move |method: Method, uri: Uri, body: axum::body::Bytes| {
+            let (log, next) = (Arc::clone(&log), Arc::clone(&next));
+            async move {
+                let body = serde_json::from_slice(&body).unwrap_or(Json::Null);
+                log.lock()
+                    .unwrap()
+                    .push((method.to_string(), uri.path().to_owned(), body));
+                let response = next.lock().unwrap().clone();
+                let mut builder = axum::http::Response::builder()
+                    .status(response["status"].as_u64().unwrap() as u16)
+                    .header(axum::http::header::CONTENT_TYPE, "application/json");
+                for (k, v) in response["headers"].as_object().into_iter().flatten() {
+                    builder = builder.header(k, v.as_str().unwrap());
+                }
+                builder
+                    .body(axum::body::Body::from(response["body"].to_string()))
+                    .unwrap()
+            }
+        });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let binding = vector["binding"].as_str().unwrap();
+    let env = Env::builder()
+        .url(&url)
+        .vars([(
+            "OPNGW_BINDINGS",
+            format!(r#"{{"{binding}": {{"kind": "realtime"}}}}"#),
+        )])
+        .build()
+        .unwrap();
+    let rtc = env.realtime(binding).unwrap();
+    for (i, case) in vector["cases"].as_array().unwrap().iter().enumerate() {
+        *answer.lock().unwrap() = case["response"].clone();
+        let input = &case["input"];
+        let ttl = input["ttl"].as_u64().map(|t| t as u32);
+        let result = rtc.create_changes_token(&input["claims"], ttl).await;
+        let (method, path, body) = seen.lock().unwrap().pop().unwrap();
+        let request = &case["request"];
+        assert_eq!(method, request["method"], "case {i}");
+        assert_eq!(path, request["path"], "case {i}");
+        assert_eq!(body, request["body"], "case {i}");
+        if let Some(want) = case.get("error") {
+            let e = result.unwrap_err();
+            assert_eq!(e.code(), want["code"], "case {i}");
+            assert_eq!(u64::from(e.status()), want["status"], "case {i}");
+        } else {
+            let token = result.unwrap();
+            let got = json!({
+                "token": token.token, "expires_at": token.expires_at, "public_key": token.public_key,
+            });
+            assert_eq!(got, case["result"], "case {i}");
+        }
+    }
+}

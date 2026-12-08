@@ -56,6 +56,8 @@ pub mod objects;
 pub mod postgres;
 pub mod queue;
 pub mod realtime;
+pub mod realtime_changes;
+mod realtime_websocket;
 mod rpc;
 pub mod service;
 pub mod sqlite;
@@ -93,7 +95,12 @@ pub use crate::media::{MediaBinding, MediaOutput, MediaResult, MediaTransform, M
 #[cfg(feature = "identity")]
 pub use crate::postgres::identity_claims;
 pub use crate::postgres::{CLAIMS_SETTING, claims_statement};
-pub use crate::realtime::RealtimeBinding;
+pub use crate::realtime::{ChangesToken, RealtimeBinding};
+pub use crate::realtime_changes::{
+    PostgresChangesFilter, RealtimeChangesError, RealtimeChannel, RealtimeChannelOptions,
+    RealtimeChannelStatus, RealtimeClient, RealtimeClientOptions, RealtimeClose, RealtimeSocket,
+    RealtimeSystemNotice, RealtimeVsn,
+};
 pub use crate::stream::{
     StreamBinding, StreamCaption, StreamClipParams, StreamDirectUpload,
     StreamDirectUploadCreateParams, StreamDownload, StreamDownloadGetResponse,

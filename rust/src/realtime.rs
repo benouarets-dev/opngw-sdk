@@ -10,7 +10,10 @@
 //! let meeting = rtc.create_meeting("Standup").await?;
 //! let id = meeting["id"].as_str().unwrap_or_default().to_owned();
 //! let joined = rtc.add_participant(&id, "Ada", "user-1", None).await?;
-//! # let _ = (ice, joined);
+//! // A changes token for a browser subscriber of realtime database changes (opngw ADR-0170),
+//! // the access token of a `RealtimeClient` with its public key.
+//! let changes = rtc.create_changes_token(&serde_json::json!({ "sub": "user-1" }), None).await?;
+//! # let _ = (ice, joined, changes);
 //! # Ok(())
 //! # }
 //! ```
@@ -38,6 +41,18 @@ impl fmt::Debug for RealtimeBinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "RealtimeBinding({:?})", self.name)
     }
+}
+
+/// A changes token for a subscriber of realtime database changes (opngw ADR-0170 §1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangesToken {
+    /// HS256 JWT (`aud: realtime-changes`) the subscriber passes as its access token.
+    pub token: String,
+    /// RFC 3339 time it expires.
+    pub expires_at: String,
+    /// The environment's realtime public key (`rtpk_…`), the `api_key` of a
+    /// [`RealtimeClient`](crate::realtime_changes::RealtimeClient).
+    pub public_key: String,
 }
 
 fn seg(value: &str) -> String {
@@ -171,5 +186,30 @@ impl RealtimeBinding {
             seg(participant_id)
         );
         self.call(Method::POST, &path, None).await
+    }
+
+    /// A changes token (opngw ADR-0170 §1) for `claims` (what the subscriber's row-level security
+    /// checks run with: `sub`, `role`, `scopes`, …), valid `ttl` seconds (10–3600; the server's
+    /// default 600 when `None`), and the public key a
+    /// [`RealtimeClient`](crate::realtime_changes::RealtimeClient) connects with. Every holder's
+    /// token stops working with `POST …/realtime/changes/tokens/revoke`.
+    pub async fn create_changes_token(
+        &self,
+        claims: &Json,
+        ttl: Option<u32>,
+    ) -> Result<ChangesToken> {
+        let mut body = json!({ "claims": claims });
+        if let Some(ttl) = ttl {
+            body["ttl"] = json!(ttl);
+        }
+        let answer = self
+            .call(Method::POST, "changes/tokens", Some(&body))
+            .await?;
+        let text = |key: &str| answer[key].as_str().unwrap_or_default().to_owned();
+        Ok(ChangesToken {
+            token: text("token"),
+            expires_at: text("expires_at"),
+            public_key: text("public_key"),
+        })
     }
 }

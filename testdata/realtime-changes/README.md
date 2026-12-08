@@ -140,3 +140,4 @@ SDK's error.
 - TypeScript: `js/sdk/test/realtime-changes.test.ts`
 - Go: `realtime_changes_test.go`
 - Python: `python/tests/test_realtime_changes.py`
+- Rust: `rust/tests/realtime_changes.rs` (and `create_changes_token_vectors` in `rust/tests/realtime.rs`)
