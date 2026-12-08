@@ -90,7 +90,33 @@ public sealed class RealtimeBinding
             ["preset_name"] = presetName ?? "group_call_participant",
         }, cancellationToken);
 
+    /// <summary>Mints a changes token (opngw ADR-0170 §1) for <paramref name="claims"/> (what the
+    /// subscriber's row-level security checks run with: <c>sub</c>, <c>role</c>, <c>scopes</c>, …),
+    /// valid <paramref name="ttl"/> seconds (10–3600; <see langword="null"/> for the server's
+    /// default of 600). A browser or app passes it to a <see cref="RealtimeClient"/> as its access
+    /// token, with the answer's public key as the client's API key.</summary>
+    public async Task<ChangesToken> CreateChangesTokenAsync(JsonObject claims, int? ttl = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(claims);
+        var body = new JsonObject { ["claims"] = claims.DeepClone() };
+        if (ttl is { } seconds)
+        {
+            body["ttl"] = seconds;
+        }
+        var answer = await CallAsync(HttpMethod.Post, "changes/tokens", body, cancellationToken).ConfigureAwait(false);
+        string Text(string name) => answer[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
+        return new ChangesToken(Text("token"), Text("expires_at"), Text("public_key"));
+    }
+
     /// <summary>A new token for a participant; older ones stop working.</summary>
     public Task<JsonObject> RefreshParticipantTokenAsync(string meetingId, string participantId, CancellationToken cancellationToken = default) =>
         CallAsync(HttpMethod.Post, $"meetings/{Seg(meetingId)}/participants/{Seg(participantId)}/token", null, cancellationToken);
 }
+
+/// <summary>A changes token for a subscriber of realtime database changes (opngw ADR-0170): an
+/// HS256 JWT (<c>aud realtime-changes</c>) the subscriber passes as its access token.</summary>
+/// <param name="Token">The token.</param>
+/// <param name="ExpiresAt">The RFC 3339 time it expires (JSON <c>expires_at</c>).</param>
+/// <param name="PublicKey">The environment's realtime public key (<c>rtpk_…</c>), the API key of
+/// a <see cref="RealtimeClient"/> (JSON <c>public_key</c>).</param>
+public sealed record ChangesToken(string Token, string ExpiresAt, string PublicKey);
