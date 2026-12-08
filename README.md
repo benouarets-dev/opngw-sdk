@@ -385,6 +385,36 @@ conn, err := grpc.NewClient(rpc.Address(), opts...) // host:port, e.g. rpc:9090
 all, err := opngw.Components() // map[string]opngw.Component
 ```
 
+## Caller identity
+
+Every container component has an identity (opngw ADR-0162): `tls.crt`, `tls.key` and `ca.pem`
+in `OPNGW_IDENTITY_DIR` (default `/etc/opngw-identity`), named
+`spiffe://opngw/component/<application>/<environment>/<component>`. A component signs a caller
+token for one target with its own key (ES256, the certificate chain in `x5c`, valid 300
+seconds) and sends it as `Authorization: Opngw-Identity <token>` or in the gRPC metadata
+`opngw-identity`. The target verifies the chain to the installation root through the workload
+CA, the signature, that the token names it as `aud`, the lifetime (±60 s of skew), that the
+`jti` was not used before, and that the caller matches `OPNGW_CALLERS` (without it every token
+is refused). A refused token is the SDK's rejected error with the code `unauthorized`. The
+files are re-read when they change.
+
+TypeScript `callerToken("pay")` / `verifyCaller(token)`, Python `opngw.caller_token("pay")` /
+`opngw.verify_caller(token)`, Rust `opngw::caller_token("pay")?` (feature `caller-identity`),
+C# `CallerIdentity.CallerToken("pay")`, Java `CallerIdentity.callerToken("pay")`. In Go:
+
+```go
+token, err := opngw.CallerToken("pay") // a sibling's name or a full SPIFFE ID
+req.Header.Set("Authorization", opngw.CallerAuthorization(token))
+
+// in pay:
+token, ok := opngw.ParseCallerAuthorization(r.Header.Get("Authorization"))
+caller, err := opngw.VerifyCaller(token) // errors.Is(err, opngw.ErrRejected) if refused
+log.Println(caller.Component)            // api
+```
+
+`opngw.NewCallerIdentity(opngw.CallerIdentityOptions{Dir: …, Now: …, LookupEnv: …})` takes
+another directory, clock or environment, e.g. in tests.
+
 ## Layout
 
 ```

@@ -217,6 +217,27 @@ channel = grpc.insecure_channel(opngw.component("rpc").address)  # rpc:9090
 names = list(opngw.components())
 ```
 
+## Caller identity
+
+Every container component has an identity in `OPNGW_IDENTITY_DIR` (opngw ADR-0162): a
+certificate for `spiffe://opngw/component/<application>/<environment>/<component>`, its key and
+the installation root. A component signs a token for one sibling (valid 300 seconds) and the
+sibling verifies the chain, the signature, its own name as `aud`, the lifetime, replays and
+`OPNGW_CALLERS`; a refused token raises `RejectedError` (code `unauthorized`). The files are
+read again when they change. ECDSA uses `cryptography` when installed, else pure Python.
+
+```python
+import opngw
+
+token = opngw.caller_token("pay")  # a sibling's name or a full SPIFFE ID
+httpx.post("http://pay:8080/charge", headers={"Authorization": opngw.caller_authorization(token)})
+# gRPC: metadata=[(opngw.CALLER_METADATA_KEY, token)]
+
+# in pay
+token = opngw.parse_caller_authorization(request.headers.get("authorization", ""))
+caller = opngw.verify_caller(token or "")  # Caller(id, application, environment, component)
+```
+
 ## Errors
 
 Every error is an `opngw.OpngwError` with `code`, `message`, `status` and `binding`; its class

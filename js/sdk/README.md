@@ -847,6 +847,36 @@ const target = component("rpc").address // "rpc:9090", for a gRPC client
 Object.keys(components()) // every name
 ```
 
+## Caller identity
+
+Every container component has an identity (opngw ADR-0162): `tls.crt`, `tls.key` and `ca.pem`
+in `OPNGW_IDENTITY_DIR` (default `/etc/opngw-identity`). A component signs a caller token for
+one target with its own key (ES256, valid 300 seconds) and sends it as
+`Authorization: Opngw-Identity <token>` or in the gRPC metadata `opngw-identity`. The target
+checks the chain to the installation root, the signature, `aud`, the lifetime (±60 s), replays
+of the `jti` and `OPNGW_CALLERS` (without it every token is refused); a refused token throws a
+`RejectedError` with the code `unauthorized`. Node.js only (files and `node:crypto`).
+
+```ts
+import {
+  callerAuthorization,
+  callerToken,
+  component,
+  parseCallerAuthorization,
+  verifyCaller,
+} from "@opngw/sdk"
+
+await fetch(`${component("pay").url}/charge`, {
+  headers: { authorization: callerAuthorization(callerToken("pay")) },
+})
+
+// in pay:
+const caller = verifyCaller(parseCallerAuthorization(req.headers.authorization) ?? "")
+caller.component // "api"
+```
+
+`new CallerIdentity({ dir, now, env })` takes another directory, clock or environment.
+
 ## Errors
 
 Every error is an `OpngwError` with `code` and `status`. The subclasses are

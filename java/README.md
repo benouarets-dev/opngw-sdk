@@ -591,6 +591,30 @@ ManagedChannel rpc = ManagedChannelBuilder.forTarget(Components.get("rpc").addre
 Set<String> names = Components.fromEnv().keySet();
 ```
 
+## Caller identity
+
+Each container component has its own identity (opngw ADR-0162, addendum 2026-12-08):
+`OPNGW_IDENTITY_DIR` (default `/etc/opngw-identity`) holds `tls.crt`, `tls.key` and `ca.pem`, and
+its certificate names it `spiffe://opngw/component/<app>/<env>/<component>`. A component signs a
+caller token for one target (valid 300 s, ES256 with the certificate chain in `x5c`); the target
+verifies the chain to the installation root, the signature, that the token is for itself, the
+lifetime (±60 s), that it was not used before, and that the caller is in `OPNGW_CALLERS`. Without
+`OPNGW_CALLERS` every token is refused. A refused token is a `RejectedException` with the code
+`unauthorized`. The files are read again when they change. Send the token as
+`Authorization: Opngw-Identity <token>` on HTTP or under the gRPC metadata key `opngw-identity`.
+
+```java
+String token = CallerIdentity.callerToken("pay"); // a sibling's name or a full SPIFFE ID
+builder.header("Authorization", CallerIdentity.authorization(token));
+
+// In pay:
+Caller caller = CallerIdentity.verifyCaller(CallerIdentity.parseAuthorization(header));
+System.out.println(caller.component() + " of " + caller.application());
+```
+
+`CallerIdentity.builder().dir(…).clock(…).env(…).build()` takes another directory, clock or
+variables, e.g. in tests.
+
 ## Errors
 
 Every error of a call is an unchecked `OpngwException` with `code()`, `message()`, `status()`

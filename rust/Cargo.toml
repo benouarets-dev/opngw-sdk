@@ -32,6 +32,9 @@ objects = ["dep:rusqlite"]
 dev = ["dep:rusqlite", "hyper/server", "tokio/macros"]
 # Verifying the X-Opngw-Identity header (opngw ADR-0011, `opngw::identity`): Ed25519 in pure Rust.
 identity = ["dep:ed25519-dalek"]
+# Caller tokens between an application's components (opngw ADR-0162, `opngw::caller_identity`):
+# ES256 and the X.509 chain to the installation root with ring.
+caller-identity = ["dep:ring"]
 
 [dependencies]
 bytes = "1"
@@ -50,6 +53,7 @@ tower-layer = { version = "0.3", optional = true }
 tower-service = { version = "0.3", optional = true }
 rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std"], optional = true }
+ring = { version = "0.17.14", optional = true }
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

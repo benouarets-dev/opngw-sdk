@@ -2,6 +2,18 @@ export const VERSION = "0.1.0"
 
 export { components, component, parseComponents, type ComponentInfo } from "./components.js"
 export {
+  CallerIdentity,
+  callerToken,
+  verifyCaller,
+  parseCallers,
+  callerAuthorization,
+  parseCallerAuthorization,
+  CALLER_AUTHORIZATION_SCHEME,
+  CALLER_METADATA_KEY,
+  type Caller,
+  type CallerIdentityOptions,
+} from "./caller-identity.js"
+export {
   env,
   createEnv,
   loadEnv,

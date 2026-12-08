@@ -216,6 +216,28 @@ let target = opngw::component("rpc")?.address(); // "rpc:9090", for tonic
 let names: Vec<String> = opngw::components()?.into_keys().collect();
 ```
 
+## Caller identity
+
+With the feature `caller-identity`, a component proves who it is to a sibling (opngw ADR-0162):
+it signs a token valid for 300 seconds with the key of its identity (`OPNGW_IDENTITY_DIR`,
+default `/etc/opngw-identity`), and the target checks the chain to the installation root, that
+the token is meant for it, that it was not used before and that `OPNGW_CALLERS` admits the
+caller. The files are read again when they change.
+
+```rust
+use opngw::caller_identity::{caller_authorization, caller_token, parse_caller_authorization, verify_caller};
+
+// Caller: a token for the sibling "pay" (or a full spiffe://opngw/component/… ID).
+let value = caller_authorization(&caller_token("pay")?); // Authorization: Opngw-Identity <token>
+// gRPC: metadata opngw::caller_identity::CALLER_METADATA_KEY ("opngw-identity").
+
+// Target: the caller, or ErrorKind::Rejected with the code unauthorized.
+let caller = verify_caller(parse_caller_authorization(&value).unwrap_or_default())?;
+println!("{} of {} in {}", caller.component, caller.application, caller.environment);
+```
+
+`CallerIdentity::builder()` takes another directory, clock or environment (tests).
+
 ## Notes
 
 - **Errors** are `opngw::Error` with `kind()` (`ErrorKind::ObjectNotFound`, `KeyNotFound`,

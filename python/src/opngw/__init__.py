@@ -25,6 +25,17 @@ ASGI and WSGI applications; :mod:`opngw.workflows` runs durable workflows.
 from __future__ import annotations
 
 from . import aio, workflows
+from ._caller_identity import (
+    CALLER_AUTHORIZATION_SCHEME,
+    CALLER_METADATA_KEY,
+    Caller,
+    CallerIdentity,
+    caller_authorization,
+    caller_token,
+    parse_caller_authorization,
+    parse_callers,
+    verify_caller,
+)
 from ._components import Component, component, components, parse_components
 from ._env import KINDS, BindingConfig, Env, Kind, from_env, parse_bindings, password_variable
 from ._errors import (
@@ -206,6 +217,8 @@ __version__ = "0.1.0"
 from . import objects  # needs __version__
 
 __all__ = [
+    "CALLER_AUTHORIZATION_SCHEME",
+    "CALLER_METADATA_KEY",
     "CLAIMS_SETTING",
     "EMAIL_PATH",
     "FIRST_PRIMARY",
@@ -232,6 +245,8 @@ __all__ = [
     "BrowserSession",
     "Bucket",
     "BusyError",
+    "Caller",
+    "CallerIdentity",
     "Component",
     "ConfigurationError",
     "ConnInfo",
@@ -374,6 +389,8 @@ __all__ = [
     "WrongKindError",
     "__version__",
     "aio",
+    "caller_authorization",
+    "caller_token",
     "claims_statement",
     "component",
     "components",
@@ -385,6 +402,8 @@ __all__ = [
     "is_invocation",
     "objects",
     "parse_bindings",
+    "parse_caller_authorization",
+    "parse_callers",
     "parse_components",
     "parse_connection_string",
     "parse_database_change",
@@ -393,6 +412,7 @@ __all__ = [
     "run_workflow_async",
     "to_int",
     "valid_instance_id",
+    "verify_caller",
     "verify_identity",
     "workflows",
 ]

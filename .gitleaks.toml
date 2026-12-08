@@ -3,5 +3,5 @@
 useDefault = true
 
 [allowlist]
-description = "X-Opngw-Identity test vectors: tokens signed with the public RFC 8032 test seed for a made-up audience"
-paths = ['''testdata/identity\.json$''']
+description = "Identity test vectors: X-Opngw-Identity tokens signed with the public RFC 8032 test seed for a made-up audience; caller tokens, keys and certificates of a test-only hierarchy (scripts/identity-vectors.sh)"
+paths = ['''testdata/identity\.json$''', '''testdata/identity/(api|pay|foreign)/tls\.key$''', '''testdata/identity/vectors\.json$''']

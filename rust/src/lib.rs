@@ -32,6 +32,8 @@ pub mod analytics_engine;
 pub mod body;
 pub mod browser;
 pub mod bucket;
+#[cfg(feature = "caller-identity")]
+pub mod caller_identity;
 mod components;
 pub mod database_change;
 #[cfg(feature = "dev")]
