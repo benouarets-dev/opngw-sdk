@@ -877,6 +877,25 @@ caller.component // "api"
 
 `new CallerIdentity({ dir, now, env })` takes another directory, clock or environment.
 
+Isolates (workerd) have no identity files: the runner gives each worker its identity as the text
+bindings `OPNGW_IDENTITY_CERT`, `OPNGW_IDENTITY_KEY` and `OPNGW_IDENTITY_CA`, and
+`isolateCallerToken(env, audience)` signs the same token with WebCrypto:
+
+```ts
+import { callerAuthorization, isolateCallerToken } from "@opngw/sdk"
+
+export default {
+  async fetch(request: Request, env: Env) {
+    const token = await isolateCallerToken(env, "pay")
+    return env.PAY.fetch("http://pay/charge", {
+      headers: { authorization: callerAuthorization(token) },
+    })
+  },
+}
+```
+
+Verifying caller tokens needs Node.js (`node:crypto`).
+
 ## Errors
 
 Every error is an `OpngwError` with `code` and `status`. The subclasses are

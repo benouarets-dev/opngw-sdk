@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   CallerIdentity,
+  isolateCallerToken,
   callerAuthorization,
   ConfigurationError,
   OpngwError,
@@ -158,5 +159,34 @@ describe("helpers", () => {
     for (const bad of ['{"version":2,"callers":[]}', "[", '{"callers":[1]}']) {
       expect(() => parseCallers(bad)).toThrow(ConfigurationError)
     }
+  })
+})
+
+describe("isolateCallerToken", () => {
+  const read = (dir: string, file: string) => readFileSync(join(root, dir, file), "utf8")
+  const caller = vectors.receiver === "pay" ? "api" : "pay"
+  const env = {
+    OPNGW_IDENTITY_CERT: read(caller, "tls.crt"),
+    OPNGW_IDENTITY_KEY: read(caller, "tls.key"),
+    OPNGW_IDENTITY_CA: read(caller, "ca.pem"),
+  }
+
+  it("signs with WebCrypto from the bindings, and the receiver accepts it", async () => {
+    const at = new Date(vectors.now * 1000)
+    const token = await isolateCallerToken(env, vectors.receiver, at)
+    const got = receiver().verify(token)
+    expect(got.id).toBe(
+      `spiffe://opngw/component/${vectors.application}/${vectors.environment}/${caller}`,
+    )
+  })
+
+  it("refuses without an identity or after its expiry", async () => {
+    await expect(isolateCallerToken({}, vectors.receiver)).rejects.toBeInstanceOf(
+      ConfigurationError,
+    )
+    await expect(
+      isolateCallerToken(env, vectors.receiver, new Date(8105961600 * 1000)),
+    ).rejects.toThrow(/expired/)
+    await expect(isolateCallerToken(env, "a/b")).rejects.toBeInstanceOf(ConfigurationError)
   })
 })

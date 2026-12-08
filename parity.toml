@@ -39,6 +39,15 @@ rs = { file = "rust/src/caller_identity.rs", symbols = ["CallerIdentity", "Calle
 cs = { file = "dotnet/src/Opngw.Sdk/CallerIdentity.cs", symbols = ["CallerIdentity", "CallerIdentity.Token", "CallerIdentity.Verify", "CallerIdentity.Id", "CallerIdentity.CallerToken", "CallerIdentity.VerifyCaller", "CallerIdentity.ParseCallers", "CallerIdentity.Authorization", "CallerIdentity.ParseAuthorization", "CallerIdentity.AuthorizationScheme", "CallerIdentity.MetadataKey", "CallerIdentityOptions", "CallerIdentityOptions.Dir", "CallerIdentityOptions.Now", "CallerIdentityOptions.Environment", "Caller"] }
 java = { files = ["java/sdk/src/main/java/com/opngw/sdk/CallerIdentity.java", "java/sdk/src/main/java/com/opngw/sdk/Caller.java"], symbols = ["CallerIdentity", "CallerIdentity.token", "CallerIdentity.verify", "CallerIdentity.id", "CallerIdentity.builder", "CallerIdentity.fromEnv", "CallerIdentity.Builder", "CallerIdentity.callerToken", "CallerIdentity.verifyCaller", "CallerIdentity.parseCallers", "CallerIdentity.authorization", "CallerIdentity.parseAuthorization", "CallerIdentity.AUTHORIZATION_SCHEME", "CallerIdentity.METADATA_KEY", "Caller"] }
 
+[features.isolate-caller-identity]
+description = "Caller tokens from an isolate (opngw ADR-0162 addendum 2026-12-08): sign with WebCrypto from the text bindings OPNGW_IDENTITY_CERT, OPNGW_IDENTITY_KEY, OPNGW_IDENTITY_CA; same token as CallerIdentity.token"
+ts = { file = "js/sdk/src/caller-identity-isolate.ts", symbols = ["isolateCallerToken", "IsolateIdentityEnv"] }
+go = { na = "isolates (workerd) run JavaScript only; this language signs from OPNGW_IDENTITY_DIR" }
+py = { na = "isolates (workerd) run JavaScript only; this language signs from OPNGW_IDENTITY_DIR" }
+rs = { na = "isolates (workerd) run JavaScript only; this language signs from OPNGW_IDENTITY_DIR" }
+cs = { na = "isolates (workerd) run JavaScript only; this language signs from OPNGW_IDENTITY_DIR" }
+java = { na = "isolates (workerd) run JavaScript only; this language signs from OPNGW_IDENTITY_DIR" }
+
 [features.parse-bindings]
 description = "OPNGW_BINDINGS parsed into binding configurations; names and kinds"
 ts = { file = "js/sdk/src/env.ts", symbols = ["parseBindings", "bindingNames", "BindingConfig"] }

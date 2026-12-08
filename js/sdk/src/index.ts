@@ -13,6 +13,7 @@ export {
   type Caller,
   type CallerIdentityOptions,
 } from "./caller-identity.js"
+export { isolateCallerToken, type IsolateIdentityEnv } from "./caller-identity-isolate.js"
 export {
   env,
   createEnv,
