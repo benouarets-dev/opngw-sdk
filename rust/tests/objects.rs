@@ -25,6 +25,8 @@ const BINDINGS: &str = r#"{"counters": {"kind": "durable_object", "class_name": 
 static ALARMS: AtomicU32 = AtomicU32::new(0);
 static SLOW_FAILS: Mutex<bool> = Mutex::new(false);
 static RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+/// Signalled once `block` holds the object, so the test does not guess with a sleep.
+static HELD: OnceLock<tokio::sync::Notify> = OnceLock::new();
 
 struct Counter {
     ctx: State,
@@ -61,6 +63,7 @@ impl DurableObject for Counter {
             "block" => {
                 self.ctx
                     .block_concurrency_while(async {
+                        HELD.get_or_init(tokio::sync::Notify::new).notify_one();
                         RELEASE
                             .get_or_init(tokio::sync::Notify::new)
                             .notified()
@@ -812,7 +815,12 @@ async fn block_concurrency_while_holds_events() {
             .await
         })
     };
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        HELD.get_or_init(tokio::sync::Notify::new).notified(),
+    )
+    .await
+    .expect("block holds the object");
     let event = {
         let h = h.clone();
         let base = base.clone();
