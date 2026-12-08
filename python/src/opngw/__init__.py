@@ -70,6 +70,7 @@ from ._errors import (
     WrongKindError,
 )
 from ._http import Body, Headers
+from ._mtls import MtlsMode, mtls_client_context, mtls_mode, mtls_server_context, peer_caller
 from ._rpcvalue import UNDEFINED, Undefined, decode_value, encode_value
 from ._websocket import forward_websocket
 from .analytics_engine import AnalyticsEngineDataset, DataPoint
@@ -302,6 +303,7 @@ __all__ = [
     "MessageNotFoundError",
     "Meta",
     "MethodNotAllowedError",
+    "MtlsMode",
     "NonRetryableError",
     "NotFoundError",
     "NotModifiedError",
@@ -400,6 +402,9 @@ __all__ = [
     "from_env",
     "identity_claims",
     "is_invocation",
+    "mtls_client_context",
+    "mtls_mode",
+    "mtls_server_context",
     "objects",
     "parse_bindings",
     "parse_caller_authorization",
@@ -408,6 +413,7 @@ __all__ = [
     "parse_connection_string",
     "parse_database_change",
     "password_variable",
+    "peer_caller",
     "run_workflow",
     "run_workflow_async",
     "to_int",

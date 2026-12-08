@@ -449,7 +449,7 @@ environment's private network, from one component to another, never from browser
 
 ```csharp
 var api = Components.Get("api"); // ConfigurationException if unknown
-var res = await http.GetAsync($"{api.Url}/health"); // http://api:8080/health
+var res = await http.GetAsync($"{api.Url}/health"); // http://api:8080/health (https:// when api.Tls)
 using var channel = GrpcChannel.ForAddress($"http://{Components.Get("rpc").Address}");
 var names = Components.FromEnvironment().Keys;
 ```
@@ -477,6 +477,35 @@ Console.WriteLine($"{caller.Component} of {caller.Application} in {caller.Enviro
 
 `new CallerIdentity(new CallerIdentityOptions { Dir, Now, Environment })` takes another directory,
 clock or variables, e.g. in tests.
+
+### mTLS
+
+With `components.<c>.mtls: optional | required` the component gets `OPNGW_MTLS` and its siblings
+see `Tls == true` and an `https://` URL in `OPNGW_COMPONENTS` (opngw ADR-0162 §3). The server
+presents `tls.crt` and accepts a client certificate only when its chain leads to `ca.pem` through
+the workload CA (a component) or the tenant mTLS CA (the tenant's gateways,
+`spiffe://opngw/gateway|edge/<node>`); `required` refuses a handshake without one. The client
+presents its own certificate and accepts the server only with a chain through the workload CA and
+the component's name among its DNS names. Options are made per handshake from the files as they
+are then, so a renewed certificate never drops an open connection. TLS session resumption is off
+(a resumed session carries no intermediate to check).
+
+```csharp
+// In pay: per handshake (SslStream; in Kestrel, TlsHandshakeCallbackOptions.OnConnection).
+await ssl.AuthenticateAsServerAsync(CallerIdentity.MtlsServerOptionsCallback(), null, ct);
+var peer = CallerIdentity.Peer(ssl.RemoteCertificate); // null, a gateway (IsGateway) or a component
+// (OPNGW_CALLERS applied: RejectedException "unauthorized" otherwise)
+
+// In api: HTTP/1.1 or HTTP/2; a gRPC channel takes the same handler.
+using var http = new HttpClient(CallerIdentity.MtlsHttpHandler("pay"));
+var res = await http.GetAsync($"{Components.Get("pay").Url}/v1/pay");
+using var channel = GrpcChannel.ForAddress(Components.Get("rpc").Url!,
+    new GrpcChannelOptions { HttpHandler = CallerIdentity.MtlsHttpHandler("rpc") });
+```
+
+`CallerIdentity.MtlsFromEnvironment()` reads `OPNGW_MTLS` (null when unset), and an instance offers
+`Mtls()`, `ServerOptions(mode)`, `ServerOptionsCallback(mode)`, `ClientOptions(component)` (for a
+raw `SslStream`), `HttpHandler(component)` and `PeerCaller(certificate)`.
 
 ## Errors
 

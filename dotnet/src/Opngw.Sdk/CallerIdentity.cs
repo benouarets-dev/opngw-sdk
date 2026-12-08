@@ -12,7 +12,18 @@ namespace Opngw.Sdk;
 /// <param name="Application">The application's id.</param>
 /// <param name="Environment">The environment's name.</param>
 /// <param name="Component">The component's name.</param>
-public sealed record Caller(string Id, string Application, string Environment, string Component);
+/// <remarks>A gateway of the tenant that connected over mTLS (<see cref="CallerIdentity.PeerCaller"/>)
+/// is a caller too: <see cref="IsGateway"/> is true, <see cref="Id"/> is
+/// <c>spiffe://opngw/gateway/&lt;node&gt;</c> or <c>spiffe://opngw/edge/&lt;node&gt;</c> and the other
+/// fields are empty.</remarks>
+public sealed record Caller(string Id, string Application, string Environment, string Component)
+{
+    /// <summary>Whether the caller is one of the tenant's gateways (a certificate of the tenant
+    /// mTLS CA with the URI <c>spiffe://opngw/gateway/&lt;node&gt;</c> or
+    /// <c>spiffe://opngw/edge/&lt;node&gt;</c>).</summary>
+    public bool IsGateway =>
+        Id.StartsWith("spiffe://opngw/gateway/", StringComparison.Ordinal) || Id.StartsWith("spiffe://opngw/edge/", StringComparison.Ordinal);
+}
 
 /// <summary>Options of a <see cref="CallerIdentity"/>; every one defaults to the environment.</summary>
 public sealed class CallerIdentityOptions
@@ -35,7 +46,7 @@ public sealed class CallerIdentityOptions
 /// identity, and the target verifies it against the installation root and its
 /// <c>OPNGW_CALLERS</c>. Re-reads the identity's files when they change and accepts a token
 /// once. Thread-safe.</summary>
-public sealed class CallerIdentity
+public sealed partial class CallerIdentity
 {
     /// <summary>The Authorization scheme of a caller token on HTTP:
     /// <c>Authorization: Opngw-Identity &lt;token&gt;</c>.</summary>
@@ -333,7 +344,7 @@ public sealed class CallerIdentity
                 throw Refused("no jti");
             }
             var patterns = ParseCallers(Lookup(CallersVariable)) ?? throw Refused(CallersVariable + " is not set");
-            if (!patterns.Any(p => p == caller.Id || (p.EndsWith('/') && caller.Id.StartsWith(p, StringComparison.Ordinal))))
+            if (!Admitted(patterns, caller.Id))
             {
                 throw Refused(caller.Id + " is not among the callers");
             }
@@ -356,6 +367,9 @@ public sealed class CallerIdentity
             return caller;
         }
     }
+
+    private static bool Admitted(IReadOnlyList<string> patterns, string id) =>
+        patterns.Any(p => p == id || (p.EndsWith('/') && id.StartsWith(p, StringComparison.Ordinal)));
 
     private string? Lookup(string name) =>
         _env is null ? System.Environment.GetEnvironmentVariable(name) : (_env.TryGetValue(name, out var v) ? v : null);
@@ -570,6 +584,7 @@ public sealed class CallerIdentity
         public required DateTimeOffset NotAfter { get; init; }
         public required bool IsCa { get; init; }
         public required List<string> Uris { get; init; }
+        public required List<string> DnsNames { get; init; }
         public required byte[] PublicKeyInfo { get; init; }
 
         public static Cert? Parse(byte[] der)
@@ -587,6 +602,7 @@ public sealed class CallerIdentity
                 using var x = new X509Certificate2(der);
                 var isCa = false;
                 var uris = new List<string>();
+                var dnsNames = new List<string>();
                 foreach (var ext in x.Extensions)
                 {
                     if (ext is X509BasicConstraintsExtension bc)
@@ -597,11 +613,16 @@ public sealed class CallerIdentity
                     {
                         var names = new AsnReader(ext.RawData, AsnEncodingRules.DER).ReadSequence();
                         var uriTag = new Asn1Tag(TagClass.ContextSpecific, 6);
+                        var dnsTag = new Asn1Tag(TagClass.ContextSpecific, 2);
                         while (names.HasData)
                         {
                             if (names.PeekTag() == uriTag)
                             {
                                 uris.Add(names.ReadCharacterString(UniversalTagNumber.IA5String, uriTag));
+                            }
+                            else if (names.PeekTag() == dnsTag)
+                            {
+                                dnsNames.Add(names.ReadCharacterString(UniversalTagNumber.IA5String, dnsTag));
                             }
                             else
                             {
@@ -623,6 +644,7 @@ public sealed class CallerIdentity
                     NotAfter = new DateTimeOffset(x.NotAfter.ToUniversalTime(), TimeSpan.Zero),
                     IsCa = isCa,
                     Uris = uris,
+                    DnsNames = dnsNames,
                     PublicKeyInfo = x.PublicKey.ExportSubjectPublicKeyInfo(),
                 };
             }

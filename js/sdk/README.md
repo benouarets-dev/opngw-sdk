@@ -877,6 +877,35 @@ caller.component // "api"
 
 `new CallerIdentity({ dir, now, env })` takes another directory, clock or environment.
 
+### mTLS
+
+A component with `components.<c>.mtls` gets `OPNGW_MTLS=optional|required` (opngw ADR-0162 §3);
+its siblings see `tls: true` and an `https://` URL in `component(name)`. The server presents its
+identity and accepts a client certificate only with a chain to `ca.pem` through the workload CA
+(a component) or through the tenant mTLS CA with `spiffe://opngw/gateway|edge/<node>` (the
+tenant's gateways); other peers are disconnected before any request is read. The client accepts
+only the named component. New handshakes use renewed files; established connections stay.
+
+```ts
+import * as https from "node:https"
+import { component, mtlsAgent, mtlsServerOptions, peerCaller, secureMtlsServer } from "@opngw/sdk"
+
+const server = secureMtlsServer(
+  https.createServer(mtlsServerOptions(), (req, res) => {
+    const caller = peerCaller(req.socket as import("node:tls").TLSSocket) // undefined without a certificate
+    res.end(caller?.isGateway ? "gateway" : caller?.component)
+  }),
+)
+
+// in api:
+https.get(`${component("pay").url}/charge`, { agent: mtlsAgent("pay") }, onResponse)
+```
+
+`mtlsClientOptions("pay")` are the options for `tls.connect` and `http2.connect`; gRPC
+(`@grpc/grpc-js`) takes them as `credentials.createSsl(ca, key, cert, { checkServerIdentity })`,
+undici's `fetch` as `new Agent({ connect: mtlsClientOptions("pay") })` (made again after a
+renewal).
+
 Isolates (workerd) have no identity files: the runner gives each worker its identity as the text
 bindings `OPNGW_IDENTITY_CERT`, `OPNGW_IDENTITY_KEY` and `OPNGW_IDENTITY_CA`, and
 `isolateCallerToken(env, audience)` signs the same token with WebCrypto:

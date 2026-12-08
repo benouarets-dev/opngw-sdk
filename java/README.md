@@ -580,7 +580,8 @@ assert i.status().equals("complete") && i.outputAs(Integer.class) == 42;
 
 The runner gives each container `OPNGW_COMPONENTS` (opngw ADR-0162 §1): the environment's other
 components by name, with host, port, protocol (`http`, `http2`, `grpc` or `tcp`) and, except for
-`tcp`, a base URL. A missing or empty variable means no components; a newer version of the
+`tcp`, a base URL; `tls()` is true when the component serves mTLS (its URL is then `https://`,
+see below). A missing or empty variable means no components; a newer version of the
 format or malformed JSON is a configuration error. The names resolve only inside the
 environment's private network, from one component to another, never from browsers.
 
@@ -614,6 +615,39 @@ System.out.println(caller.component() + " of " + caller.application());
 
 `CallerIdentity.builder().dir(…).clock(…).env(…).build()` takes another directory, clock or
 variables, e.g. in tests.
+
+### mTLS between components
+
+A component with `components.<c>.mtls` gets `OPNGW_MTLS=optional|required`
+(`CallerIdentity.mtls()`, empty when unset); its siblings see `tls()` set. The server presents its
+`tls.crt` and accepts a client certificate only when the chain leads to `ca.pem` through the
+workload CA (a component) or the tenant mTLS CA (a gateway, `spiffe://opngw/gateway|edge/<node>`).
+`optional` asks for a certificate, `required` refuses a handshake without one. The files are read
+again for each new handshake when they change, so a renewed certificate never drops a connection.
+The client presents its own certificate and accepts the server only with a chain through the
+workload CA and the component's name among its DNS names.
+
+```java
+// In pay (server): SSLContext plus the parameters of the mode, e.g. for the JDK's HttpsServer.
+MtlsMode mode = CallerIdentity.mtls().orElseThrow();
+SSLContext context = CallerIdentity.mtlsServerContext();
+server.setHttpsConfigurator(new HttpsConfigurator(context) {
+  @Override public void configure(HttpsParameters p) {
+    p.setSSLParameters(CallerIdentity.configureServer(context.getDefaultSSLParameters(), mode));
+  }
+});
+Optional<Caller> peer = CallerIdentity.mtlsPeerCaller(exchange.getSSLSession());
+// empty: no certificate; peer.get().isGateway(): a gateway; else a component in OPNGW_CALLERS
+
+// In api (client):
+HttpClient client = CallerIdentity.mtlsHttpClient("pay");
+client.send(HttpRequest.newBuilder(URI.create(Components.get("pay").url() + "/v1")).build(), …);
+```
+
+gRPC (grpc-java): use `mtlsClientContext("pay")` / `mtlsServerContext()` with a transport that
+takes an `SSLContext` (OkHttp, or Netty through a `JdkSslContext`); this SDK adds no gRPC
+dependency. A component not in `OPNGW_CALLERS` is a `RejectedException` (`unauthorized`) from
+`peerCaller`.
 
 ## Errors
 

@@ -49,6 +49,8 @@ pub mod images;
 pub mod invocations;
 pub mod kv;
 pub mod media;
+#[cfg(feature = "mtls")]
+pub mod mtls;
 #[cfg(feature = "objects")]
 pub mod objects;
 pub mod postgres;

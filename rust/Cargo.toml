@@ -35,6 +35,9 @@ identity = ["dep:ed25519-dalek"]
 # Caller tokens between an application's components (opngw ADR-0162, `opngw::caller_identity`):
 # ES256 and the X.509 chain to the installation root with ring.
 caller-identity = ["dep:ring"]
+# mTLS between an application's components (opngw ADR-0162 §3, `opngw::mtls`): rustls server and
+# client configurations from the component's identity, with ring.
+mtls = ["caller-identity", "dep:rustls"]
 
 [dependencies]
 bytes = "1"
@@ -54,6 +57,7 @@ tower-service = { version = "0.3", optional = true }
 rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std"], optional = true }
 ring = { version = "0.17.14", optional = true }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

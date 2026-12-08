@@ -16,7 +16,18 @@
  * Node.js only (files and `node:crypto`), loaded lazily so the SDK still runs in isolates.
  */
 import { decodeBase64, encodeBase64 } from "./base64.js"
+import type { ConnectionOptions, Server, TlsOptions, TLSSocket } from "node:tls"
+import type { Agent as HttpsAgent } from "node:https"
 import { ConfigurationError, RejectedError } from "./errors.js"
+import {
+  type MtlsMode,
+  clientTlsOptions,
+  httpsAgent,
+  identityMtlsMode,
+  identityPeerCaller,
+  secureServer,
+  serverTlsOptions,
+} from "./mtls.js"
 
 /** The `Authorization` scheme of a caller token on HTTP: `Authorization: Opngw-Identity <token>`. */
 export const CALLER_AUTHORIZATION_SCHEME = "Opngw-Identity"
@@ -41,6 +52,12 @@ export interface Caller {
   readonly environment: string
   /** The component's name. */
   readonly component: string
+  /**
+   * `true` for one of the tenant's gateways, as {@link CallerIdentity.peerCaller} returns it:
+   * `id` is `spiffe://opngw/gateway/<node>` or `spiffe://opngw/edge/<node>`, and `application`,
+   * `environment` and `component` are empty. Absent for components.
+   */
+  readonly isGateway?: boolean
 }
 
 /** Options of a {@link CallerIdentity}; every field defaults to the process environment. */
@@ -55,10 +72,13 @@ export interface CallerIdentityOptions {
 
 type Crypto = typeof import("node:crypto")
 type Fs = typeof import("node:fs")
-type X509 = import("node:crypto").X509Certificate
-type KeyObject = import("node:crypto").KeyObject
+/** @internal */
+export type X509 = import("node:crypto").X509Certificate
+/** @internal */
+export type KeyObject = import("node:crypto").KeyObject
 
-function builtin<T>(name: string): T {
+/** @internal */
+export function builtin<T>(name: string): T {
   const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
   const mod = proc?.getBuiltinModule?.(name)
   if (mod === undefined) {
@@ -67,7 +87,8 @@ function builtin<T>(name: string): T {
   return mod as T
 }
 
-function processEnv(): Record<string, string | undefined> {
+/** @internal */
+export function processEnv(): Record<string, string | undefined> {
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
   return proc?.env ?? {}
 }
@@ -140,7 +161,8 @@ export function parseCallers(text: string | undefined): string[] | undefined {
   return callers as string[]
 }
 
-function allowed(patterns: readonly string[], id: string): boolean {
+/** @internal */
+export function allowed(patterns: readonly string[], id: string): boolean {
   return patterns.some((p) => p === id || (p.endsWith("/") && id.startsWith(p)))
 }
 
@@ -161,21 +183,24 @@ function jsonSegment(text: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function pemBlocks(text: string, label: string): Uint8Array[] {
+/** @internal */
+export function pemBlocks(text: string, label: string): Uint8Array[] {
   const out: Uint8Array[] = []
   const re = new RegExp(`-----BEGIN ${label}-----([^-]+)-----END ${label}-----`, "g")
   for (const m of text.matchAll(re)) out.push(decodeBase64(m[1]!))
   return out
 }
 
-function commonName(cert: X509): string | undefined {
+/** @internal */
+export function commonName(cert: X509): string | undefined {
   for (const line of cert.subject.split("\n")) {
     if (line.startsWith("CN=")) return line.slice(3)
   }
   return undefined
 }
 
-function componentOf(cert: X509): Caller | undefined {
+/** @internal */
+export function componentOf(cert: X509): Caller | undefined {
   const found: Caller[] = []
   for (const entry of (cert.subjectAltName ?? "").split(", ")) {
     if (!entry.startsWith("URI:")) continue
@@ -187,11 +212,13 @@ function componentOf(cert: X509): Caller | undefined {
   return found.length === 1 ? found[0] : undefined
 }
 
-function validAt(cert: X509, nowMs: number, skewMs: number): boolean {
+/** @internal */
+export function validAt(cert: X509, nowMs: number, skewMs: number): boolean {
   return Date.parse(cert.validFrom) <= nowMs + skewMs && Date.parse(cert.validTo) >= nowMs - skewMs
 }
 
-interface Loaded {
+/** @internal */
+export interface Loaded {
   readonly leaf: X509
   readonly chain: readonly Uint8Array[]
   readonly key: KeyObject | undefined
@@ -202,12 +229,25 @@ interface Loaded {
 
 const FILES = ["tls.crt", "tls.key", "ca.pem"] as const
 
+/** @internal The identity's files as they are now (re-read when they changed). */
+export let loadIdentity: (identity: CallerIdentity) => Loaded
+/** @internal A variable of the identity's environment. */
+export let identityVar: (identity: CallerIdentity, name: string) => string | undefined
+/** @internal The identity's clock. */
+export let identityNow: (identity: CallerIdentity) => Date
+
 /**
  * Signs and verifies caller tokens with the component's identity. It re-reads the identity's
  * files when they change, and remembers the tokens it accepted until they expire, so a token
  * is accepted once.
  */
 export class CallerIdentity {
+  static {
+    loadIdentity = (identity) => identity.#load()
+    identityVar = (identity, name) => identity.#var(name)
+    identityNow = (identity) => identity.#now()
+  }
+
   readonly #dir: string
   readonly #now: () => Date
   readonly #env: Readonly<Record<string, string | undefined>> | undefined
@@ -291,6 +331,61 @@ export class CallerIdentity {
       )
     }
     return { leaf, chain, key, keyError, roots, own }
+  }
+
+  /** `OPNGW_MTLS` as this identity's environment has it; see {@link mtlsMode}. */
+  mtlsMode(): MtlsMode | undefined {
+    return identityMtlsMode(this)
+  }
+
+  /**
+   * Server options (TLS 1.2 or newer) for `tls.createServer`, `https.createServer` or
+   * `http2.createSecureServer`: they present `tls.crt` and `tls.key`, ask for a client certificate
+   * (`optional`) or require one (`required`), and pick the files as they are now for every
+   * handshake that names a server. Pass the server to {@link secureServer}, which refuses client
+   * certificates that lead to `ca.pem` neither through the workload CA (a component) nor through
+   * the tenant mTLS CA (a gateway) and serves a renewed certificate to clients without SNI too.
+   */
+  serverTlsOptions(mode: MtlsMode): TlsOptions {
+    return serverTlsOptions(this, mode)
+  }
+
+  /**
+   * Completes a server made with {@link serverTlsOptions}: closes connections whose client
+   * certificate is not a component's or a gateway's before any request is read, and switches to
+   * renewed files for new connections; established ones keep working. Returns `server`.
+   */
+  secureServer<S extends Server>(server: S): S {
+    return secureServer(this, server)
+  }
+
+  /**
+   * Who is on the other end of a connection of a {@link secureServer} (`req.socket` of an
+   * HTTPS request): `undefined` without a client certificate; a gateway (`isGateway: true`); or a
+   * component, admitted by `OPNGW_CALLERS` as in {@link verify}. A component not among the
+   * callers is a {@link RejectedError} `unauthorized`.
+   */
+  peerCaller(socket: TLSSocket): Caller | undefined {
+    return identityPeerCaller(this, socket)
+  }
+
+  /**
+   * Options for `tls.connect`, `https.request` or `http2.connect` to the sibling component of
+   * that name: they present `tls.crt`, trust only `ca.pem` and accept the server only with a chain
+   * through the workload CA and the component's name among its DNS names. The files are read
+   * when they are made; make new options (or use {@link httpsAgent}) for new connections.
+   */
+  clientTlsOptions(component: string): ConnectionOptions {
+    return clientTlsOptions(this, component)
+  }
+
+  /**
+   * An `https.Agent` for the sibling component of that name, e.g.
+   * `https.get(`${component("pay").url}/v1`, { agent })`; every new connection uses
+   * {@link clientTlsOptions} as the files are then.
+   */
+  httpsAgent(component: string): HttpsAgent {
+    return httpsAgent(this, component)
   }
 
   /** This component's own SPIFFE ID, from `tls.crt`. */
@@ -450,7 +545,8 @@ export class CallerIdentity {
   }
 }
 
-function safeVerify(cert: X509, key: KeyObject): boolean {
+/** @internal */
+export function safeVerify(cert: X509, key: KeyObject): boolean {
   try {
     return cert.verify(key)
   } catch {

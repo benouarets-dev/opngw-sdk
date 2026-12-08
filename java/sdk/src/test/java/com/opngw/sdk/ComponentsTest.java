@@ -1,6 +1,7 @@
 package com.opngw.sdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -17,7 +18,7 @@ class ComponentsTest {
           + "\"api\": {\"host\": \"api\", \"port\": 8080, \"protocol\": \"http\","
           + " \"url\": \"http://api:8080\", \"weight\": 3},"
           + "\"rpc\": {\"host\": \"rpc\", \"port\": 9090, \"protocol\": \"grpc\","
-          + " \"url\": \"http://rpc:9090\"},"
+          + " \"url\": \"https://rpc:9090\", \"tls\": true},"
           + "\"cache\": {\"host\": \"cache\", \"port\": 6379, \"protocol\": \"tcp\"}}}";
 
   @Test
@@ -25,7 +26,9 @@ class ComponentsTest {
     Map<String, Component> all = Components.parse(EXAMPLE);
     assertEquals(3, all.size());
     assertEquals(new Component("api", 8080, "http", "http://api:8080"), all.get("api"));
-    assertEquals(new Component("rpc", 9090, "grpc", "http://rpc:9090"), all.get("rpc"));
+    assertEquals(new Component("rpc", 9090, "grpc", "https://rpc:9090", true), all.get("rpc"));
+    assertTrue(all.get("rpc").tls());
+    assertFalse(all.get("api").tls());
     assertEquals(new Component("cache", 6379, "tcp", null), all.get("cache"));
     assertEquals("rpc:9090", all.get("rpc").address());
     assertNull(all.get("cache").url());

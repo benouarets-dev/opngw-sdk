@@ -238,6 +238,38 @@ println!("{} of {} in {}", caller.component, caller.application, caller.environm
 
 `CallerIdentity::builder()` takes another directory, clock or environment (tests).
 
+### mTLS
+
+With the feature `mtls` (rustls with ring), a component with `components.<c>.mtls` serves TLS
+with its identity and checks client certificates (opngw ADR-0162 §3). `OPNGW_MTLS` is `optional`
+or `required`; its siblings see `"tls": true` and an `https://` URL in `OPNGW_COMPONENTS`
+(`Component::tls`). A client certificate is accepted only with a chain to `ca.pem` through the
+workload CA (a component) or the tenant mTLS CA (the tenant's gateways). The files are read again
+for every new handshake when they change, so renewals keep established connections.
+
+```rust
+use opngw::mtls::{mtls_client_config, mtls_mode, mtls_server_config, peer_caller};
+
+// Server: a rustls::ServerConfig for tokio-rustls, axum-server or hyper (set alpn_protocols for h2).
+if mtls_mode()?.is_some() {
+    let config = mtls_server_config()?;
+    // After the handshake, with the connection's peer_certificates():
+    match peer_caller(certs)? {
+        None => {}                                  // no client certificate (optional)
+        Some(peer) if peer.is_gateway() => {}       // spiffe://opngw/gateway|edge/<node>
+        Some(peer) => println!("{}", peer.component), // admitted by OPNGW_CALLERS
+    }
+}
+
+// Client: a rustls::ClientConfig that accepts only the component "pay" (ALPN h2, http/1.1).
+let config = mtls_client_config("pay")?;
+```
+
+`CallerIdentity::server_config(mode)`, `client_config(name)` and `peer_caller(certs)` do the same
+for an `Arc<CallerIdentity>` of their own. gRPC (tonic): serve on a listener wrapped by
+`tokio_rustls::TlsAcceptor` with the server configuration, and connect a channel through a
+connector wrapping `tokio_rustls::TlsConnector` with the client configuration.
+
 ## Notes
 
 - **Errors** are `opngw::Error` with `kind()` (`ErrorKind::ObjectNotFound`, `KeyNotFound`,
@@ -298,6 +330,8 @@ println!("{} of {} in {}", caller.component, caller.application, caller.environm
 | `serde`, `serde_json` | the RPC's JSON, typed rows, workflow outputs |
 | `tower-layer`, `tower-service` (feature `tower`) | the invocations layer |
 | `hyper-rustls` (feature `rustls`) | https with rustls and ring, no OpenSSL |
+| `ring` (features `caller-identity`, `mtls`) | ES256 caller tokens and the identity's X.509 chain |
+| `rustls` (`ring`, feature `mtls`) | the mTLS server and client configurations |
 | `rusqlite` (`bundled`, features `objects`, `dev`) | Durable Object storage; the dev runtime's state |
 | `hyper` `server`, `tokio` `macros` (feature `dev`) | the dev runtime's bindings RPC server |
 

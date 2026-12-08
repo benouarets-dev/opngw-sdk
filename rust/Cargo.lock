@@ -497,6 +497,7 @@ dependencies = [
  "pin-project-lite",
  "ring",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",

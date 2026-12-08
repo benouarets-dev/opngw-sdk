@@ -238,6 +238,27 @@ token = opngw.parse_caller_authorization(request.headers.get("authorization", ""
 caller = opngw.verify_caller(token or "")  # Caller(id, application, environment, component)
 ```
 
+### mTLS
+
+A component with `components.<c>.mtls` gets `OPNGW_MTLS=optional|required` (opngw ADR-0162 §3);
+its siblings see `"tls": true` and an `https://` URL (`Component.tls`). `mtls_server_context()`
+is an `ssl.SSLContext` that presents the identity and accepts a client certificate only with a
+chain to `ca.pem` through the workload CA (a component) or through the tenant mTLS CA with
+`spiffe://opngw/gateway|edge/<node>` (the tenant's gateways); other peers are disconnected right
+after the handshake. `mtls_client_context("pay")` presents the caller's certificate and accepts
+only the component `pay`. Both re-read the files for new connections when they change, so a
+renewal keeps established connections.
+
+```python
+context = opngw.mtls_server_context()  # e.g. uvicorn.run(app, ssl=...) or asyncio servers
+caller = opngw.peer_caller(ssl_object)  # None without a certificate; caller.is_gateway
+
+httpx.get(f"{opngw.component('pay').url}/charge", verify=opngw.mtls_client_context("pay"))
+```
+
+gRPC (grpcio) takes PEM bytes: `grpc.ssl_channel_credentials(ca, key, chain)` with the channel
+option `("grpc.ssl_target_name_override", "pay")`.
+
 ## Errors
 
 Every error is an `opngw.OpngwError` with `code`, `message`, `status` and `binding`; its class

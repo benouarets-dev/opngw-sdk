@@ -32,7 +32,10 @@ class Component:
     protocol: str
     """``http``, ``http2``, ``grpc`` or ``tcp``."""
     url: str | None = None
-    """Base URL (``http://api:8080``); ``None`` for ``tcp``."""
+    """Base URL (``http://api:8080``, ``https://api:8080`` with TLS); ``None`` for ``tcp``."""
+    tls: bool = False
+    """Whether the component serves mTLS (``components.<c>.mtls``, opngw ADR-0162 §3): call it
+    with :func:`opngw.mtls_client_context`."""
 
     @property
     def address(self) -> str:
@@ -57,7 +60,10 @@ def _entry(name: str, value: Any) -> Component:
         raise _invalid(f"component {name} has no protocol")
     if url is not None and not isinstance(url, str):
         raise _invalid(f"component {name} has a url that is not a string")
-    return Component(host=host, port=port, protocol=protocol, url=url or None)
+    tls = value.get("tls")
+    if tls is not None and not isinstance(tls, bool):
+        raise _invalid(f"component {name} has a tls that is not a boolean")
+    return Component(host=host, port=port, protocol=protocol, url=url or None, tls=tls is True)
 
 
 def parse_components(text: str | None) -> dict[str, Component]:

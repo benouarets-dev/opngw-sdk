@@ -9,15 +9,19 @@ namespace Opngw.Sdk;
 /// <param name="Host">Host name inside the private network, e.g. <c>api</c>.</param>
 /// <param name="Port">Port the component listens on.</param>
 /// <param name="Protocol"><c>http</c>, <c>http2</c>, <c>grpc</c> or <c>tcp</c>.</param>
-/// <param name="Url">Base URL (<c>http://api:8080</c>); <c>null</c> for <c>tcp</c>.</param>
-public sealed record ComponentInfo(string Host, int Port, string Protocol, string? Url)
+/// <param name="Url">Base URL (<c>http://api:8080</c>, <c>https://api:8080</c> with TLS);
+/// <c>null</c> for <c>tcp</c>.</param>
+/// <param name="Tls">Whether the component serves mTLS (<c>components.&lt;c&gt;.mtls</c>, opngw
+/// ADR-0162 §3): call it with <see cref="CallerIdentity.MtlsHttpHandler"/> or
+/// <see cref="CallerIdentity.MtlsClientOptions"/>.</param>
+public sealed record ComponentInfo(string Host, int Port, string Protocol, string? Url, bool Tls = false)
 {
     /// <summary><c>host:port</c>, e.g. the target of a gRPC channel.</summary>
     public string Address => string.Create(CultureInfo.InvariantCulture, $"{Host}:{Port}");
 }
 
 /// <summary>Component discovery from <c>OPNGW_COMPONENTS</c> (opngw ADR-0162 §1):
-/// <c>{"version": 1, "components": {"&lt;name&gt;": {"host", "port", "protocol", "url"}}}</c>.</summary>
+/// <c>{"version": 1, "components": {"&lt;name&gt;": {"host", "port", "protocol", "url", "tls"}}}</c>.</summary>
 public static class Components
 {
     /// <summary>The variable the runner sets.</summary>
@@ -130,6 +134,15 @@ public static class Components
             }
             url = u.GetString();
         }
-        return new ComponentInfo(host, port, protocol, string.IsNullOrEmpty(url) ? null : url);
+        var tls = false;
+        if (value.TryGetProperty("tls", out var t) && t.ValueKind != JsonValueKind.Null)
+        {
+            if (t.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw Invalid($"component {name} has a tls that is not a boolean");
+            }
+            tls = t.GetBoolean();
+        }
+        return new ComponentInfo(host, port, protocol, string.IsNullOrEmpty(url) ? null : url, tls);
     }
 }

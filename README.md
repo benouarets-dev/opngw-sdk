@@ -415,6 +415,34 @@ log.Println(caller.Component)            // api
 `opngw.NewCallerIdentity(opngw.CallerIdentityOptions{Dir: …, Now: …, LookupEnv: …})` takes
 another directory, clock or environment, e.g. in tests.
 
+### mTLS
+
+A component with `components.<c>.mtls` gets `OPNGW_MTLS=optional|required` (opngw ADR-0162 §3);
+its siblings see `"tls": true` and an `https://` URL in `OPNGW_COMPONENTS` (`Component.TLS`).
+The server presents its identity and accepts a client certificate only with a chain to `ca.pem`
+through the workload CA (a component) or through the tenant mTLS CA with
+`spiffe://opngw/gateway|edge/<node>` (the tenant's gateways); `required` refuses a handshake
+without one. The client checks the server's chain through the workload CA and its name. Both
+re-read the files for every new handshake when they change, so a renewal keeps established
+connections.
+
+```go
+cfg, err := opngw.MTLSServerConfig() // *tls.Config from OPNGW_IDENTITY_DIR and OPNGW_MTLS
+srv := &http.Server{Addr: ":8443", TLSConfig: cfg, Handler: h}
+go srv.ListenAndServeTLS("", "")
+
+// in the handler:
+peer, err := opngw.PeerCaller(r.TLS) // nil without a certificate; peer.IsGateway(); else OPNGW_CALLERS applies
+
+// in api:
+pay, _ := opngw.LookupComponent("pay")
+client, err := opngw.MTLSHTTPClient("pay") // or opngw.MTLSClientConfig("pay") for a *tls.Config
+res, err := client.Get(pay.URL + "/charge")
+```
+
+gRPC: `grpc.Creds(credentials.NewTLS(cfg))` on the server and
+`grpc.WithTransportCredentials(credentials.NewTLS(clientCfg))` on the client.
+
 ## Layout
 
 ```

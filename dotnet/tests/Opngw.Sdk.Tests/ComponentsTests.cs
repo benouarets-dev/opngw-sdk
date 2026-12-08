@@ -5,7 +5,7 @@ public class ComponentsTests
     private const string Example = """
         {"version": 1, "extra": true, "components": {
           "api": {"host": "api", "port": 8080, "protocol": "http", "url": "http://api:8080", "weight": 3},
-          "rpc": {"host": "rpc", "port": 9090, "protocol": "grpc", "url": "http://rpc:9090"},
+          "rpc": {"host": "rpc", "port": 9090, "protocol": "grpc", "url": "https://rpc:9090", "tls": true},
           "cache": {"host": "cache", "port": 6379, "protocol": "tcp"}}}
         """;
 
@@ -15,7 +15,8 @@ public class ComponentsTests
         var all = Components.Parse(Example);
         Assert.Equal(3, all.Count);
         Assert.Equal(new ComponentInfo("api", 8080, "http", "http://api:8080"), all["api"]);
-        Assert.Equal(new ComponentInfo("rpc", 9090, "grpc", "http://rpc:9090"), all["rpc"]);
+        Assert.Equal(new ComponentInfo("rpc", 9090, "grpc", "https://rpc:9090", Tls: true), all["rpc"]);
+        Assert.False(all["api"].Tls);
         Assert.Equal(new ComponentInfo("cache", 6379, "tcp", null), all["cache"]);
         Assert.Equal("rpc:9090", all["rpc"].Address);
     }

@@ -26,12 +26,14 @@ import json
 import os
 import re
 import secrets
+import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from . import _mtls
 from ._errors import ConfigurationError, RejectedError
 
 __all__ = [
@@ -73,6 +75,13 @@ class Caller:
     """The environment's name."""
     component: str
     """The component's name."""
+
+    @property
+    def is_gateway(self) -> bool:
+        """Whether this is one of the tenant's gateways, as :meth:`CallerIdentity.peer_caller`
+        returns it: ``id`` is ``spiffe://opngw/gateway/<node>`` or ``spiffe://opngw/edge/<node>``,
+        and ``application``, ``environment`` and ``component`` are empty."""
+        return self.id.startswith(("spiffe://opngw/gateway/", "spiffe://opngw/edge/"))
 
 
 def _refused(reason: str) -> RejectedError:
@@ -747,6 +756,43 @@ class CallerIdentity:
         """This component's own SPIFFE ID, from ``tls.crt``."""
         with self._lock:
             return self._load().caller.id
+
+    def mtls_mode(self) -> _mtls.MtlsMode | None:
+        """``OPNGW_MTLS`` as this identity's environment has it; see :func:`opngw.mtls_mode`."""
+        return _mtls.mode_of(self._environ.get("OPNGW_MTLS"))
+
+    def server_context(self, mode: _mtls.MtlsMode) -> ssl.SSLContext:
+        """A server :class:`ssl.SSLContext` (TLS 1.2 or newer) for mTLS (opngw ADR-0162 §3).
+
+        It presents ``tls.crt`` and ``tls.key``, asks for a client certificate (``optional``) or
+        requires one (``required``), and accepts one only when its chain leads to ``ca.pem``
+        through the workload CA (a component) or through the tenant mTLS CA with
+        ``spiffe://opngw/gateway|edge/<node>`` (a gateway); other peers are disconnected right
+        after the handshake, before any data. Every new connection uses the files as they are
+        then. Learn who called with :meth:`peer_caller`.
+        """
+        return _mtls.server_context(self, mode)
+
+    def client_context(self, component: str) -> ssl.SSLContext:
+        """A client :class:`ssl.SSLContext` for the sibling component of that name.
+
+        It presents ``tls.crt`` (re-read for new connections when it changes), trusts only
+        ``ca.pem``, checks the server's name against ``component`` whatever host the
+        connection was made to, and accepts only a server certificate of the workload CA. Use
+        it with ``httpx`` (``verify=``), ``urllib`` (``context=``) or
+        :func:`asyncio.open_connection` (``ssl=``); ALPN offers ``h2`` and ``http/1.1``.
+        """
+        return _mtls.client_context(self, component)
+
+    def peer_caller(self, conn: ssl.SSLSocket | ssl.SSLObject) -> Caller | None:
+        """Who is on the other end of a connection of :meth:`server_context`.
+
+        ``None`` without a client certificate; a gateway (:attr:`Caller.is_gateway`); or a
+        component, admitted by ``OPNGW_CALLERS`` as in :meth:`verify`. A component that is not
+        among the callers raises :class:`RejectedError` (code ``unauthorized``). With asyncio,
+        pass ``transport.get_extra_info("ssl_object")``.
+        """
+        return _mtls.peer(self, conn)
 
     def _audience(self, audience: str, own: Caller) -> str:
         if audience.startswith("spiffe://"):

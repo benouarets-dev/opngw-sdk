@@ -10,6 +10,7 @@ import com.opngw.sdk.json.JsonString;
 import com.opngw.sdk.json.JsonValue;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,10 +34,16 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSession;
 
 /**
  * Caller tokens between the components of an application (opngw ADR-0162, addendum 2026-12-08): a
@@ -49,6 +56,12 @@ import java.util.regex.Pattern;
  * request.header("Authorization", CallerIdentity.authorization(CallerIdentity.callerToken("pay")));
  * Caller caller = CallerIdentity.verifyCaller(CallerIdentity.parseAuthorization(header));
  * }</pre>
+ *
+ * <p>The same identity serves mTLS between components (opngw ADR-0162 §3): with {@code OPNGW_MTLS}
+ * set ({@link #mtlsMode()}), {@link #serverContext()} and {@link #configureServer(SSLParameters,
+ * MtlsMode)} make the server, {@link #peerCaller(SSLSession)} names the caller, and {@link
+ * #httpClient(String)} or {@link #clientContext(String)} call a sibling whose {@link
+ * Component#tls()} is set.
  */
 public final class CallerIdentity {
   /** The Authorization scheme of a caller token on HTTP: {@code Opngw-Identity <token>}. */
@@ -60,6 +73,8 @@ public final class CallerIdentity {
   private static final String CALLERS_VARIABLE = "OPNGW_CALLERS";
   private static final String ID_PREFIX = "spiffe://opngw/component/";
   private static final String WORKLOAD_CA_NAME = "opngw workload CA";
+  private static final String MTLS_VARIABLE = "OPNGW_MTLS";
+  private static final String TENANT_MTLS_PREFIX = "opngw tenant mtls";
   private static final long LIFETIME = 300;
   private static final long SKEW = 60;
   private static final int REPLAY_CAPACITY = 100_000;
@@ -75,6 +90,7 @@ public final class CallerIdentity {
   private final Map<String, Long> seen = new HashMap<>();
   private List<String> stamp;
   private Loaded loaded;
+  private long generation;
 
   private CallerIdentity(Builder b) {
     this.clock = b.clock != null ? b.clock : Clock.systemUTC();
@@ -417,14 +433,7 @@ public final class CallerIdentity {
       if (patterns == null) {
         throw refused(CALLERS_VARIABLE + " is not set");
       }
-      boolean allowed = false;
-      for (String p : patterns) {
-        if (p.equals(caller.id()) || (p.endsWith("/") && caller.id().startsWith(p))) {
-          allowed = true;
-          break;
-        }
-      }
-      if (!allowed) {
+      if (!allowed(patterns, caller.id())) {
         throw refused(caller.id() + " is not among the callers");
       }
       Long forget = seen.get(jti);
@@ -440,6 +449,303 @@ public final class CallerIdentity {
       seen.put(jti, exp + SKEW);
       return caller;
     }
+  }
+
+  private static boolean allowed(List<String> patterns, String id) {
+    for (String p : patterns) {
+      if (p.equals(id) || (p.endsWith("/") && id.startsWith(p))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // ---- mTLS between components (opngw ADR-0162 §3, addendum 2026-12-08) ----
+
+  /**
+   * {@code OPNGW_MTLS} with the shared instance's environment; see {@link #mtlsMode()}.
+   *
+   * @return the mode, empty when unset
+   * @throws ConfigurationException (code {@code invalid}) for any other value
+   */
+  public static Optional<MtlsMode> mtls() {
+    return Shared.INSTANCE.mtlsMode();
+  }
+
+  /**
+   * {@link #serverContext()} of the identity in {@code OPNGW_IDENTITY_DIR} (one shared instance).
+   *
+   * @return the server context
+   */
+  public static SSLContext mtlsServerContext() {
+    return Shared.INSTANCE.serverContext();
+  }
+
+  /**
+   * {@link #clientContext(String)} of the identity in {@code OPNGW_IDENTITY_DIR} (one shared
+   * instance).
+   *
+   * @param component the sibling component's name
+   * @return the client context
+   */
+  public static SSLContext mtlsClientContext(String component) {
+    return Shared.INSTANCE.clientContext(component);
+  }
+
+  /**
+   * {@link #httpClient(String)} of the identity in {@code OPNGW_IDENTITY_DIR} (one shared
+   * instance).
+   *
+   * @param component the sibling component's name
+   * @return the HTTP client
+   */
+  public static HttpClient mtlsHttpClient(String component) {
+    return Shared.INSTANCE.httpClient(component);
+  }
+
+  /**
+   * {@link #peerCaller(SSLSession)} of the identity in {@code OPNGW_IDENTITY_DIR} (one shared
+   * instance).
+   *
+   * @param session the server side's session of the connection
+   * @return the caller, empty without a client certificate
+   */
+  public static Optional<Caller> mtlsPeerCaller(SSLSession session) {
+    return Shared.INSTANCE.peerCaller(session);
+  }
+
+  /**
+   * {@code OPNGW_MTLS}: {@code optional} or {@code required} when this component serves mTLS
+   * ({@code components.<c>.mtls}).
+   *
+   * @return the mode, empty when unset (plain HTTP)
+   * @throws ConfigurationException (code {@code invalid}) for any other value
+   */
+  public Optional<MtlsMode> mtlsMode() {
+    String v = lookup(MTLS_VARIABLE);
+    String text = v == null ? "" : v.strip();
+    return switch (text) {
+      case "" -> Optional.empty();
+      case "optional" -> Optional.of(MtlsMode.OPTIONAL);
+      case "required" -> Optional.of(MtlsMode.REQUIRED);
+      default ->
+          throw new ConfigurationException(
+              "invalid", MTLS_VARIABLE + ": must be optional or required, not " + v, 0, null);
+    };
+  }
+
+  /**
+   * Sets the server side's parameters for {@code mode}: TLS 1.3 and 1.2, a client certificate asked
+   * for ({@link MtlsMode#OPTIONAL}) or required ({@link MtlsMode#REQUIRED}). Apply them to every
+   * {@code SSLServerSocket} or server {@code SSLEngine} of {@link #serverContext()}.
+   *
+   * @param params the parameters to change, e.g. {@code engine.getSSLParameters()}
+   * @param mode the mode
+   * @return {@code params}
+   */
+  public static SSLParameters configureServer(SSLParameters params, MtlsMode mode) {
+    Objects.requireNonNull(mode, "mode");
+    params.setProtocols(new String[] {"TLSv1.3", "TLSv1.2"});
+    if (mode == MtlsMode.REQUIRED) {
+      params.setNeedClientAuth(true);
+    } else {
+      params.setWantClientAuth(true);
+    }
+    return params;
+  }
+
+  /**
+   * A server context that presents {@code tls.crt} and {@code tls.key} and accepts a client
+   * certificate only when its chain leads to {@code ca.pem} through the workload CA (a component,
+   * with its SPIFFE ID) or through the tenant mTLS CA (a gateway, with {@code
+   * spiffe://opngw/gateway|edge/<node>}). Every new handshake uses the files as they are then, so a
+   * renewed certificate takes effect without touching established connections. Whether a client
+   * certificate is asked for or required is set by {@link #configureServer(SSLParameters,
+   * MtlsMode)}; {@link #peerCaller(SSLSession)} tells who called. gRPC (grpc-java): pass the
+   * context to Netty through {@code GrpcSslContexts}' {@code JdkSslContext} or to an OkHttp/Netty
+   * server builder that takes an {@code SSLContext}; no gRPC dependency is needed here.
+   *
+   * @return the server context
+   * @throws ConfigurationException (code {@code identity_unavailable}) when the identity cannot be
+   *     read
+   */
+  public SSLContext serverContext() {
+    return Mtls.context(this, null);
+  }
+
+  /**
+   * A client context for the sibling component of that name: presents {@code tls.crt} and {@code
+   * tls.key} (re-read for new connections when they change), trusts only {@code ca.pem} and accepts
+   * the server only with a chain through the workload CA and the component's name among its DNS
+   * names. For gRPC (grpc-java), hand it to the channel builder's TLS settings (for Netty wrap it
+   * in a {@code JdkSslContext}).
+   *
+   * @param component the sibling component's name
+   * @return the client context
+   * @throws ConfigurationException (code {@code identity_unavailable}) when the identity cannot be
+   *     read
+   */
+  public SSLContext clientContext(String component) {
+    if (component == null || component.isEmpty()) {
+      throw new ConfigurationException("invalid", "mtls: the component name is empty", 0, null);
+    }
+    return Mtls.context(this, component);
+  }
+
+  /**
+   * An HTTP client that calls the sibling component of that name over mTLS, e.g. {@code
+   * client.send(HttpRequest.newBuilder(URI.create(Components.get("pay").url() + "/v1")).build(),
+   * ...)}; the component's URL is {@code https://} when its {@link Component#tls()} is set.
+   *
+   * @param component the sibling component's name
+   * @return the HTTP client
+   */
+  public HttpClient httpClient(String component) {
+    SSLContext context = clientContext(component);
+    SSLParameters params = new SSLParameters();
+    params.setProtocols(new String[] {"TLSv1.3", "TLSv1.2"});
+    return HttpClient.newBuilder().sslContext(context).sslParameters(params).build();
+  }
+
+  /**
+   * Who is on the other end of a connection the {@link #serverContext()} accepted: empty without a
+   * client certificate; a gateway ({@link Caller#isGateway()}); or a component, admitted by {@code
+   * OPNGW_CALLERS} as in {@link #verify(String)}.
+   *
+   * @param session the server side's session ({@code SSLSocket.getSession()}, {@code
+   *     SSLEngine.getSession()})
+   * @return the caller, empty without a client certificate
+   * @throws RejectedException (code {@code unauthorized}) for a component not among the callers and
+   *     a certificate the server context would not accept
+   */
+  public Optional<Caller> peerCaller(SSLSession session) {
+    if (session == null) {
+      return Optional.empty();
+    }
+    java.security.cert.Certificate[] peer;
+    try {
+      peer = session.getPeerCertificates();
+    } catch (SSLPeerUnverifiedException e) {
+      return Optional.empty();
+    }
+    if (peer == null || peer.length == 0) {
+      return Optional.empty();
+    }
+    X509Certificate[] chain = new X509Certificate[peer.length];
+    for (int i = 0; i < peer.length; i++) {
+      if (!(peer[i] instanceof X509Certificate x)) {
+        throw mtlsRefused("the peer's certificate is not X.509");
+      }
+      chain[i] = x;
+    }
+    Caller caller = checkPeer(chain, true, null);
+    if (caller.isGateway()) {
+      return Optional.of(caller);
+    }
+    List<String> patterns = parseCallers(lookup(CALLERS_VARIABLE));
+    if (patterns == null) {
+      throw mtlsRefused(CALLERS_VARIABLE + " is not set");
+    }
+    if (!allowed(patterns, caller.id())) {
+      throw mtlsRefused(caller.id() + " is not among the callers");
+    }
+    return Optional.of(caller);
+  }
+
+  /** The identity as it is now, with its key; for the key manager. */
+  synchronized Loaded snapshot() {
+    Loaded id = load();
+    if (id.key == null) {
+      throw id.keyError;
+    }
+    return id;
+  }
+
+  /**
+   * Checks a presented chain (leaf first, then its intermediate) against {@code ca.pem}: a
+   * component through the workload CA; with {@code client}, also a gateway through the tenant mTLS
+   * CA; with a server name, the leaf must carry it as a DNS name.
+   */
+  Caller checkPeer(X509Certificate[] chain, boolean client, String serverName) {
+    if (chain == null || chain.length < 2) {
+      throw mtlsRefused("the peer must present its certificate and the intermediate");
+    }
+    X509Certificate leaf = chain[0];
+    X509Certificate inter = chain[1];
+    Loaded id;
+    synchronized (this) {
+      id = load();
+    }
+    if (inter.getBasicConstraints() < 0) {
+      throw mtlsRefused("the intermediate is no CA");
+    }
+    boolean trusted = false;
+    for (X509Certificate root : id.roots) {
+      if (sameName(inter, root) && signedBy(inter, root.getPublicKey())) {
+        trusted = true;
+        break;
+      }
+    }
+    if (!trusted) {
+      throw mtlsRefused("the chain does not lead to the installation root");
+    }
+    if (!sameName(leaf, inter) || !signedBy(leaf, inter.getPublicKey())) {
+      throw mtlsRefused("the certificate is not signed by the intermediate");
+    }
+    Instant now = clock.instant();
+    for (X509Certificate cert : new X509Certificate[] {leaf, inter}) {
+      if (now.isBefore(cert.getNotBefore().toInstant())
+          || now.isAfter(cert.getNotAfter().toInstant())) {
+        throw mtlsRefused("a certificate is not valid now (" + now + ")");
+      }
+    }
+    String cn = commonName(inter);
+    if (WORKLOAD_CA_NAME.equals(cn)) {
+      Caller caller = componentId(leaf);
+      if (caller == null) {
+        throw mtlsRefused("the certificate names no component");
+      }
+      if (serverName != null && !sanNames(leaf, 2).contains(serverName)) {
+        throw mtlsRefused("the server's certificate is not for " + serverName);
+      }
+      return caller;
+    }
+    if (client && cn != null && cn.toLowerCase(Locale.ROOT).startsWith(TENANT_MTLS_PREFIX)) {
+      List<String> uris = sanNames(leaf, 6);
+      if (uris.size() == 1) {
+        String u = uris.get(0);
+        for (String prefix : new String[] {Caller.GATEWAY_PREFIX, Caller.EDGE_PREFIX}) {
+          if (u.startsWith(prefix)
+              && u.length() > prefix.length()
+              && u.indexOf('/', prefix.length()) < 0) {
+            return new Caller(u, "", "", "");
+          }
+        }
+      }
+      throw mtlsRefused("the tenant certificate names no gateway");
+    }
+    throw mtlsRefused("the intermediate is neither the workload CA nor the tenant mTLS CA");
+  }
+
+  private static List<String> sanNames(X509Certificate cert, int type) {
+    List<String> out = new ArrayList<>();
+    try {
+      Collection<List<?>> names = cert.getSubjectAlternativeNames();
+      if (names != null) {
+        for (List<?> name : names) {
+          if (name.size() >= 2 && Integer.valueOf(type).equals(name.get(0))) {
+            out.add(String.valueOf(name.get(1)));
+          }
+        }
+      }
+    } catch (java.security.cert.CertificateParsingException e) {
+      return List.of();
+    }
+    return out;
+  }
+
+  private static RejectedException mtlsRefused(String reason) {
+    return new RejectedException("unauthorized", "mtls: " + reason, 0, null);
   }
 
   private String lookup(String name) {
@@ -676,16 +982,23 @@ public final class CallerIdentity {
     } catch (IOException | GeneralSecurityException e) {
       keyError = unavailable("cannot read " + keyPath + ": " + e.getMessage());
     }
-    return new Loaded(leaf, chain.get(1), key, keyError, List.copyOf(roots), own);
+    X509Certificate inter = parseCertificate(chain.get(1));
+    if (inter == null) {
+      throw unavailable(crtPath + " holds no valid workload CA certificate");
+    }
+    return new Loaded(
+        leaf, chain.get(1), inter, key, keyError, List.copyOf(roots), own, ++generation);
   }
 
-  private record Loaded(
+  record Loaded(
       X509Certificate leaf,
       byte[] intermediate,
+      X509Certificate inter,
       PrivateKey key,
       ConfigurationException keyError,
       List<X509Certificate> roots,
-      Caller caller) {}
+      Caller caller,
+      long generation) {}
 
   /** Options of a {@link CallerIdentity}; every one defaults to the environment. */
   public static final class Builder {

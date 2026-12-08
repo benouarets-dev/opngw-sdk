@@ -11,8 +11,13 @@ export interface ComponentInfo {
   readonly port: number
   /** `http`, `http2`, `grpc` or `tcp`. */
   readonly protocol: string
-  /** Base URL (`http://api:8080`); absent for `tcp`. */
+  /** Base URL (`http://api:8080`, `https://api:8080` with TLS); absent for `tcp`. */
   readonly url?: string
+  /**
+   * `true` when the component serves mTLS (`components.<c>.mtls`, opngw ADR-0162 §3): call it
+   * with `mtlsAgent` or `mtlsClientOptions`.
+   */
+  readonly tls: boolean
   /** `host:port`, e.g. the target of a gRPC channel. */
   readonly address: string
 }
@@ -25,7 +30,7 @@ function invalid(message: string): ConfigurationError {
 
 /**
  * Parses `OPNGW_COMPONENTS`: `{"version": 1, "components": {"<name>": {"host", "port",
- * "protocol", "url"}}}`. Missing or empty text means no components; unknown fields are ignored.
+ * "protocol", "url", "tls"}}}`. Missing or empty text means no components; unknown fields are ignored.
  * Throws a {@link ConfigurationError} on malformed JSON or a version newer than 1.
  */
 export function parseComponents(text?: string): Record<string, ComponentInfo> {
@@ -57,7 +62,7 @@ export function parseComponents(text?: string): Record<string, ComponentInfo> {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       throw invalid(`component ${name} is not an object`)
     }
-    const { host, port, protocol, url } = value as Record<string, unknown>
+    const { host, port, protocol, url, tls } = value as Record<string, unknown>
     if (typeof host !== "string" || host === "") throw invalid(`component ${name} has no host`)
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
       throw invalid(`component ${name} has no valid port`)
@@ -68,11 +73,15 @@ export function parseComponents(text?: string): Record<string, ComponentInfo> {
     if (url !== undefined && url !== null && typeof url !== "string") {
       throw invalid(`component ${name} has a url that is not a string`)
     }
+    if (tls !== undefined && tls !== null && typeof tls !== "boolean") {
+      throw invalid(`component ${name} has a tls that is not a boolean`)
+    }
     out[name] = {
       host,
       port,
       protocol,
       ...(typeof url === "string" && url !== "" ? { url } : {}),
+      tls: tls === true,
       address: `${host}:${port}`,
     }
   }

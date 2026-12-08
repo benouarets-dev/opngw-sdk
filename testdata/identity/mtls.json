@@ -1,0 +1,26 @@
+{
+  "comment": "mTLS handshake cases (opngw ADR-0162 addendum 2026-12-08, §3 in detail), run by every SDK over loopback with real TLS. Directories are under testdata/identity/mtls/ (scripts/identity-vectors.sh mtls). server: the SDK's server helper with OPNGW_IDENTITY_DIR = server, OPNGW_MTLS = mode and OPNGW_CALLERS = callers; a plain test client presents client's tls.crt/tls.key (none when client is null) and does not check the server. expect: ok (the handshake succeeds and peerCaller returns peer: kind component|gateway with that id, or none), refused (the server fails the handshake, or closes the connection right after it before any data where the TLS stack has no verification hook: Node.js, Python) or unauthorized (the handshake succeeds, peerCaller refuses with the code unauthorized). client: the SDK's client helper with OPNGW_IDENTITY_DIR = client for the component name; a plain test server presents server's tls.crt/tls.key and asks for no client certificate. expect: ok or refused (the client fails the handshake). rotation: start the server helper on a copy of server, connect, replace the copy's files with renewed, connect again: the new connection sees renewed's certificate and the first connection still works.",
+  "application": "00000000-0000-0000-0000-000000000001",
+  "environment": "production",
+  "callers": "{\"version\": 1, \"callers\": [\"spiffe://opngw/component/00000000-0000-0000-0000-000000000001/production/\"]}",
+  "server": [
+    {"name": "component, optional", "server": "pay", "client": "api", "mode": "optional", "expect": "ok", "peer": {"kind": "component", "id": "spiffe://opngw/component/00000000-0000-0000-0000-000000000001/production/api"}},
+    {"name": "component, required", "server": "pay", "client": "api", "mode": "required", "expect": "ok", "peer": {"kind": "component", "id": "spiffe://opngw/component/00000000-0000-0000-0000-000000000001/production/api"}},
+    {"name": "no certificate, optional", "server": "pay", "client": null, "mode": "optional", "expect": "ok", "peer": {"kind": "none"}},
+    {"name": "no certificate, required", "server": "pay", "client": null, "mode": "required", "expect": "refused"},
+    {"name": "gateway, required", "server": "pay", "client": "gateway", "mode": "required", "expect": "ok", "peer": {"kind": "gateway", "id": "spiffe://opngw/gateway/00000000-0000-0000-0000-00000000000a"}},
+    {"name": "edge node, optional", "server": "pay", "client": "edge", "mode": "optional", "expect": "ok", "peer": {"kind": "gateway", "id": "spiffe://opngw/edge/00000000-0000-0000-0000-00000000000b"}},
+    {"name": "API consumer of the tenant CA, optional", "server": "pay", "client": "consumer", "mode": "optional", "expect": "refused"},
+    {"name": "API consumer of the tenant CA, required", "server": "pay", "client": "consumer", "mode": "required", "expect": "refused"},
+    {"name": "foreign hierarchy, optional", "server": "pay", "client": "foreign", "mode": "optional", "expect": "refused"},
+    {"name": "foreign hierarchy, required", "server": "pay", "client": "foreign", "mode": "required", "expect": "refused"},
+    {"name": "another environment is not among the callers", "server": "pay", "client": "api-staging", "mode": "required", "expect": "unauthorized"}
+  ],
+  "client": [
+    {"name": "server is the component", "server": "pay", "client": "api", "component": "pay", "expect": "ok"},
+    {"name": "server is another component", "server": "pay", "client": "api", "component": "api", "expect": "refused"},
+    {"name": "server of a foreign hierarchy", "server": "foreign", "client": "api", "component": "api", "expect": "refused"},
+    {"name": "server with a tenant CA certificate", "server": "consumer", "client": "api", "component": "consumer.example", "expect": "refused"}
+  ],
+  "rotation": {"server": "pay", "renewed": "pay-renewed", "client": "api", "component": "pay"}
+}

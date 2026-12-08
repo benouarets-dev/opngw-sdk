@@ -13,7 +13,7 @@ import java.util.TreeSet;
 
 /**
  * Component discovery from {@code OPNGW_COMPONENTS} (opngw ADR-0162 §1): {@code {"version": 1,
- * "components": {"<name>": {"host", "port", "protocol", "url"}}}}, the environment's other
+ * "components": {"<name>": {"host", "port", "protocol", "url", "tls"}}}}, the environment's other
  * components, reachable inside its private network.
  *
  * <pre>{@code
@@ -143,6 +143,8 @@ public final class Components {
       throw invalid("component " + name + " has a url that is not a string");
     }
     String u = v.getString("url");
-    return new Component(host, port, protocol, u == null || u.isEmpty() ? null : u);
+    Boolean tls = v.getBoolean("tls");
+    return new Component(
+        host, port, protocol, u == null || u.isEmpty() ? null : u, tls != null && tls);
   }
 }

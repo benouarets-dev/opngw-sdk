@@ -13,6 +13,15 @@ export {
   type Caller,
   type CallerIdentityOptions,
 } from "./caller-identity.js"
+export {
+  mtlsMode,
+  mtlsServerOptions,
+  secureMtlsServer,
+  mtlsClientOptions,
+  mtlsAgent,
+  peerCaller,
+  type MtlsMode,
+} from "./mtls.js"
 export { isolateCallerToken, type IsolateIdentityEnv } from "./caller-identity-isolate.js"
 export {
   env,

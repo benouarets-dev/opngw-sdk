@@ -9,7 +9,7 @@ import (
 
 const componentsExample = `{"version": 1, "extra": true, "components": {
 	"api": {"host": "api", "port": 8080, "protocol": "http", "url": "http://api:8080", "weight": 3},
-	"rpc": {"host": "rpc", "port": 9090, "protocol": "grpc", "url": "http://rpc:9090"},
+	"rpc": {"host": "rpc", "port": 9090, "protocol": "grpc", "url": "https://rpc:9090", "tls": true},
 	"cache": {"host": "cache", "port": 6379, "protocol": "tcp"}}}`
 
 func TestParseComponents(t *testing.T) {
@@ -19,7 +19,7 @@ func TestParseComponents(t *testing.T) {
 	}
 	want := map[string]Component{
 		"api":   {Host: "api", Port: 8080, Protocol: "http", URL: "http://api:8080"},
-		"rpc":   {Host: "rpc", Port: 9090, Protocol: "grpc", URL: "http://rpc:9090"},
+		"rpc":   {Host: "rpc", Port: 9090, Protocol: "grpc", URL: "https://rpc:9090", TLS: true},
 		"cache": {Host: "cache", Port: 6379, Protocol: "tcp"},
 	}
 	if !reflect.DeepEqual(all, want) {

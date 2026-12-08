@@ -7,7 +7,7 @@ const example = JSON.stringify({
   extra: true,
   components: {
     api: { host: "api", port: 8080, protocol: "http", url: "http://api:8080", weight: 3 },
-    rpc: { host: "rpc", port: 9090, protocol: "grpc", url: "http://rpc:9090" },
+    rpc: { host: "rpc", port: 9090, protocol: "grpc", url: "https://rpc:9090", tls: true },
     cache: { host: "cache", port: 6379, protocol: "tcp" },
   },
 })
@@ -21,10 +21,19 @@ describe("parseComponents", () => {
       port: 8080,
       protocol: "http",
       url: "http://api:8080",
+      tls: false,
       address: "api:8080",
     })
     expect(all.rpc?.address).toBe("rpc:9090")
-    expect(all.cache).toEqual({ host: "cache", port: 6379, protocol: "tcp", address: "cache:6379" })
+    expect(all.rpc?.tls).toBe(true)
+    expect(all.rpc?.url).toBe("https://rpc:9090")
+    expect(all.cache).toEqual({
+      host: "cache",
+      port: 6379,
+      protocol: "tcp",
+      tls: false,
+      address: "cache:6379",
+    })
     expect(all.cache?.url).toBeUndefined()
   })
 

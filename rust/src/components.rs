@@ -29,8 +29,11 @@ pub struct Component {
     pub port: u16,
     /// `http`, `http2`, `grpc` or `tcp`.
     pub protocol: String,
-    /// Base URL (`http://api:8080`); `None` for `tcp`.
+    /// Base URL (`http://api:8080`, `https://api:8080` with TLS); `None` for `tcp`.
     pub url: Option<String>,
+    /// Whether the component serves mTLS (`components.<c>.mtls`, opngw ADR-0162 §3): call it with
+    /// the client configuration of `opngw::mtls` (feature `mtls`).
+    pub tls: bool,
 }
 
 impl Component {
@@ -74,11 +77,21 @@ fn entry(name: &str, value: &Json) -> Result<Component> {
             )));
         }
     };
+    let tls = match obj.get("tls") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(b)) => *b,
+        Some(_) => {
+            return Err(invalid(format!(
+                "component {name} has a tls that is not a boolean"
+            )));
+        }
+    };
     Ok(Component {
         host: host.to_owned(),
         port,
         protocol: protocol.to_owned(),
         url,
+        tls,
     })
 }
 
@@ -152,7 +165,7 @@ mod tests {
 
     const EXAMPLE: &str = r#"{"version": 1, "extra": true, "components": {
         "api": {"host": "api", "port": 8080, "protocol": "http", "url": "http://api:8080", "weight": 3},
-        "rpc": {"host": "rpc", "port": 9090, "protocol": "grpc", "url": "http://rpc:9090"},
+        "rpc": {"host": "rpc", "port": 9090, "protocol": "grpc", "url": "https://rpc:9090", "tls": true},
         "cache": {"host": "cache", "port": 6379, "protocol": "tcp"}}}"#;
 
     #[test]
@@ -166,8 +179,11 @@ mod tests {
                 port: 8080,
                 protocol: "http".into(),
                 url: Some("http://api:8080".into()),
+                tls: false,
             }
         );
+        assert!(all["rpc"].tls);
+        assert_eq!(all["rpc"].url.as_deref(), Some("https://rpc:9090"));
         assert_eq!(all["rpc"].address(), "rpc:9090");
         assert_eq!(all["cache"].protocol, "tcp");
         assert_eq!(all["cache"].url, None);

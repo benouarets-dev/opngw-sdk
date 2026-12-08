@@ -20,8 +20,11 @@ type Component struct {
 	Port int
 	// Protocol is http, http2, grpc or tcp.
 	Protocol string
-	// URL is the base URL (http://api:8080); empty for tcp.
+	// URL is the base URL (http://api:8080, https://api:8080 with TLS); empty for tcp.
 	URL string
+	// TLS is set when the component serves mTLS (components.<c>.mtls, opngw ADR-0162 §3): call
+	// it with [MTLSHTTPClient] or [MTLSClientConfig].
+	TLS bool
 }
 
 // Address is host:port, e.g. the target of a gRPC connection.
@@ -37,6 +40,7 @@ type componentEntry struct {
 	Port     *int    `json:"port"`
 	Protocol *string `json:"protocol"`
 	URL      *string `json:"url"`
+	TLS      *bool   `json:"tls"`
 }
 
 func componentsError(format string, args ...any) *Error {
@@ -44,7 +48,7 @@ func componentsError(format string, args ...any) *Error {
 }
 
 // ParseComponents parses the value of OPNGW_COMPONENTS: {"version": 1, "components":
-// {"<name>": {"host", "port", "protocol", "url"}}}. Empty text means no components; unknown
+// {"<name>": {"host", "port", "protocol", "url", "tls"}}}. Empty text means no components; unknown
 // fields are ignored. Malformed JSON and a version newer than 1 are an [Error] of the category
 // [ErrConfiguration].
 func ParseComponents(text string) (map[string]Component, error) {
@@ -83,6 +87,9 @@ func ParseComponents(text string) (map[string]Component, error) {
 		c := Component{Host: *e.Host, Port: *e.Port, Protocol: *e.Protocol}
 		if e.URL != nil {
 			c.URL = *e.URL
+		}
+		if e.TLS != nil {
+			c.TLS = *e.TLS
 		}
 		out[name] = c
 	}

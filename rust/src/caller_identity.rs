@@ -38,9 +38,13 @@ pub const CALLER_METADATA_KEY: &str = "opngw-identity";
 
 const IDENTITY_DIR_VARIABLE: &str = "OPNGW_IDENTITY_DIR";
 const DEFAULT_IDENTITY_DIR: &str = "/etc/opngw-identity";
-const CALLERS_VARIABLE: &str = "OPNGW_CALLERS";
+pub(crate) const CALLERS_VARIABLE: &str = "OPNGW_CALLERS";
 const COMPONENT_ID_PREFIX: &str = "spiffe://opngw/component/";
 const WORKLOAD_CA_NAME: &str = "opngw workload CA";
+const GATEWAY_ID_PREFIX: &str = "spiffe://opngw/gateway/";
+const EDGE_ID_PREFIX: &str = "spiffe://opngw/edge/";
+#[cfg(feature = "mtls")]
+const TENANT_MTLS_PREFIX: &str = "opngw tenant mtls";
 const LIFETIME: i64 = 300;
 const SKEW: i64 = 60;
 const REPLAY_CAPACITY: usize = 100_000;
@@ -58,6 +62,16 @@ pub struct Caller {
     pub component: String,
 }
 
+impl Caller {
+    /// Whether the caller is one of the tenant's gateways (a certificate of the tenant mTLS CA
+    /// with the URI `spiffe://opngw/gateway/<node>` or `spiffe://opngw/edge/<node>`), as
+    /// `opngw::mtls::peer_caller` returns it; `application`, `environment` and `component` are
+    /// empty then.
+    pub fn is_gateway(&self) -> bool {
+        self.id.starts_with(GATEWAY_ID_PREFIX) || self.id.starts_with(EDGE_ID_PREFIX)
+    }
+}
+
 type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 type Lookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
@@ -67,7 +81,7 @@ type Lookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub struct CallerIdentity {
     dir: PathBuf,
     now: Clock,
-    env: Lookup,
+    pub(crate) env: Lookup,
     state: Mutex<State>,
 }
 
@@ -144,9 +158,12 @@ struct State {
     seen: HashMap<String, i64>,
 }
 
-struct Loaded {
+pub(crate) struct Loaded {
     leaf: Cert,
-    chain: Vec<Vec<u8>>,
+    pub(crate) chain: Vec<Vec<u8>>,
+    /// tls.key as PKCS#8, for the TLS stack; only when it parsed and belongs to tls.crt.
+    #[cfg(feature = "mtls")]
+    pub(crate) key_der: Option<Vec<u8>>,
     key: std::result::Result<EcdsaKeyPair, String>,
     roots: Vec<Cert>,
     caller: Caller,
@@ -160,7 +177,7 @@ fn refused(reason: &str) -> Error {
     )
 }
 
-fn unavailable(message: impl fmt::Display) -> Error {
+pub(crate) fn unavailable(message: impl fmt::Display) -> Error {
     Error::configuration(None, "identity_unavailable", format!("identity: {message}"))
 }
 
@@ -168,7 +185,7 @@ fn callers_error(message: impl fmt::Display) -> Error {
     Error::configuration(None, "invalid", format!("{CALLERS_VARIABLE}: {message}"))
 }
 
-fn default_identity() -> &'static CallerIdentity {
+pub(crate) fn default_identity() -> &'static CallerIdentity {
     static DEFAULT: OnceLock<CallerIdentity> = OnceLock::new();
     DEFAULT.get_or_init(CallerIdentity::from_env)
 }
@@ -243,7 +260,7 @@ pub fn parse_callers(text: &str) -> Result<Option<Vec<String>>> {
     }
 }
 
-fn caller_allowed(patterns: &[String], id: &str) -> bool {
+pub(crate) fn caller_allowed(patterns: &[String], id: &str) -> bool {
     patterns
         .iter()
         .any(|p| p == id || (p.ends_with('/') && id.starts_with(p.as_str())))
@@ -466,7 +483,7 @@ impl CallerIdentity {
     }
 
     /// The identity, re-read when one of its files changed.
-    fn load(&self) -> Result<Arc<Loaded>> {
+    pub(crate) fn load(&self) -> Result<Arc<Loaded>> {
         let names = ["tls.crt", "tls.key", "ca.pem"];
         let stamps = names.map(|n| {
             std::fs::metadata(self.dir.join(n))
@@ -484,6 +501,116 @@ impl CallerIdentity {
         state.loaded = Some(loaded.clone());
         state.stamps = stamps;
         Ok(loaded)
+    }
+}
+
+#[cfg(feature = "mtls")]
+fn mtls_refused(reason: &str) -> Error {
+    Error::new(
+        ErrorKind::Rejected,
+        "unauthorized",
+        format!("mtls: {reason}"),
+    )
+}
+
+#[cfg(feature = "mtls")]
+impl CallerIdentity {
+    /// Checks a presented chain (leaf first, then its intermediate) against `ca.pem`: a component
+    /// through the workload CA; with `client`, also a gateway through the tenant mTLS CA; with a
+    /// server name, the leaf must carry it as a DNS name.
+    pub(crate) fn check_peer(
+        &self,
+        chain: &[&[u8]],
+        client: bool,
+        server_name: Option<&str>,
+    ) -> Result<Caller> {
+        if chain.len() < 2 {
+            return Err(mtls_refused(
+                "the peer must present its certificate and the intermediate",
+            ));
+        }
+        let leaf = Cert::parse(chain[0])
+            .ok_or_else(|| mtls_refused("the peer's certificate is not valid"))?;
+        let inter = Cert::parse(chain[1])
+            .ok_or_else(|| mtls_refused("the peer's intermediate is not valid"))?;
+        let id = self.load()?;
+        if !inter.is_ca {
+            return Err(mtls_refused("the intermediate is no CA"));
+        }
+        if !id
+            .roots
+            .iter()
+            .any(|root| inter.issuer == root.subject && inter.signed_by(root))
+        {
+            return Err(mtls_refused(
+                "the chain does not lead to the installation root",
+            ));
+        }
+        if leaf.issuer != inter.subject || !leaf.signed_by(&inter) {
+            return Err(mtls_refused(
+                "the certificate is not signed by the intermediate",
+            ));
+        }
+        let now = unix_secs((self.now)());
+        if [&leaf, &inter]
+            .iter()
+            .any(|c| now < c.not_before || now > c.not_after)
+        {
+            return Err(mtls_refused("a certificate is not valid now"));
+        }
+        let cn = inter.cn.as_deref().unwrap_or_default();
+        if cn == WORKLOAD_CA_NAME {
+            let caller = leaf
+                .component_id()
+                .ok_or_else(|| mtls_refused("the certificate names no component"))?;
+            if let Some(name) = server_name {
+                if !leaf.dns.iter().any(|d| d == name) {
+                    return Err(mtls_refused(&format!(
+                        "the server's certificate is not for {name}"
+                    )));
+                }
+            }
+            return Ok(caller);
+        }
+        if client && cn.to_ascii_lowercase().starts_with(TENANT_MTLS_PREFIX) {
+            let gateway = match leaf.uris.as_slice() {
+                [uri] => [GATEWAY_ID_PREFIX, EDGE_ID_PREFIX].iter().find_map(|p| {
+                    uri.strip_prefix(p)
+                        .filter(|node| !node.is_empty() && !node.contains('/'))
+                        .map(|_| uri.clone())
+                }),
+                _ => None,
+            };
+            return gateway
+                .map(|id| Caller {
+                    id,
+                    application: String::new(),
+                    environment: String::new(),
+                    component: String::new(),
+                })
+                .ok_or_else(|| mtls_refused("the tenant certificate names no gateway"));
+        }
+        Err(mtls_refused(
+            "the intermediate is neither the workload CA nor the tenant mTLS CA",
+        ))
+    }
+
+    /// Applies `OPNGW_CALLERS` to a component found by [`check_peer`](Self::check_peer).
+    pub(crate) fn admit_peer(&self, caller: Caller) -> Result<Caller> {
+        if caller.is_gateway() {
+            return Ok(caller);
+        }
+        let text = (self.env)(CALLERS_VARIABLE).unwrap_or_default();
+        let Some(patterns) = parse_callers(&text)? else {
+            return Err(mtls_refused(&format!("{CALLERS_VARIABLE} is not set")));
+        };
+        if !caller_allowed(&patterns, &caller.id) {
+            return Err(mtls_refused(&format!(
+                "{} is not among the callers",
+                caller.id
+            )));
+        }
+        Ok(caller)
     }
 }
 
@@ -541,6 +668,13 @@ fn read(dir: &Path) -> Result<Loaded> {
             .map_err(|_| format!("{} is not a P-256 key", key_path.display())),
         },
     };
+    #[cfg(feature = "mtls")]
+    let key_der = key
+        .as_ref()
+        .ok()
+        .filter(|k| k.public_key().as_ref() == leaf.key_point.as_slice())
+        .and_then(|_| std::fs::read_to_string(&key_path).ok())
+        .and_then(|text| pem_blocks(&text, "PRIVATE KEY").into_iter().next());
     let key = key.and_then(|k| {
         if k.public_key().as_ref() == leaf.key_point.as_slice() {
             Ok(k)
@@ -555,6 +689,8 @@ fn read(dir: &Path) -> Result<Loaded> {
     Ok(Loaded {
         leaf,
         chain,
+        #[cfg(feature = "mtls")]
+        key_der,
         key,
         roots,
         caller,
@@ -660,6 +796,8 @@ struct Cert {
     key_curve: Vec<u8>,
     key_point: Vec<u8>,
     uris: Vec<String>,
+    #[cfg_attr(not(feature = "mtls"), allow(dead_code))]
+    dns: Vec<String>,
     is_ca: bool,
 }
 
@@ -703,6 +841,7 @@ impl Cert {
         let key_point = spki.expect(0x03)?.get(1..)?.to_vec();
 
         let mut uris = Vec::new();
+        let mut dns = Vec::new();
         let mut is_ca = false;
         while let Some((tag, content, _)) = t.next() {
             if tag != 0xa3 {
@@ -724,6 +863,8 @@ impl Cert {
                     while let Some((tag, name, _)) = names.next() {
                         if tag == 0x86 {
                             uris.push(String::from_utf8(name.to_vec()).ok()?);
+                        } else if tag == 0x82 {
+                            dns.push(String::from_utf8(name.to_vec()).ok()?);
                         }
                     }
                 } else if oid == OID_BASIC_CONSTRAINTS {
@@ -747,6 +888,7 @@ impl Cert {
             key_curve,
             key_point,
             uris,
+            dns,
             is_ca,
         })
     }

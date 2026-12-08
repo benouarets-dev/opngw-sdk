@@ -19,7 +19,13 @@ EXAMPLE = json.dumps(
                 "url": "http://api:8080",
                 "weight": 3,
             },
-            "rpc": {"host": "rpc", "port": 9090, "protocol": "grpc", "url": "http://rpc:9090"},
+            "rpc": {
+                "host": "rpc",
+                "port": 9090,
+                "protocol": "grpc",
+                "url": "https://rpc:9090",
+                "tls": True,
+            },
             "cache": {"host": "cache", "port": 6379, "protocol": "tcp"},
         },
     }
@@ -30,7 +36,7 @@ def test_parse_full_example() -> None:
     found = parse_components(EXAMPLE)
     assert found == {
         "api": Component("api", 8080, "http", "http://api:8080"),
-        "rpc": Component("rpc", 9090, "grpc", "http://rpc:9090"),
+        "rpc": Component("rpc", 9090, "grpc", "https://rpc:9090", tls=True),
         "cache": Component("cache", 6379, "tcp"),
     }
     assert found["rpc"].address == "rpc:9090"
