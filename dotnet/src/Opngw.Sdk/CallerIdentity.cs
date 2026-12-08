@@ -585,6 +585,7 @@ public sealed partial class CallerIdentity
         public required bool IsCa { get; init; }
         public required List<string> Uris { get; init; }
         public required List<string> DnsNames { get; init; }
+        public required List<string> ExtendedKeyUsage { get; init; }
         public required byte[] PublicKeyInfo { get; init; }
 
         public static Cert? Parse(byte[] der)
@@ -603,11 +604,22 @@ public sealed partial class CallerIdentity
                 var isCa = false;
                 var uris = new List<string>();
                 var dnsNames = new List<string>();
+                var usages = new List<string>();
                 foreach (var ext in x.Extensions)
                 {
                     if (ext is X509BasicConstraintsExtension bc)
                     {
                         isCa = bc.CertificateAuthority;
+                    }
+                    else if (ext is X509EnhancedKeyUsageExtension eku)
+                    {
+                        foreach (var usage in eku.EnhancedKeyUsages)
+                        {
+                            if (usage.Value is not null)
+                            {
+                                usages.Add(usage.Value);
+                            }
+                        }
                     }
                     else if (ext.Oid?.Value == "2.5.29.17")
                     {
@@ -645,6 +657,7 @@ public sealed partial class CallerIdentity
                     IsCa = isCa,
                     Uris = uris,
                     DnsNames = dnsNames,
+                    ExtendedKeyUsage = usages,
                     PublicKeyInfo = x.PublicKey.ExportSubjectPublicKeyInfo(),
                 };
             }

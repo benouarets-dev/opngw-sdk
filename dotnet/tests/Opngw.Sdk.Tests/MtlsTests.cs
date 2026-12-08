@@ -301,6 +301,108 @@ public class MtlsTests
     }
 
     [Fact]
+    public async Task The_same_options_follow_a_renewal_on_both_ends()
+    {
+        // The server (pay → pay-renewed) and the client (a copy of pay as well, calling api) each
+        // take their options once, as MtlsServerOptions() and MtlsClientOptions() hand them out,
+        // and use them for every connection.
+        var r = Root.GetProperty("rotation");
+        string Dir(string key) => Path.Combine(MtlsDir, r.GetProperty(key).GetString()!);
+        var serverDir = Directory.CreateTempSubdirectory("opngw-mtls").FullName;
+        var clientDir = Directory.CreateTempSubdirectory("opngw-mtls").FullName;
+        var (listener, port) = Listen();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            CopyIdentity(Dir("server"), serverDir, DateTime.UtcNow.AddHours(-1));
+            CopyIdentity(Dir("server"), clientDir, DateTime.UtcNow.AddHours(-1));
+            var server = Identity_(serverDir, Env());
+            var serverOptions = server.ServerOptions(MtlsMode.Required);
+            _ = Task.Run(async () =>
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    var socket = await listener.AcceptTcpClientAsync(cts.Token);
+                    _ = Task.Run(async () =>
+                    {
+                        using (socket)
+                        using (var ssl = new SslStream(socket.GetStream()))
+                        {
+                            await ssl.AuthenticateAsServerAsync(serverOptions, cts.Token);
+                            // Echo the client's leaf back, so the client sees what it presented.
+                            _ = server.PeerCaller(ssl.RemoteCertificate);
+                            var leaf = ssl.RemoteCertificate!.GetRawCertData();
+                            await ssl.WriteAsync(BitConverter.GetBytes(leaf.Length), cts.Token);
+                            await ssl.WriteAsync(leaf, cts.Token);
+                            var buffer = new byte[256];
+                            int n;
+                            while ((n = await ssl.ReadAsync(buffer, cts.Token)) > 0)
+                            {
+                                await ssl.WriteAsync(buffer.AsMemory(0, n), cts.Token);
+                            }
+                        }
+                    });
+                }
+            });
+            var client = Identity_(clientDir);
+            var clientOptions = client.ClientOptions(r.GetProperty("component").GetString()!);
+
+            async Task<(TcpClient, SslStream, byte[], byte[])> Dial()
+            {
+                var tcp = new TcpClient();
+                await tcp.ConnectAsync(IPAddress.Loopback, port, cts.Token);
+                var ssl = new SslStream(tcp.GetStream());
+                await ssl.AuthenticateAsClientAsync(clientOptions, cts.Token);
+                var length = new byte[4];
+                await ssl.ReadExactlyAsync(length, cts.Token);
+                var presented = new byte[BitConverter.ToInt32(length)];
+                await ssl.ReadExactlyAsync(presented, cts.Token);
+                return (tcp, ssl, ssl.RemoteCertificate!.GetRawCertData(), presented);
+            }
+
+            var (tcp1, first, served1, presented1) = await Dial();
+            using (tcp1)
+            using (first)
+            {
+                Assert.Equal(LeafDer(Dir("server")), served1);
+                Assert.Equal(LeafDer(Dir("server")), presented1);
+                CopyIdentity(Dir("renewed"), serverDir, DateTime.UtcNow);
+                CopyIdentity(Dir("renewed"), clientDir, DateTime.UtcNow);
+                // The options pick the files up within a second, without a new options object.
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (true)
+                {
+                    var (tcp2, second, served2, presented2) = await Dial();
+                    using (tcp2)
+                    using (second)
+                    {
+                        var renewed = LeafDer(Dir("renewed"));
+                        if ((served2.SequenceEqual(renewed) && presented2.SequenceEqual(renewed)) || DateTime.UtcNow > deadline)
+                        {
+                            Assert.Equal(renewed, served2);
+                            Assert.Equal(renewed, presented2);
+                            break;
+                        }
+                    }
+                    await Task.Delay(100, cts.Token);
+                }
+                var data = Encoding.ASCII.GetBytes("still open");
+                await first.WriteAsync(data, cts.Token);
+                var got = new byte[data.Length];
+                await first.ReadExactlyAsync(got, cts.Token);
+                Assert.Equal("still open", Encoding.ASCII.GetString(got));
+            }
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            listener.Stop();
+            Directory.Delete(serverDir, true);
+            Directory.Delete(clientDir, true);
+        }
+    }
+
+    [Fact]
     public async Task An_http_client_calls_a_sibling_over_mtls()
     {
         var server = Identity_(Path.Combine(MtlsDir, "pay"), Env());

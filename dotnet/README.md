@@ -484,15 +484,27 @@ With `components.<c>.mtls: optional | required` the component gets `OPNGW_MTLS` 
 see `Tls == true` and an `https://` URL in `OPNGW_COMPONENTS` (opngw ADR-0162 §3). The server
 presents `tls.crt` and accepts a client certificate only when its chain leads to `ca.pem` through
 the workload CA (a component) or the tenant mTLS CA (the tenant's gateways,
-`spiffe://opngw/gateway|edge/<node>`); `required` refuses a handshake without one. The client
-presents its own certificate and accepts the server only with a chain through the workload CA and
-the component's name among its DNS names. Options are made per handshake from the files as they
-are then, so a renewed certificate never drops an open connection. TLS session resumption is off
-(a resumed session carries no intermediate to check).
+`spiffe://opngw/gateway|edge/<node>`), and only with `clientAuth` in its extended key usage;
+`required` refuses a handshake without one. The client presents its own certificate and accepts
+the server only with a chain through the workload CA, the component's name among its DNS names
+and `serverAuth` in its extended key usage (component certificates carry both, gateway
+certificates only `clientAuth`, those of the internal ACME server only `serverAuth`). The SDK
+checks the extended key usage itself in the validation callback, so the handshake fails.
+
+Rotation needs no wiring: the options of `MtlsServerOptions()` and `MtlsClientOptions(component)`
+may serve every connection, their certificate context follows the files (checked at each
+handshake and every second while the options are alive), so new handshakes present a renewed
+certificate and open connections stay. `MtlsServerOptionsCallback()` makes options per handshake,
+`MtlsHttpHandler` starts a new connection pool after a renewal and lets requests on the old one
+finish. TLS session resumption is off (a resumed session carries no intermediate to check). A
+`ServerCertificateSelectionCallback` is not used because SslStream would then send the leaf
+without its intermediate.
 
 ```csharp
-// In pay: per handshake (SslStream; in Kestrel, TlsHandshakeCallbackOptions.OnConnection).
-await ssl.AuthenticateAsServerAsync(CallerIdentity.MtlsServerOptionsCallback(), null, ct);
+// In pay: one options object for every connection (SslStream), or per handshake with
+// MtlsServerOptionsCallback() (in Kestrel, TlsHandshakeCallbackOptions.OnConnection).
+var options = CallerIdentity.MtlsServerOptions();
+await ssl.AuthenticateAsServerAsync(options, ct);
 var peer = CallerIdentity.Peer(ssl.RemoteCertificate); // null, a gateway (IsGateway) or a component
 // (OPNGW_CALLERS applied: RejectedException "unauthorized" otherwise)
 

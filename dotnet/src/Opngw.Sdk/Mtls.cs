@@ -21,8 +21,10 @@ public enum MtlsMode
 /// <c>OPNGW_MTLS=optional|required</c>, its server presents the identity of
 /// <c>OPNGW_IDENTITY_DIR</c> and checks client certificates against <c>ca.pem</c>; its siblings
 /// see <c>"tls": true</c> in <c>OPNGW_COMPONENTS</c> and call it with their own certificate. The
-/// files are read again for every new handshake when they changed, so a renewed certificate never
-/// drops a connection.</summary>
+/// files are read again when they changed, so a renewed certificate never drops a connection: the
+/// options this class returns are kept current for new handshakes (see
+/// <see cref="ServerOptions"/>). The server accepts a client certificate only with clientAuth in its
+/// extended key usage, the client a server certificate only with serverAuth.</summary>
 public sealed partial class CallerIdentity
 {
     private const string MtlsVariable = "OPNGW_MTLS";
@@ -30,9 +32,18 @@ public sealed partial class CallerIdentity
     private const string EdgePrefix = "spiffe://opngw/edge/";
     private const string TenantMtlsPrefix = "opngw tenant mtls";
     private const SslProtocols Protocols = SslProtocols.Tls12 | SslProtocols.Tls13;
+    private const string ServerAuthOid = "1.3.6.1.5.5.7.3.1";
+    private const string ClientAuthOid = "1.3.6.1.5.5.7.3.2";
+
+    // How often options handed out by ServerOptions and ClientOptions are brought up to date with
+    // the files while any of them is alive (besides every handshake they take part in).
+    private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(1);
 
     private Loaded? _contextFor;
     private SslStreamCertificateContext? _context;
+    private readonly List<WeakReference<SslServerAuthenticationOptions>> _liveServerOptions = [];
+    private readonly List<WeakReference<SslClientAuthenticationOptions>> _liveClientOptions = [];
+    private Timer? _refreshTimer;
 
     /// <summary><c>OPNGW_MTLS</c> of the shared instance; see <see cref="Mtls"/>.</summary>
     public static MtlsMode? MtlsFromEnvironment() => Default.Value.Mtls();
@@ -73,60 +84,137 @@ public sealed partial class CallerIdentity
         };
     }
 
-    /// <summary>Server options (TLS 1.2 or 1.3) for one handshake: they present <c>tls.crt</c> with
-    /// the workload CA and <c>tls.key</c> as the files are now, ask for a client certificate and
+    /// <summary>Server options (TLS 1.2 or 1.3) for <see cref="SslStream"/>: they present
+    /// <c>tls.crt</c> with the workload CA and <c>tls.key</c>, ask for a client certificate and
     /// accept a handshake without one only in <see cref="MtlsMode.Optional"/>. A client certificate
     /// is accepted only when its chain leads to <c>ca.pem</c> through the workload CA (a component
     /// with its SPIFFE ID) or through the tenant mTLS CA (a gateway, with
-    /// <c>spiffe://opngw/gateway|edge/&lt;node&gt;</c>). Take new options for every connection
-    /// (<see cref="ServerOptionsCallback"/> for <see cref="SslStream"/>, Kestrel's
-    /// <c>TlsHandshakeCallbackOptions.OnConnection</c>) so that a renewed certificate is used
-    /// without touching established connections.</summary>
+    /// <c>spiffe://opngw/gateway|edge/&lt;node&gt;</c>), and only with clientAuth in its extended
+    /// key usage. The same options may serve every connection: while they are in use, their
+    /// <see cref="SslServerAuthenticationOptions.ServerCertificateContext"/> follows the files
+    /// (checked at every handshake and every second), so new handshakes present a renewed
+    /// certificate and established connections stay. (A
+    /// <see cref="SslServerAuthenticationOptions.ServerCertificateSelectionCallback"/> would not
+    /// do: SslStream then sends the leaf without its intermediate, which every peer requires.)
+    /// <see cref="ServerOptionsCallback"/> and Kestrel's <c>TlsHandshakeCallbackOptions</c> take
+    /// options per handshake instead.</summary>
     public SslServerAuthenticationOptions ServerOptions(MtlsMode mode)
     {
-        var context = CertificateContext();
-        return new SslServerAuthenticationOptions
+        var options = NewServerOptions(mode);
+        lock (_lock)
         {
-            ServerCertificateContext = context,
-            ClientCertificateRequired = true,
-            EnabledSslProtocols = Protocols,
-            // A resumed session carries no intermediate, which the check needs.
-            AllowTlsResume = false,
-            CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-            RemoteCertificateValidationCallback = (_, certificate, chain, _) =>
-                certificate is null ? mode == MtlsMode.Optional : CheckPeer(certificate, chain, true, null) is not null,
-        };
+            _liveServerOptions.Add(new WeakReference<SslServerAuthenticationOptions>(options));
+            StartRefresh();
+        }
+        return options;
     }
 
+    private SslServerAuthenticationOptions NewServerOptions(MtlsMode mode) => new()
+    {
+        ServerCertificateContext = CertificateContext(),
+        ClientCertificateRequired = true,
+        EnabledSslProtocols = Protocols,
+        // A resumed session carries no intermediate, which the check needs.
+        AllowTlsResume = false,
+        CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+        RemoteCertificateValidationCallback = (_, certificate, chain, _) =>
+        {
+            Refresh();
+            return certificate is null ? mode == MtlsMode.Optional : CheckPeer(certificate, chain, true, null) is not null;
+        },
+    };
+
     /// <summary>A callback for <see cref="SslStream.AuthenticateAsServerAsync(ServerOptionsSelectionCallback, object?, CancellationToken)"/>
-    /// that returns <see cref="ServerOptions"/> for every handshake.</summary>
+    /// that returns new <see cref="ServerOptions"/> with the files as they are for every handshake.</summary>
     public ServerOptionsSelectionCallback ServerOptionsCallback(MtlsMode mode)
     {
         _ = CertificateContext();
-        return (_, _, _, _) => ValueTask.FromResult(ServerOptions(mode));
+        return (_, _, _, _) => ValueTask.FromResult(NewServerOptions(mode));
     }
 
-    /// <summary>Client options for one connection to the sibling component of that name: they
-    /// present <c>tls.crt</c> and <c>tls.key</c> as the files are now, trust only <c>ca.pem</c> and
-    /// accept the server only with a chain through the workload CA and the component's name among
-    /// its DNS names. Take new options for every connection; <see cref="HttpHandler"/> does.</summary>
+    /// <summary>Client options for connections to the sibling component of that name: they
+    /// present <c>tls.crt</c> and <c>tls.key</c>, trust only <c>ca.pem</c> and accept the server
+    /// only with a chain through the workload CA, the component's name among its DNS names and
+    /// serverAuth in its extended key usage. Like <see cref="ServerOptions"/>, the same options may
+    /// serve every connection: their
+    /// <see cref="SslClientAuthenticationOptions.ClientCertificateContext"/> follows the files for
+    /// new handshakes; <see cref="HttpHandler"/> does the same for HTTP.</summary>
     public SslClientAuthenticationOptions ClientOptions(string component)
+    {
+        var options = NewClientOptions(component);
+        lock (_lock)
+        {
+            _liveClientOptions.Add(new WeakReference<SslClientAuthenticationOptions>(options));
+            StartRefresh();
+        }
+        return options;
+    }
+
+    private SslClientAuthenticationOptions NewClientOptions(string component)
     {
         if (string.IsNullOrEmpty(component))
         {
             throw new ConfigurationException("mtls: the component name is empty", "invalid");
         }
-        var context = CertificateContext();
         return new SslClientAuthenticationOptions
         {
             TargetHost = component,
-            ClientCertificateContext = context,
+            ClientCertificateContext = CertificateContext(),
             EnabledSslProtocols = Protocols,
             AllowTlsResume = false,
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
             RemoteCertificateValidationCallback = (_, certificate, chain, _) =>
-                certificate is not null && CheckPeer(certificate, chain, false, component) is not null,
+            {
+                Refresh();
+                return certificate is not null && CheckPeer(certificate, chain, false, component) is not null;
+            },
         };
+    }
+
+    // Starts the timer that keeps the options handed out current; called under _lock.
+    private void StartRefresh() =>
+        _refreshTimer ??= new Timer(static state => ((CallerIdentity)state!).Refresh(), this, RefreshInterval, RefreshInterval);
+
+    // Gives every live options object the certificate context of the files as they are now, and
+    // stops the timer when none is left. Files that are not whole (a renewal being written) keep
+    // the context already in use.
+    private void Refresh()
+    {
+        SslStreamCertificateContext context;
+        try
+        {
+            context = CertificateContext();
+        }
+        catch (Exception e) when (e is ConfigurationException or CryptographicException)
+        {
+            return;
+        }
+        lock (_lock)
+        {
+            _liveServerOptions.RemoveAll(w =>
+            {
+                if (!w.TryGetTarget(out var o))
+                {
+                    return true;
+                }
+                o.ServerCertificateContext = context;
+                return false;
+            });
+            _liveClientOptions.RemoveAll(w =>
+            {
+                if (!w.TryGetTarget(out var o))
+                {
+                    return true;
+                }
+                o.ClientCertificateContext = context;
+                return false;
+            });
+            if (_liveServerOptions.Count == 0 && _liveClientOptions.Count == 0)
+            {
+                _refreshTimer?.Dispose();
+                _refreshTimer = null;
+            }
+        }
     }
 
     /// <summary>An HTTP handler that calls the sibling component of that name over mTLS (HTTP/2
@@ -136,7 +224,7 @@ public sealed partial class CallerIdentity
     /// then; connections already open stay.</summary>
     public HttpMessageHandler HttpHandler(string component)
     {
-        _ = ClientOptions(component);
+        _ = NewClientOptions(component);
         return new RotatingHandler(this, component);
     }
 
@@ -153,6 +241,10 @@ public sealed partial class CallerIdentity
             return null;
         }
         var leaf = Cert.Parse(clientCertificate.GetRawCertData()) ?? throw MtlsRefused("the client certificate is not valid");
+        if (!leaf.ExtendedKeyUsage.Contains(ClientAuthOid, StringComparer.Ordinal))
+        {
+            throw MtlsRefused("the client's certificate does not allow clientAuth");
+        }
         var gateway = GatewayId(leaf);
         if (gateway is not null)
         {
@@ -219,7 +311,9 @@ public sealed partial class CallerIdentity
 
     // Checks a presented certificate and its intermediate (from the handshake's chain) against
     // ca.pem: a component through the workload CA; with client, also a gateway through the tenant
-    // mTLS CA; with a server name, the leaf must carry it as a DNS name. Null refuses.
+    // mTLS CA; with a server name, the leaf must carry it as a DNS name. The leaf's extended key
+    // usage must contain clientAuth (client) or serverAuth (a server); .NET's own chain policy
+    // does not hold the presented certificate to it here. Null refuses.
     private Caller? CheckPeer(X509Certificate certificate, X509Chain? chain, bool client, string? serverName)
     {
         var leaf = Cert.Parse(certificate.GetRawCertData());
@@ -243,6 +337,10 @@ public sealed partial class CallerIdentity
         var inter = presented.Select(c => Cert.Parse(c.RawData)).OfType<Cert>()
             .FirstOrDefault(c => c.IsCa && leaf.Issuer.AsSpan().SequenceEqual(c.Subject) && leaf.SignedBy(c));
         if (inter is null || !id.Roots.Any(root => inter.Issuer.AsSpan().SequenceEqual(root.Subject) && inter.SignedBy(root)))
+        {
+            return null;
+        }
+        if (!leaf.ExtendedKeyUsage.Contains(client ? ClientAuthOid : ServerAuthOid, StringComparer.Ordinal))
         {
             return null;
         }
@@ -278,7 +376,7 @@ public sealed partial class CallerIdentity
 
         private HttpMessageInvoker Current()
         {
-            var options = identity.ClientOptions(component);
+            var options = identity.NewClientOptions(component);
             lock (_gate)
             {
                 if (_current is null || !ReferenceEquals(_for, options.ClientCertificateContext))
