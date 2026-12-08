@@ -161,3 +161,33 @@ func (b *RealtimeBinding) AddParticipant(ctx context.Context, meetingID string, 
 func (b *RealtimeBinding) RefreshParticipantToken(ctx context.Context, meetingID, participantID string) (map[string]any, error) {
 	return b.Call(ctx, http.MethodPost, "meetings/"+seg(meetingID)+"/participants/"+seg(participantID)+"/token", nil)
 }
+
+// ChangesToken is a changes token for a browser subscriber of realtime database changes (opngw
+// ADR-0170): an HS256 JWT (aud realtime-changes) the subscriber passes as its access token, its
+// expiry and the environment's realtime public key (rtpk_…), the apiKey of [NewRealtimeClient].
+type ChangesToken struct {
+	Token string `json:"token"`
+	// ExpiresAt is the RFC 3339 time the token expires.
+	ExpiresAt string `json:"expires_at"`
+	PublicKey string `json:"public_key"`
+}
+
+// CreateChangesToken mints a changes token (opngw ADR-0170 §1) for claims (what the subscriber's
+// row-level security checks run with: sub, role, scopes, …), valid ttl seconds (10–3600; 0 for
+// the default of 600). Every holder's token stops working with POST
+// …/realtime/changes/tokens/revoke.
+func (b *RealtimeBinding) CreateChangesToken(ctx context.Context, claims map[string]any, ttl int) (ChangesToken, error) {
+	if claims == nil {
+		claims = map[string]any{}
+	}
+	body := map[string]any{"claims": claims}
+	if ttl != 0 {
+		body["ttl"] = ttl
+	}
+	out, err := b.Call(ctx, http.MethodPost, "changes/tokens", body)
+	if err != nil {
+		return ChangesToken{}, err
+	}
+	text := func(k string) string { s, _ := out[k].(string); return s }
+	return ChangesToken{Token: text("token"), ExpiresAt: text("expires_at"), PublicKey: text("public_key")}, nil
+}
