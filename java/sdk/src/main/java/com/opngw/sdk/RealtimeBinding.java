@@ -132,6 +132,40 @@ public final class RealtimeBinding {
     return call("POST", "meetings/" + seg(meetingId) + "/participants", body);
   }
 
+  /**
+   * Mints a changes token (opngw ADR-0170 §1) for {@code claims} (what the subscriber's row-level
+   * security checks run with: {@code sub}, {@code role}, {@code scopes}, …), valid for the server's
+   * default of 600 seconds. A browser or app passes it to a {@link RealtimeClient} as its access
+   * token, with the answer's public key as the client's API key.
+   */
+  public ChangesToken createChangesToken(Map<String, ?> claims) {
+    return changesToken(claims, null);
+  }
+
+  /**
+   * Mints a changes token like {@link #createChangesToken(Map)}, valid {@code ttl} seconds (10 to
+   * 3600).
+   */
+  public ChangesToken createChangesToken(Map<String, ?> claims, int ttl) {
+    return changesToken(claims, ttl);
+  }
+
+  private ChangesToken changesToken(Map<String, ?> claims, Integer ttl) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("claims", claims == null ? Map.of() : claims);
+    if (ttl != null) {
+      body.put("ttl", ttl);
+    }
+    JsonObject answer = call("POST", "changes/tokens", body);
+    return new ChangesToken(
+        text(answer, "token"), text(answer, "expires_at"), text(answer, "public_key"));
+  }
+
+  private static String text(JsonObject answer, String key) {
+    String value = answer.getString(key);
+    return value == null ? "" : value;
+  }
+
   /** A new token for a participant; older ones stop working. */
   public JsonObject refreshParticipantToken(String meetingId, String participantId) {
     return call(

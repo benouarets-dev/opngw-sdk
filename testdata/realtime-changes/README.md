@@ -142,3 +142,4 @@ SDK's error.
 - Python: `python/tests/test_realtime_changes.py`
 - Rust: `rust/tests/realtime_changes.rs` (and `create_changes_token_vectors` in `rust/tests/realtime.rs`)
 - C#: `dotnet/tests/Opngw.Sdk.Tests/RealtimeChangesTests.cs`
+- Java: `java/sdk/src/test/java/com/opngw/sdk/RealtimeChangesTest.java`
